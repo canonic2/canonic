@@ -402,8 +402,13 @@ fn unreadable_policy_keeps_a_pending_proposal_approvable() {
     let change = json!({"kind":"rule_add","rule":{"id":"docs-search","decision":"allow",
         "conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}});
     let offered = propose(&context, &json!({"change":change})).unwrap();
+    // The first proposal has no stored batch to take its policy base from.
+    assert_eq!(offered["proposal_status"], "pending", "{offered}");
+    let next = offered["next_action"].as_str().unwrap();
+    assert!(next.contains("session_grant_approve"), "{next}");
+    assert!(!next.contains("could not read"), "{next}");
     std::fs::write(&config, "schema_version: [\n").unwrap();
-    // Propose and approve results render through `view::public`, as here.
+    // A view that captures its own authority finds the policy unreadable.
     let state = store(&context).unwrap().read_checkpoint().unwrap();
     let row = &state.session_grants.records[offered["proposal_id"].as_str().unwrap()];
     let shown = view::public(row, &state, super::super::clock::now_ms().unwrap());

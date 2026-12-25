@@ -1,6 +1,6 @@
 //! Shared native feedback, proposals and approval notes, independent of vendor JSON.
 use super::{AgentAdapter, Decision, Reply};
-use crate::enforcement::protocol::NativeApproval;
+use crate::enforcement::{nested_project, protocol::NativeApproval};
 use serde_json::{Value, json};
 use std::path::Path;
 mod packs;
@@ -131,6 +131,19 @@ pub(super) fn missing_folder(root: &Path) -> Reply {
         reason: "Shield: refused. The session's working directory no longer exists.".into(),
         agent_context: Some(format!(
             "Shield: the session's working directory no longer exists. Start the command with `cd` to an existing absolute folder, such as the project root {root}, and join the rest with `&&`. File tools with absolute paths, web tools and MCP tools still work."
+        )),
+    }
+}
+
+/// The working folder belongs to another Shield project inside this one.
+pub(super) fn nested_project(root: &Path, nested: &Path) -> Reply {
+    let summary = nested_project::summary(root, nested);
+    Reply {
+        decision: Decision::Deny,
+        reason: format!("Shield: refused. {summary}"),
+        agent_context: Some(format!(
+            "Shield: {summary} (invalid-context) {}",
+            nested_project::RECOVERY
         )),
     }
 }

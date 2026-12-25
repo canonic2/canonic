@@ -324,7 +324,7 @@ pub(super) fn propose(context: &Context, args: &Value) -> Result<Value, Error> {
         ]))
     });
     let existing = |state: &State, authority: &Authority| {
-        input.existing(state, authority, &scope, (&owner, &key), now)
+        input.existing(context, state, authority, &scope, (&owner, &key), now)
     };
     if let Some(row) = existing(&before, &authority)? {
         return Ok(row);
@@ -391,19 +391,24 @@ pub(super) fn propose(context: &Context, args: &Value) -> Result<Value, Error> {
             terminal: None,
             terminal_reason: None,
         };
-        retain_proposal(context, state, row, now)
+        retain_proposal(context, state, &authority, row, now)
     })
 }
 
 impl ProposalInput {
     fn existing(
         &self,
+        context: &Context,
         state: &State,
         authority: &Authority,
         scope: &Value,
         (owner, key): (&str, &str),
         now: u64,
     ) -> Result<Option<Value>, Error> {
+        let rendered = |row: &Record| {
+            let value = super::view::public_with(row, state, authority, now);
+            super::version::annotate(context, row, value)
+        };
         for row in state
             .session_grants
             .records
@@ -421,7 +426,7 @@ impl ProposalInput {
                         "idempotency_conflict: use a new key for a changed candidate",
                     ));
                 }
-                return Ok(Some(super::view::public(row, state, now)));
+                return Ok(Some(rendered(row)));
             }
             if same
                 && matches!(
@@ -429,7 +434,7 @@ impl ProposalInput {
                     "pending" | "active" | "declined" | "suspended"
                 )
             {
-                return Ok(Some(super::view::public(row, state, now)));
+                return Ok(Some(rendered(row)));
             }
         }
         Ok(None)
@@ -439,12 +444,14 @@ impl ProposalInput {
 fn retain_proposal(
     context: &Context,
     state: &mut State,
+    authority: &Authority,
     mut row: Record,
     now: u64,
 ) -> Result<Value, Error> {
     row.digest = row.digest();
     super::view::message(&row, &context.project_root, now)?;
-    let result = super::view::public(&row, state, now);
+    let result = super::view::public_with(&row, state, authority, now);
+    let result = super::version::annotate(context, &row, result);
     super::event(state, context, "session_grant_proposed", &row);
     state.session_grants.records.insert(row.id.clone(), row);
     validate_registry(&state.session_grants)?;

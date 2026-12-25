@@ -365,7 +365,10 @@ started in the project that names a file in that folder, such as
 `node /path/to/root/build.mjs`, is decided as an outside path; run it from that
 folder instead. A Hub worktree counts only when Hub's own record for the
 project lists it and the checkout still matches that record; without Hub, or
-with an unreadable record, sibling folders stay outside the project. Read
+with an unreadable record, sibling folders stay outside the project. A folder
+registered with `hub workspace attach` doesn't count, even inside the project:
+if it has its own Shield configuration, it is
+[a separate project](hook-refusal-codes.md#invalid-context). Read
 access paths, agent temporary folders, a folder that contains the project and a
 folder that overlaps Shield's own files or a protected agent folder grant no
 command location. Of nested folders, the innermost holding the working

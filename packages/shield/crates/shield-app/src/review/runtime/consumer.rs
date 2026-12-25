@@ -885,7 +885,8 @@ impl EvaluatedRequest {
     }
 }
 
-fn in_access_root(
+/// Whether an approved or verified folder other than the project holds `cwd`.
+pub(crate) fn in_access_root(
     root: &Path,
     cwd: &Path,
     paths: &crate::configuration::AccessPaths,

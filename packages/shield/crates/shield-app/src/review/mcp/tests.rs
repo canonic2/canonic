@@ -1936,6 +1936,89 @@ fn diagnostics_name_another_project_whose_policy_applies_to_agents_started_there
     );
 }
 
+/// Hooks refuse a command from a nested project for every agent but Claude
+/// Code, whatever the rules say. A preview must not report a plain Allow.
+#[test]
+fn diagnostics_report_a_nested_project_the_hook_refuses() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let project = fixture.path().canonicalize().unwrap();
+    let nested = project.join("worktrees/acme");
+    std::fs::create_dir_all(&nested).unwrap();
+    let source = crate::policy::rules::document(&[rule("status", "allow")])
+        .unwrap()
+        .to_string();
+    let config = |write: &[&Path]| {
+        json!({"schema_version":1,"packs":[],"rules":"rules.yml",
+            "access_paths":{"write":write}})
+        .to_string()
+    };
+    let mut context = initialize_fixture(
+        &project,
+        &Bundle::capture(&config(&[]), &[], Some(&source)).unwrap(),
+    );
+    let _nested = initialize_fixture(
+        &nested,
+        &Bundle::capture(r#"{"schema_version":1,"packs":[]}"#, &[], None).unwrap(),
+    );
+    let connection = Connection::new("nested-project".into());
+    let evaluate = |context: &Context| {
+        let mut args = request(context);
+        args["context"]["cwd"] = json!(nested);
+        invoke(context, &connection, "policy_evaluate", args)["data"].clone()
+    };
+    for (agent, decision) in [
+        (Some("codex"), "deny"),
+        (Some("claude"), "allow"),
+        (None, "allow"),
+    ] {
+        context.agent = agent.map(str::to_owned);
+        let data = evaluate(&context);
+        assert_eq!(data["decision"], decision, "{agent:?}: {data}");
+        let refused = &data["working_directory"];
+        if decision == "deny" {
+            assert_eq!(
+                *refused,
+                json!({"code":"invalid-context","policy_decision":"allow"}),
+                "{data}"
+            );
+        } else {
+            assert!(refused.is_null(), "{agent:?}: {data}");
+        }
+        let action = data["next_action"].as_str().unwrap();
+        assert_eq!(
+            action.contains("invalid-context"),
+            agent != Some("claude"),
+            "{agent:?}: {action}"
+        );
+    }
+    // Claude Code's exception doesn't cover PowerShell.
+    context.agent = Some("claude".into());
+    let mut args = request(&context);
+    args["context"]["cwd"] = json!(nested);
+    args["input"] = json!({"kind":"shell","source":"acme read","dialect":"powershell",
+        "dialect_version":null,"original_input":{}});
+    let shell = invoke(&context, &connection, "policy_evaluate", args);
+    assert_eq!(
+        shell["data"]["working_directory"]["code"], "invalid-context",
+        "{shell}"
+    );
+    // The hook leaves a server that no policy covers to the host.
+    context.agent = Some("codex".into());
+    let mut args = request(&context);
+    args["context"]["cwd"] = json!(nested);
+    args["input"] = json!({"kind":"mcp","server":"acme-unmatched","tool":"inspect",
+        "arguments":{},"original_input":{}});
+    let call = invoke(&context, &connection, "policy_evaluate", args);
+    assert_eq!(call["error"], Value::Null, "{call}");
+    assert!(call["data"]["working_directory"].is_null(), "{call}");
+    // A write access path admits the folder for every agent.
+    std::fs::write(project.join(".shield/config.yml"), config(&[&nested])).unwrap();
+    context.agent = Some("codex".into());
+    let data = evaluate(&context);
+    assert_eq!(data["decision"], "allow", "{data}");
+    assert!(data["working_directory"].is_null(), "{data}");
+}
+
 #[test]
 fn a_cached_diagnostic_cannot_hide_changed_policy_files() {
     let (root, context, connection) = fixture();

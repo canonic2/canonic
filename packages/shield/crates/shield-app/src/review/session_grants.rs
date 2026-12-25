@@ -7,6 +7,7 @@ mod scope;
 #[cfg(test)]
 mod tests;
 mod time;
+mod version;
 mod view;
 #[cfg(test)]
 pub(crate) use tests::fixture as native_fixture;
@@ -709,7 +710,8 @@ fn transition(
             super::session_modes::require_legacy(context)?;
         }
         if row.status == "issued" {
-            return Ok(view::public(row, state, now));
+            let value = view::public(row, state, now);
+            return Ok(version::annotate(context, row, value));
         }
         if row.effective_with(&authority, now) != "pending" {
             return Err(Error::StaleSnapshot);
@@ -774,7 +776,8 @@ fn transition(
             .records
             .insert(row.id.clone(), row.clone());
         state.session_grants.compact(now);
-        Ok(view::public(&row, state, now))
+        let value = view::public(&row, state, now);
+        Ok(version::annotate(context, &row, value))
     })
 }
 

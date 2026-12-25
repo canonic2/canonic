@@ -233,6 +233,14 @@ pub(crate) fn needs_reconnect(command: &Path) -> Option<String> {
     (!loads_in_place(&image)).then_some(image.build)
 }
 
+/// The version now installed at `command`, when it is newer than this server.
+/// Session grants stay in this server even when a worker can replace it, so
+/// they disagree with hooks after any upgrade.
+pub(crate) fn newer_installed(command: &Path) -> Option<String> {
+    let image = installation::newer(command, env!("CARGO_PKG_VERSION")).ok()??;
+    Some(image.build)
+}
+
 /// Whether this server can load `image` as its worker without a reconnect.
 fn loads_in_place(image: &canonic_mcp_kit::worker::installation::Image) -> bool {
     image.resident == RESIDENT && image.wire == WIRE

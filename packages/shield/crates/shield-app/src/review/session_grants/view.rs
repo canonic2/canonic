@@ -25,7 +25,15 @@ pub(super) fn public(row: &Record, state: &State, now: u64) -> Value {
     public_with(row, state, &super::Authority::capture(state), now)
 }
 
-fn public_with(row: &Record, state: &State, authority: &super::Authority, now: u64) -> Value {
+/// As [`public`], for a caller that already holds the authority. A row that
+/// isn't stored yet needs this: capturing one from the state finds no open
+/// batch to bind.
+pub(super) fn public_with(
+    row: &Record,
+    state: &State,
+    authority: &super::Authority,
+    now: u64,
+) -> Value {
     let status = row.effective_with(authority, now);
     let grant = row.grant.as_ref();
     let limited = row
@@ -68,6 +76,9 @@ fn public_with(row: &Record, state: &State, authority: &super::Authority, now: u
         }
         "withdrawn" => {
             "This proposal was withdrawn without a decision and issued nothing. If the grant is still needed, call session_grant_propose for a fresh proposal."
+        }
+        "stale" if row.policy.is_some() => {
+            "The policy, the agent's registration or the installed Shield version changed after this batch was prepared, so hooks don't apply it. If the access is still needed, call session_grant_propose for a fresh review."
         }
         _ => {
             "This authorization is unavailable. Inspect current policy and obtain fresh confirmation only if still needed."
@@ -220,7 +231,8 @@ pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<Str
                 candidate.replaces_grant_id(),
             )?;
         }
-        message(row, &context.project_root, now).map(Some)
+        let message = message(row, &context.project_root, now)?;
+        Ok(Some(super::version::form(context, row, message)))
     })
 }
 
@@ -257,7 +269,7 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
                         && super::check_binding(&authority, context, &row.session_key, &row.session).is_ok())
         };
         let render = |row| {
-            let mut record = public_with(row,state,&authority,now);
+            let mut record = super::version::annotate(context,row,public_with(row,state,&authority,now));
             if row.policy.is_some() != explicit {
                 record["apply_arguments"] = Value::Null;
                 record["review"] = Value::Null;
