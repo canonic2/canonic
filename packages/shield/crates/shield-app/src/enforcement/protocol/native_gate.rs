@@ -137,7 +137,7 @@ fn floor(
     cwd: &Path,
     guard: paths::Guard<'_>,
 ) -> Result<(), &'static str> {
-    if let Some(route) = paths::operator_route(&value["_shell_analysis"], cwd) {
+    if let Some(route) = paths::operator_route(&value["_shell_analysis"], cwd, guard) {
         return Err(if route == "hub-shield-confirmation" {
             route
         } else {
@@ -474,7 +474,7 @@ fn footprint(
 /// can be approved once, so it is checked with that folder open.
 fn fixed(value: &Value, owner: &Path, cwd: &Path, guard: paths::Guard<'_>, mode: Mode) -> bool {
     unsupported_shell(value, mode)
-        || paths::operator_cli(&value["_shell_analysis"], cwd)
+        || paths::operator_cli(&value["_shell_analysis"], cwd, guard)
         || with_agent_home_open(guard, |open| {
             protected_removal(value, cwd, owner, open)
                 || footprint(value, owner, cwd, open).finding.0 >= paths::Protection::CwdUnresolved
@@ -515,7 +515,7 @@ fn blocked(
     use paths::Protection as P;
     // The operator CLI and a separately launched MCP server can activate policy;
     // agents use the registered MCP connection instead of starting either here.
-    if let Some(route) = paths::operator_route(&value["_shell_analysis"], cwd) {
+    if let Some(route) = paths::operator_route(&value["_shell_analysis"], cwd, guard) {
         return Some(Blocked {
             code: "operator-cli",
             evidence: Some(("operator_route", json!(route))),

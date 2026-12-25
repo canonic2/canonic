@@ -3,7 +3,7 @@
 //! annotations carry no constraints. Admission adds semantic checks, including
 //! expiry timestamps, unique list members, rule
 //! identifiers and method names.
-use crate::policy::rules::{VERIFIED_MAIN_CHECKOUT, command_environment};
+use crate::policy::rules::{VERIFIED_MAIN_CHECKOUT, command_environment, executable_blake3};
 use serde_json::{Value, json};
 
 fn reference(name: &str) -> Value {
@@ -282,6 +282,11 @@ fn domains() -> Value {
                     object(json!({"within":object(json!({"root":{"const":"read"}}), &["root"])}), &["within"]),
                 ]),
             });
+            req["properties"][executable_blake3::KEY] = json!({
+                "type":"string",
+                "pattern":"^[0-9a-fA-F]{64}$",
+                "description":"Pin a canonical absolute project executable by its 64-character hexadecimal BLAKE3 digest; requires exact arguments and exact project cwd."
+            });
             req["properties"]["docker_isolated_bind"] = object(
                 json!({"context":nonempty(128),"image":nonempty(4096),"command":list(nonempty(4096),1),"source":reference("path"),"target":nonempty(4096),"environment":list(nonempty(4096),1)}),
                 &["context", "image", "command", "source", "target"],
@@ -330,10 +335,17 @@ fn rule() -> Value {
     rule["if"] = json!({"required":["historical_normalized"]});
     rule["then"] = json!({"properties":{"conditions":reference("historical_conditions")},"not":{"anyOf":[{"required":["historical_matcher"]},{"required":["requirements"]},{"required":["on_unmet"]},{"required":["guidance"]},{"required":["agents"]}]}});
     rule["else"] = json!({"properties":{"conditions":reference("conditions"),"reason":nonempty(4096),"expires_at":{"type":"string","format":"date-time"}}});
-    rule["allOf"] = json!([{
-        "if":{"required":["requirements"],"properties":{"requirements":{"required":[command_environment::KEY]}}},
-        "then":{"required":["on_unmet"],"properties":{"conditions":{"properties":{"domain":{"const":"argv"}},"required":["domain"]}}}
-    }]);
+    rule["allOf"] = Value::Array(
+        [command_environment::KEY, executable_blake3::KEY]
+            .into_iter()
+            .map(|key| {
+                json!({
+                    "if":{"required":["requirements"],"properties":{"requirements":{"required":[key]}}},
+                    "then":{"required":["on_unmet"],"properties":{"conditions":{"properties":{"domain":{"const":"argv"}},"required":["domain"]}}}
+                })
+            })
+            .collect(),
+    );
     json!({"guidance":guidance,"rule_custom":rule})
 }
 

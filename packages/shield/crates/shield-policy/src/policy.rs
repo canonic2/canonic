@@ -59,6 +59,7 @@ pub const CAPABILITIES: &[&str] = &[
     "executable-location-v1",
     "environment-unset-or-empty-v1",
     rules::command_environment::CAPABILITY,
+    rules::executable_blake3::CAPABILITY,
     rules::code_variables::CAPABILITY,
     "project-node-tests-v1",
     "project-node-scripts-v1",
@@ -1412,6 +1413,19 @@ impl CustomRules {
     /// # Errors
     /// Returns an error if the request or observed inputs cannot be evaluated.
     pub fn evaluate_observed(&self, request: &Request) -> Result<Evaluation, Error> {
+        self.evaluate_observed_with_command_environment(request, &[])
+    }
+
+    /// Evaluate retained session selectors with observed literal command
+    /// environment assignments through the ordinary prepared resolver.
+    ///
+    /// # Errors
+    /// Returns an error if the request or observed inputs cannot be evaluated.
+    pub fn evaluate_observed_with_command_environment(
+        &self,
+        request: &Request,
+        assignments: &[(&str, &str)],
+    ) -> Result<Evaluation, Error> {
         let input = normalized::Input::Argv {
             executable: request.executable.clone(),
             arguments: request.arguments.clone(),
@@ -1431,7 +1445,12 @@ impl CustomRules {
             now: &now,
             known_cwd: true,
             known_arguments: true,
-            command_environment: None,
+            command_environment: (!assignments.is_empty()).then_some(
+                rules::command_environment::Assignments {
+                    values: assignments,
+                    launch_cwd: &request.cwd,
+                },
+            ),
             locations: Some(&observer),
             effects: None,
         };

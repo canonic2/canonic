@@ -268,6 +268,15 @@ Shield or a pack treats as code. The read-root form uses both
 `location-v1` and `access-paths-v1`. See the
 [worked rule](policy-rules.md#allow-explicit-environment-assignments).
 
+### Executable digest
+
+An argv rule can pin a canonical absolute executable inside the project under
+`requirements.executable_blake3` with a 64-character hexadecimal BLAKE3 digest.
+The rule requires `arguments.kind: exact` and `cwd: {exact: {root: project}}`,
+checks the regular file up to 512 MiB without following symlinks at decision
+time, and uses `executable-blake3-v1` and `requirements-v1`. See
+[pinning an executable](policy-rules.md#pin-an-executable-by-blake3-digest).
+
 A pack lists the variables that act as code for its tool under
 `code_variables`. Each entry has a `name` and an optional `reason` of at most
 512 bytes. A `*` in the name stands for any run of name characters, as in
@@ -612,6 +621,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `argument-path-indices-v1` | `operand_indices` on an `argument_paths` check. |
 | `path-reaches-v1` | A `reaches` path predicate. |
 | `executable-location-v1` | Resolved executable path and optional marker checks in ordinary argv Ask/Deny rules. |
+| `executable-blake3-v1` | An argv rule uses `requirements.executable_blake3` to pin a canonical project executable by BLAKE3 digest. |
 | `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |
 | `code-variables-v1` | A pack declares `code_variables`. |
 | `docker-isolated-bind-v1` | A `docker_isolated_bind` requirement checks a Docker image invocation and its single read-only project file bind. |

@@ -153,6 +153,175 @@ fn explicit_session_policy_replacement_keeps_reviewed_reads_and_adds_web_request
 
 #[cfg(unix)]
 #[test]
+fn explicit_session_policy_pins_local_build_and_command_environment() {
+    if !crate::test_support::isolated_home(concat!(
+        module_path!(),
+        "::explicit_session_policy_pins_local_build_and_command_environment"
+    )) {
+        return;
+    }
+    let (_root, context, _reference) = review::session_grants::native_fixture_for_agent("claude");
+    let root = Path::new(&context.project_root);
+    let binary = root.join("target/debug/acme");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, b"approved-explicit-build").unwrap();
+    let digest = blake3::hash(b"approved-explicit-build")
+        .to_hex()
+        .to_string();
+    let binary_str = binary.to_str().unwrap().to_owned();
+    fs::write(
+        crate::layout::config_file(root),
+        "schema_version: 2\npacks: []\nrules: rules.yml\n",
+    )
+    .unwrap();
+    let base_rules = crate::policy::rules::document(&[json!({
+        "id": "ask-build-output", "decision": "ask", "reason": "Review running a verified Cargo build output.",
+        "conditions": {"domain": "argv", "executable": {"glob": "**/target/debug/*"}, "arguments": {"kind": "any"}}
+    })])
+    .unwrap()
+    .to_string();
+    fs::write(crate::layout::bundle(root).join("rules.yml"), base_rules).unwrap();
+
+    let run = |command: &str| {
+        let mut host = native_host(
+            root,
+            "claude",
+            "PreToolUse",
+            "Bash",
+            &json!({"command": command}),
+        );
+        host["session_id"] = json!("acme-session");
+        translate(root, "claude", &serde_json::to_vec(&host).unwrap())
+    };
+    let suite_env = format!(
+        "env ACME_DATA_ROOT=/tmp/acme-qa {binary_str} --json suite run --root /tmp/acme-project"
+    );
+    let suite_prefix = format!(
+        "ACME_DATA_ROOT=/tmp/acme-qa {binary_str} --json suite run --root /tmp/acme-project"
+    );
+    let stop_env = format!("env ACME_DATA_ROOT=/tmp/acme-qa {binary_str} --json manager stop");
+    for cmd in [&suite_env, &stop_env] {
+        assert_eq!(denial_decision(&run(cmd)), "ask", "{cmd}");
+    }
+    let rule_change = |id: &str, values: &[&str]| {
+        json!({
+            "kind": "rule_add",
+            "rule": {
+                "id": id, "decision": "allow", "reason": "Run pinned local build in QA.",
+                "conditions": {"domain": "argv", "executable": binary_str, "arguments": {"kind": "exact", "values": values}, "cwd": {"exact": {"root": "project"}}},
+                "requirements": {"executable_blake3": digest, "command_environment": {"ACME_DATA_ROOT": {"exact": "/tmp/acme-qa"}}},
+                "on_unmet": {"decision": "ask"}
+            }
+        })
+    };
+    let proposed = review::session_grants::propose(
+        &context,
+        &json!({
+            "changes": [
+                rule_change("qa-suite", &["--json", "suite", "run", "--root", "/tmp/acme-project"]),
+                rule_change("qa-stop", &["--json", "manager", "stop"])
+            ]
+        }),
+    )
+    .unwrap();
+    let form = review::session_grants::confirmation(&context, &proposed["apply_arguments"])
+        .unwrap()
+        .unwrap();
+    assert!(form.contains(&digest), "{form}");
+    assert!(
+        form.contains("ACME_DATA_ROOT") && form.contains("/tmp/acme-qa"),
+        "{form}"
+    );
+    let granted =
+        review::session_grants::apply(&context, &proposed["apply_arguments"], true).unwrap();
+    assert_eq!(granted["grant_status"], "active");
+
+    for cmd in [&suite_env, &suite_prefix, &stop_env] {
+        assert_eq!(run(cmd), json!({}), "{cmd}");
+    }
+    // Different value, extra assignment, or changed argument still asks.
+    for cmd in [
+        format!("env ACME_DATA_ROOT=/tmp/other {binary_str} --json manager stop"),
+        format!("env ACME_DATA_ROOT=/tmp/acme-qa EXTRA=1 {binary_str} --json manager stop"),
+        format!("env ACME_DATA_ROOT=/tmp/acme-qa {binary_str} --json manager start"),
+    ] {
+        assert_eq!(denial_decision(&run(&cmd)), "ask", "{cmd}");
+    }
+    // Replacing the binary makes both covered commands ask again.
+    fs::write(&binary, b"rebuilt-explicit-build").unwrap();
+    for cmd in [&suite_env, &stop_env] {
+        assert_eq!(denial_decision(&run(cmd)), "ask", "{cmd}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn temporary_shield_bundle_lifecycle_is_allowed_outside_enrolled_project() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let project = parent.join("project");
+    let scratch = parent.join("temporary");
+    let temp_project = scratch.join("qa-project");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&temp_project).unwrap();
+    let context = scoped_project(&project);
+    let scope = WorkingFiles {
+        write: vec![scratch.clone()],
+        ..WorkingFiles::default()
+    };
+    let eval = |source: &str| {
+        protocol::evaluate_native(
+            &project,
+            &serde_json::to_vec(&json!({
+                "protocol_version": 1,
+                "request_id": "temp-shield-bundle-acme",
+                "expected_project_id": context.project_id,
+                "cwd": project,
+                "operation": {"kind": "shell", "source": source, "dialect": "bash"},
+                "host": null,
+                "approval_request_id": null
+            }))
+            .unwrap(),
+            &json!({}),
+            NativeContext {
+                integration: "claude",
+                event: Event::Before,
+                approval: NativeApproval::Prompt,
+                session_mode: crate::review::session_modes::Mode::Default,
+                context_complete: true,
+                working_files: Some(&scope),
+            },
+            None,
+            &|_| {},
+        )
+        .0
+    };
+    let temp_shield = temp_project.join(".shield");
+    for source in [
+        format!("mkdir -p '{}'", temp_shield.display()),
+        format!(
+            "printf 'schema_version: 2\\n' > '{}'",
+            temp_shield.join("config.yml").display()
+        ),
+        format!("cat '{}'", temp_shield.join("config.yml").display()),
+    ] {
+        let reply = eval(&source);
+        assert_ne!(reply["code"], "protected-access", "{source}: {reply}");
+        assert_eq!(reply["decision"], "allow", "{source}: {reply}");
+    }
+    let enrolled_blocked = eval(&format!(
+        "printf x > '{}'",
+        project.join(".shield/state/state.json").display()
+    ));
+    assert_eq!(enrolled_blocked["decision"], "deny", "{enrolled_blocked}");
+    assert_eq!(
+        enrolled_blocked["code"], "protected-access",
+        "{enrolled_blocked}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn approved_session_folders_admit_shell_working_directories() {
     // Keep the fixture outside the host adapter's approved temporary roots.
     if !crate::test_support::isolated_home(concat!(

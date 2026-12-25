@@ -138,6 +138,70 @@ pub(in crate::review) fn starting_policy(root: &Path) -> Result<configuration::B
     )?)
 }
 
+/// First-enrollment candidate built from existing project files or the starting
+/// policy, with optional baseline pack acquisition.
+pub(in crate::review) struct Candidate {
+    pub(in crate::review) policy: Value,
+    pub(in crate::review) metadata: Value,
+    pub(in crate::review) checkpoints: BTreeMap<String, Value>,
+}
+
+/// Captures or creates the first-enrollment policy candidate and metadata.
+pub(in crate::review) fn prepare_candidate(
+    project: &Path,
+    cache_dir: Option<&Path>,
+    baseline: bool,
+    on_baseline_fetch: impl FnOnce() -> Result<(), Error>,
+) -> Result<Candidate, Error> {
+    let config = crate::layout::init_destination(project);
+    let candidate = if config.exists() {
+        super::integrations::project_sources::capture(&config).map_err(|_| {
+            Error::Invalid("invalid project configuration; review config.yml and local artifacts")
+        })?
+    } else {
+        starting_policy(project)?
+    };
+    let candidate = json!(candidate);
+    super::changes::historical::validate(&Value::Null, &candidate)?;
+    let merged = configuration::layers::merged(&candidate)?;
+    let installed = super::integrations::project_sources::installed(&merged, &candidate)?;
+    let mut metadata = json!({"sources":{},"default":null,"installed":installed,"projection":null});
+    let disabled = super::integrations::project_sources::disabled(&merged, &candidate)?;
+    if !disabled.is_empty() {
+        metadata["disabled"] = json!(disabled);
+    }
+    if let Some(cache_dir) = cache_dir {
+        metadata["compiled_cache_root"] = json!(cache_dir);
+    }
+    let mut bytes: Vec<String> = serde_json::from_value(candidate["packs"].clone())
+        .map_err(|_| Error::Invalid("pack bytes missing"))?;
+    let checkpoints = if baseline {
+        on_baseline_fetch()?;
+        let initial = super::packs::bootstrap::acquire(project, &super::registries::fetcher())?;
+        metadata["installed"]
+            .as_array_mut()
+            .ok_or(Error::Invalid("installed missing"))?
+            .extend(initial.rows);
+        bytes.extend(initial.bytes);
+        initial.checkpoints
+    } else {
+        BTreeMap::default()
+    };
+    let policy = super::packs::rebuild(
+        &candidate,
+        metadata["installed"]
+            .as_array_mut()
+            .ok_or(Error::Invalid("installed missing"))?,
+        &bytes,
+        None,
+    )?;
+    Ok(Candidate {
+        policy,
+        metadata,
+        checkpoints,
+    })
+}
+
 /// The files a new project keeps agents from changing: its Shield policy and
 /// every supported agent's settings, which decide whether Shield sees later
 /// calls. They are ordinary `deny_write` entries the developer can edit.

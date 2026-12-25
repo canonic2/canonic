@@ -10,7 +10,7 @@ use serde_json::Value;
 /// Fields that decide a request without looking at the text of an argument.
 /// `targets` reads the paths a command names, so the caller must know that no
 /// unknown argument is one.
-const INDEPENDENT: [&str; 8] = [
+const INDEPENDENT: [&str; 9] = [
     "domain",
     "executable",
     "targets",
@@ -18,6 +18,7 @@ const INDEPENDENT: [&str; 8] = [
     "environment",
     "command_environment",
     "executable_location",
+    "executable_blake3",
     "possible_effects",
 ];
 

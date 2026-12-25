@@ -76,7 +76,7 @@ fn hub_allowing_presets_are_operator_routes_even_in_terminal_wrappers() {
         )
         .unwrap_or_else(|error| panic!("{source}: {error}"));
         assert_eq!(
-            paths::operator_route(&analysis, &root),
+            paths::operator_route(&analysis, &root, guard),
             refused.then_some("hub-shield-confirmation"),
             "{source}: {analysis}"
         );
