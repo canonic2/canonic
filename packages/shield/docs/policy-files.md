@@ -82,7 +82,11 @@ New projects use `schema_version: 2`. The project folder, the Hub-managed
 worktrees Shield verifies for it and the agent's writable working files (its
 temporary folders and skill libraries) are always readable and writable. The
 agent's read-only working files, such as session output and installed plugin
-assets, are always readable. `access_paths` adds other locations and excludes
+assets, are always readable. Shield verifies the worktrees Hub creates, not
+folders registered with `hub workspace attach`. A folder inside the project with
+its own Shield configuration is a separate project, and commands
+[started there](hook-refusal-codes.md#invalid-context) need a write access path
+unless Shield verifies it. `access_paths` adds other locations and excludes
 content. A write root also covers reads. To keep part of the project
 read-only, list it in `deny_write`. In this example, the project gains a read-only reference folder
 and certain files have explicit exclusions:

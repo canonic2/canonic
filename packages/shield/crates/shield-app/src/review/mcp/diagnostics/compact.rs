@@ -16,6 +16,7 @@ pub(super) fn evaluation(value: &Value) -> Value {
         "policy_revision",
         "temporary_roots_observed",
         "protection",
+        "working_directory",
         "next_action",
         "summary",
     ] {

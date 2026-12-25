@@ -1133,6 +1133,15 @@ default [session mode](session-modes.md), and checks a recursive file request
 as a search of file contents. `policy_compare` and `command_checks` test the
 rules alone.
 
+If `context.cwd` is in a
+[separate Shield project inside this one](hook-refusal-codes.md#invalid-context),
+hooks refuse the request for every agent except Claude Code. For those agents
+the preview returns `deny`, and `data.working_directory` holds the refusal
+`code` and the `policy_decision` the rules reach. A connection that doesn't name
+its agent keeps the rules' decision and explains the difference in
+`data.next_action`. Previews leave out session grants, so an active grant with
+write access to that folder can still let the request run.
+
 `data.next_action` warns when a preview can't match the live hook:
 
 - `context.cwd` is in another Shield project. The preview applies this

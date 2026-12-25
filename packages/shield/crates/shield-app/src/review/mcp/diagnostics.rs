@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 mod compact;
 mod protection;
+mod working_directory;
 
 /// Only this module can construct an already-redacted diagnostic result.
 pub(super) struct Projected {
@@ -70,6 +71,8 @@ pub(super) fn evaluate(
         #[serde(skip_serializing_if = "Option::is_none")]
         protection: Option<protection::Protection>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        working_directory: Option<working_directory::Refused>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         next_action: Option<String>,
     }
     fields(args, &["input", "context", "candidate_id", "details"])?;
@@ -95,34 +98,35 @@ pub(super) fn evaluate(
     if let Some(protection) = &protection {
         evaluation.decision = protection.decision();
     }
-    // Agents started in another enrolled project follow its own policy.
-    let other_project =
-        crate::mcp_io::session_project(Path::new(&request_context.cwd)).filter(|found| {
-            Path::new(&context.project_root)
-                .canonicalize()
-                .ok()
-                .as_ref()
-                != Some(found)
-        });
-    let next_action = if let Some(other) = other_project {
-        Some(format!(
-            "context.cwd is in another Shield project, {}, with its own policy. This preview applies this connection's project policy, as for an agent started here. For an agent started in that project, preview from a Shield connection there.",
-            other.display()
-        ))
-    } else if let Some(protection) = &protection {
-        Some(protection.next_action())
-    } else if request_context.environment.is_none() && evaluation.environment_unchecked() {
-        Some("This decision depends on the agent's environment, which context.environment omitted; agent hooks report it. Pass the agent's environment in context.environment to preview the live decision.".into())
-    } else if selected.is_some() {
-        None
-    } else if evaluation.decision == policy::Decision::Allow {
-        Some(match input {
-            Input::Argv { .. } => "Active policy allows this argv. For a shell tool call, preview the complete request with kind shell to check shell analysis.",
-            _ => "Active policy already allows this request. Submit it through the normal tool. A policy change is unnecessary to run it.",
-        }.into())
-    } else {
-        evaluation.standalone_interpreter_next_action()
+    // The hook checks the working folder before any rule or protection.
+    let effective = captured.evaluator()?.effective();
+    // It leaves a call to a server no policy covers to the host.
+    let checked = match &input {
+        Input::Mcp { server, .. } => {
+            mcp_match.is_some() || effective.mcp_connections().contains_key(server)
+        }
+        _ => true,
     };
+    let nested = checked
+        .then(|| {
+            working_directory::nested(context, effective.access_paths(), &input, &request_context)
+        })
+        .flatten();
+    let working_directory = nested
+        .as_ref()
+        .and_then(|nested| nested.refused(evaluation.decision));
+    if working_directory.is_some() {
+        evaluation.decision = policy::Decision::Deny;
+    }
+    let next_action = next_action(
+        context,
+        &input,
+        &request_context,
+        selected.is_some(),
+        &evaluation,
+        nested.as_ref(),
+        protection.as_ref(),
+    );
     let report = Report {
         evaluation,
         mcp_match,
@@ -133,6 +137,7 @@ pub(super) fn evaluate(
             .as_ref()
             .is_some_and(|scope| !scope.write.is_empty()),
         protection,
+        working_directory,
         next_action,
     };
     let Projected {
@@ -140,10 +145,11 @@ pub(super) fn evaluate(
         redacted,
     } = Projected::encode_sources(&report, checkpoint, &report.evaluation.sensitive_sources())?;
     checkpoint()?;
-    // The rules' explanation doesn't describe a protection's decision, and a
-    // policy change it suggests couldn't lift one.
+    // The rules' explanation doesn't describe a protection's or a working
+    // folder's decision, and a policy change it suggests couldn't lift one.
     if value["decision"] != "allow"
         && value.get("protection").is_none()
+        && value.get("working_directory").is_none()
         && let Some(summary) = crate::agent_message::detail(&value["explanation"])
     {
         value["summary"] = json!(summary);
@@ -155,6 +161,49 @@ pub(super) fn evaluate(
     }
     Ok(Projected { value, redacted })
 }
+
+/// What the caller should do about the previewed decision, if anything.
+fn next_action(
+    context: &Context,
+    input: &Input,
+    request_context: &RequestContext,
+    candidate_selected: bool,
+    evaluation: &configuration::NormalizedEvaluation,
+    nested: Option<&working_directory::Nested>,
+    protection: Option<&protection::Protection>,
+) -> Option<String> {
+    // Agents started in another enrolled project follow its own policy.
+    let other_project =
+        crate::mcp_io::session_project(Path::new(&request_context.cwd)).filter(|found| {
+            Path::new(&context.project_root)
+                .canonicalize()
+                .ok()
+                .as_ref()
+                != Some(found)
+        });
+    if let Some(nested) = nested {
+        Some(nested.next_action())
+    } else if let Some(other) = other_project {
+        Some(format!(
+            "context.cwd is in another Shield project, {}, with its own policy. This preview applies this connection's project policy, as for an agent started here. For an agent started in that project, preview from a Shield connection there.",
+            other.display()
+        ))
+    } else if let Some(protection) = protection {
+        Some(protection.next_action())
+    } else if request_context.environment.is_none() && evaluation.environment_unchecked() {
+        Some("This decision depends on the agent's environment, which context.environment omitted; agent hooks report it. Pass the agent's environment in context.environment to preview the live decision.".into())
+    } else if candidate_selected {
+        None
+    } else if evaluation.decision == policy::Decision::Allow {
+        Some(match input {
+            Input::Argv { .. } => "Active policy allows this argv. For a shell tool call, preview the complete request with kind shell to check shell analysis.",
+            _ => "Active policy already allows this request. Submit it through the normal tool. A policy change is unnecessary to run it.",
+        }.into())
+    } else {
+        evaluation.standalone_interpreter_next_action()
+    }
+}
+
 pub(super) fn compare(
     context: &Context,
     views: &mut Views,
