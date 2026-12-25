@@ -6,6 +6,7 @@ use std::path::{Component, PathBuf};
 use crate::review::integrations::POLICY_BUNDLES;
 mod gate;
 mod git;
+mod isolated_build;
 
 /// Non-authorizing preparation uses the same Git protected-file footprint as
 /// native handoff. A clear answer is provisional; every use checks again.
@@ -585,13 +586,47 @@ pub(super) fn outside(
 /// Whether an inspected operation runs the operator's `shield` CLI, by name or
 /// through a path that resolves to it, launches a possible copy of its MCP
 /// server, or reaches Shield's terminal confirmation through Hub.
-pub(super) fn operator_cli(value: &Value, cwd: &Path) -> bool {
-    operator_route(value, cwd).is_some()
+pub(super) fn operator_cli(value: &Value, cwd: &Path, guard: Guard<'_>) -> bool {
+    operator_route(value, cwd, guard).is_some()
 }
 
-/// A recovery category derived from inspected argv, never an allowance.
-pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> {
-    route(value, cwd, !resolution_changes(value))
+/// A recovery category derived from inspected argv, never an allowance. A
+/// local Shield build run against verified temporary folders only (see
+/// `isolated_build`) has no route and is left to ordinary policy.
+pub(super) fn operator_route(value: &Value, cwd: &Path, guard: Guard<'_>) -> Option<&'static str> {
+    operator_route_with_env(value, cwd, guard, None)
+}
+
+type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<std::ffi::OsString>;
+
+fn operator_route_with_env(
+    value: &Value,
+    cwd: &Path,
+    guard: Guard<'_>,
+    inherited_env: Option<EnvLookup<'_>>,
+) -> Option<&'static str> {
+    let context = OperatorContext {
+        root: value,
+        guard,
+        plain: !resolution_changes(value),
+        inherited_env,
+    };
+    let launch = isolated_build::Launch {
+        cwd_known: true,
+        operation: None,
+        env_override: None,
+    };
+    route(value, cwd, &context, Some(&launch))
+}
+
+/// The whole analyzed request and the guard, shared by every launch in it.
+struct OperatorContext<'a> {
+    root: &'a Value,
+    guard: Guard<'a>,
+    /// Nothing in the request changes how a program name resolves.
+    plain: bool,
+    /// Optional inherited-environment reader for deterministic tests.
+    inherited_env: Option<EnvLookup<'a>>,
 }
 
 /// Whether `NAME=value` can change which program a later word runs or the code
@@ -645,13 +680,31 @@ fn resolution_changes(value: &Value) -> bool {
     }
 }
 
-fn route(value: &Value, cwd: &Path, plain: bool) -> Option<&'static str> {
+fn route(
+    value: &Value,
+    cwd: &Path,
+    context: &OperatorContext<'_>,
+    launch: Option<&isolated_build::Launch<'_>>,
+) -> Option<&'static str> {
     match value {
         Value::Object(fields) => {
             let cwd = fields
                 .get("cwd")
                 .and_then(Value::as_str)
                 .map_or(cwd, Path::new);
+            // An analyzed operation carries its own cwd evidence and the
+            // literal assignments that launch it.
+            let local;
+            let launch = if value["request"].is_object() {
+                local = isolated_build::Launch {
+                    cwd_known: value["context"]["cwd_known"] != false,
+                    operation: Some(value),
+                    env_override: None,
+                };
+                Some(&local)
+            } else {
+                launch
+            };
             value["executable"]
                 .as_str()
                 .and_then(|executable| {
@@ -663,16 +716,16 @@ fn route(value: &Value, cwd: &Path, plain: bool) -> Option<&'static str> {
                         .flatten()
                         .map(|word| word.as_str().unwrap_or(""))
                         .collect();
-                    launch_route(executable, &arguments, cwd, 0, plain)
+                    launch_route(executable, &arguments, cwd, 0, context, launch)
                 })
                 .or_else(|| {
                     fields
                         .iter()
                         .filter(|(key, _)| !["evaluation", "source_units"].contains(&key.as_str()))
-                        .find_map(|(_, v)| route(v, cwd, plain))
+                        .find_map(|(_, v)| route(v, cwd, context, launch))
                 })
         }
-        Value::Array(values) => values.iter().find_map(|v| route(v, cwd, plain)),
+        Value::Array(values) => values.iter().find_map(|v| route(v, cwd, context, launch)),
         _ => None,
     }
 }
@@ -684,14 +737,16 @@ const LAUNCH_DEPTH: usize = 16;
 /// The recovery route of one literal launch: the operator CLI, a possible
 /// copy of its MCP server, or a Hub start that reaches Shield's terminal
 /// confirmation. Looks through `env`, Hub's forwarded command and PTY carriers.
-/// `plain`: nothing in the request changes how `program` resolves, so the hook
-/// sees the file that will run.
+/// Only a direct launch in a request that changes no program resolution sees
+/// the file that will run. `launch` is `None` where isolation can't be
+/// established, such as a Hub-forwarded command.
 fn launch_route(
     program: &str,
     arguments: &[&str],
     cwd: &Path,
     depth: usize,
-    plain: bool,
+    context: &OperatorContext<'_>,
+    launch: Option<&isolated_build::Launch<'_>>,
 ) -> Option<&'static str> {
     if depth > LAUNCH_DEPTH {
         return carried_route(&[&[program], arguments].concat(), cwd);
@@ -700,28 +755,45 @@ fn launch_route(
     let named =
         |test: &dyn Fn(&std::ffi::OsStr) -> bool| program_names.iter().any(|name| test(name));
     if named(&hub_name)
-        && let Some(route) = hub_route(arguments, cwd, depth)
+        && let Some(route) = hub_route(arguments, cwd, depth, context)
     {
         return Some(route);
     }
     if named(&operator_name) {
-        return shield_route(arguments);
-    }
-    if arguments.windows(2).any(|pair| pair == ["mcp", "serve"])
-        && !(plain && other_server(program, cwd))
-    {
-        return Some(recovery_category(arguments));
+        let route = shield_route(arguments)?;
+        let isolated = launch.is_some_and(|launch| {
+            isolated_build::allowed(program, arguments, cwd, context, launch)
+        });
+        return (!isolated).then_some(route);
     }
     if named(&|name| native_name(name, "env".as_ref())) {
         let words = [&["env"], arguments].concat();
         return match crate::shell::literal_launcher_offset(&words) {
-            Some(offset) => words[offset..]
-                .split_first()
-                .and_then(|(program, arguments)| {
-                    launch_route(program, arguments, cwd, depth + 1, false)
-                }),
+            Some(offset) => {
+                let inner = launch.and_then(|launch| {
+                    let env = launch.resolve_env(context.root)?;
+                    Some(isolated_build::Launch {
+                        cwd_known: launch.cwd_known,
+                        operation: launch.operation,
+                        env_override: Some(isolated_build::apply_env_words(
+                            &env,
+                            &words[1..offset],
+                        )?),
+                    })
+                });
+                words[offset..]
+                    .split_first()
+                    .and_then(|(program, arguments)| {
+                        launch_route(program, arguments, cwd, depth + 1, context, inner.as_ref())
+                    })
+            }
             None => carried_route(arguments, cwd),
         };
+    }
+    if arguments.windows(2).any(|pair| pair == ["mcp", "serve"])
+        && !(depth == 0 && context.plain && other_server(program, cwd))
+    {
+        return Some(recovery_category(arguments));
     }
     named(&pty_carrier)
         .then(|| carried_route(arguments, cwd))
@@ -729,7 +801,12 @@ fn launch_route(
 }
 
 /// A Hub start that allows Shield Asks, or the command Hub forwards after `--`.
-fn hub_route(arguments: &[&str], cwd: &Path, depth: usize) -> Option<&'static str> {
+fn hub_route(
+    arguments: &[&str],
+    cwd: &Path,
+    depth: usize,
+    context: &OperatorContext<'_>,
+) -> Option<&'static str> {
     if allowing_hub_start(arguments.iter().copied()) {
         return Some("hub-shield-confirmation");
     }
@@ -737,7 +814,7 @@ fn hub_route(arguments: &[&str], cwd: &Path, depth: usize) -> Option<&'static st
     let (program, forwarded) = arguments[split + 1..].split_first()?;
     hub_subcommand(&mut arguments[..split].iter().copied())
         .is_none_or(|command| matches!(command, "shell" | "exec"))
-        .then(|| launch_route(program, forwarded, cwd, depth + 1, false))
+        .then(|| launch_route(program, forwarded, cwd, depth + 1, context, None))
         .flatten()
 }
 
@@ -929,12 +1006,20 @@ fn recovery_category(arguments: &[&str]) -> &'static str {
     let mut words = arguments.iter().copied();
     let mut command = words.next();
     while let Some(word) = command {
-        if matches!(word, "--project" | "--debug-log-dir" | "--cache-dir") {
+        if matches!(
+            word,
+            "--project" | "--debug-log-dir" | "--cache-dir" | "--config"
+        ) {
             words.next();
         } else if !matches!(word, "--json" | "--no-debug-log")
-            && !["--project=", "--debug-log-dir=", "--cache-dir="]
-                .iter()
-                .any(|prefix| word.starts_with(prefix))
+            && ![
+                "--project=",
+                "--debug-log-dir=",
+                "--cache-dir=",
+                "--config=",
+            ]
+            .iter()
+            .any(|prefix| word.starts_with(prefix))
         {
             break;
         }
@@ -985,10 +1070,13 @@ fn read_only(arguments: &[&str]) -> bool {
     }
     let verb = loop {
         match words.next() {
-            Some("--project" | "--debug-log-dir" | "--cache-dir") => {
+            Some("--project" | "--debug-log-dir" | "--cache-dir" | "--config") => {
                 words.next();
             }
             Some(word) if word.starts_with('-') => {}
+            Some("__internal") => {
+                return matches!(words.next(), Some("validate" | "test-pack"));
+            }
             Some(word) if OPERATOR_NOUNS.contains(&word) => {}
             other => break other,
         }
@@ -1021,6 +1109,7 @@ fn help_only(arguments: &[&str]) -> bool {
                 return false;
             }
         } else if !((word.starts_with("--project=") && word.len() > 10)
+            || *word == "__internal"
             || (word.starts_with(|c: char| c.is_ascii_lowercase())
                 && word.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')))
         {
@@ -1174,12 +1263,13 @@ fn inspect_recorded(
             // operation only prints, restores or lists names.
             let executable_writes =
                 matches!(access, Access::Output | Access::Restore | Access::Listing);
+            let has_literal = fields.get("literal").and_then(Value::as_str).is_some();
             strictest(
                 [named, output, assignments].into_iter().chain(
                     fields
                         .iter()
                         .filter(|(key, _)| {
-                            ![
+                            !([
                                 "evaluation",
                                 "source",
                                 "source_units",
@@ -1192,6 +1282,7 @@ fn inspect_recorded(
                                 "stdin",
                             ]
                             .contains(&key.as_str())
+                                || (has_literal && matches!(key.as_str(), "raw" | "fragments")))
                         })
                         .map(|(key, v)| {
                             if key == "words"
@@ -1460,7 +1551,8 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
         return Protection::Blocked;
     }
     if guard.explicit_access()
-        && (guard.cache.is_some_and(|cache| within(path, cache)) || project_runtime_path(path))
+        && (guard.cache.is_some_and(|cache| within(path, cache))
+            || (project_runtime_path(path) && !temporary_outside_project(path, guard)))
     {
         return Protection::Blocked;
     }
@@ -1501,6 +1593,9 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     let Some(index) = bundle_index(&parts) else {
         return agent_home_protection(path, guard, access);
     };
+    if temporary_outside_project(path, guard) {
+        return Protection::None;
+    }
     match parts.get(index + 1) {
         Some(part) if state_component(part) => Protection::Blocked,
         // Naming the folder reaches its state unless Git and listings skip it.
@@ -1614,6 +1709,58 @@ fn configuration_path(path: &Path, guard: Guard<'_>) -> bool {
             .iter()
             .any(|root| path.starts_with(resolve_existing(root)))
     })
+}
+
+/// Whether `path` resolves strictly inside a verified temporary write root
+/// outside the enrolled project, its managed checkouts, user Shield state,
+/// caches, explicit policy files and protected agent configuration roots.
+fn temporary_outside_project(path: &Path, guard: Guard<'_>) -> bool {
+    let Some(scope) = guard.working_files else {
+        return false;
+    };
+    let Some(reads) = guard.project_reads else {
+        return false;
+    };
+    let resolved = resolve_existing(path);
+    if !scope
+        .write
+        .iter()
+        .any(|root| within(&resolved, root) && resolved != *root)
+    {
+        return false;
+    }
+    let owner = resolve_existing(reads.root);
+    // Keep both the lexical project path and its resolved target protected so
+    // an enrolled `.shield` symlinked into temp never loses protection.
+    if within(path, reads.root) || within(path, &owner) || within(&resolved, &owner) {
+        return false;
+    }
+    if user_state_root().is_some_and(|private| within(path, private) || within(&resolved, private))
+    {
+        return false;
+    }
+    if guard.cache.is_some_and(|cache| {
+        let resolved_cache = resolve_existing(cache);
+        within(path, cache) || within(path, &resolved_cache) || within(&resolved, &resolved_cache)
+    }) {
+        return false;
+    }
+    if explicit_policy(path).is_some() || explicit_policy(&resolved).is_some() {
+        return false;
+    }
+    if configuration_path(path, guard) || configuration_path(&resolved, guard) {
+        return false;
+    }
+    !reads
+        .managed
+        .get_or_init(|| crate::agents::hub_workspace::ManagedRoots::new(reads.root))
+        .paths(Some(&resolved))
+        .any(|managed| {
+            let resolved_managed = resolve_existing(managed);
+            within(path, managed)
+                || within(path, &resolved_managed)
+                || within(&resolved, &resolved_managed)
+        })
 }
 
 /// Operations refused before their paths are inspected: a redirect whose
@@ -2258,10 +2405,17 @@ mod historical_skills {
 
     #[test]
     fn read_only_shield_commands_run_and_changes_keep_their_route() {
+        let guard = Guard {
+            cache: None,
+            working_files: None,
+            project_reads: None,
+            wildcards_expanded: false,
+        };
         let shield = |arguments: serde_json::Value| {
             operator_route(
                 &json!({"executable":"shield","arguments":arguments}),
                 Path::new("/"),
+                guard,
             )
         };
         for arguments in [
@@ -2309,10 +2463,20 @@ mod historical_skills {
     fn carried_operator_cli_keeps_the_direct_route() {
         let fixture = assert_fs::TempDir::new().unwrap();
         let cwd = fixture.path().canonicalize().unwrap();
+        let guard = Guard {
+            cache: None,
+            working_files: None,
+            project_reads: None,
+            wildcards_expanded: false,
+        };
         // Words are separated by `|`, so one word can hold a command string.
         let route = |argv: &str| {
             let argv: Vec<&str> = argv.split('|').collect();
-            operator_route(&json!({"executable":argv[0],"arguments":&argv[1..]}), &cwd)
+            operator_route(
+                &json!({"executable":argv[0],"arguments":&argv[1..]}),
+                &cwd,
+                guard,
+            )
         };
         for argv in [
             "script|-q|/dev/null|shield|init",
@@ -2624,6 +2788,12 @@ mod windows_tests {
 
     #[test]
     fn windows_operator_cli_includes_native_executables_and_shims() {
+        let guard = Guard {
+            cache: None,
+            working_files: None,
+            project_reads: None,
+            wildcards_expanded: false,
+        };
         for executable in [
             "shield",
             "shield.exe",
@@ -2633,14 +2803,314 @@ mod windows_tests {
             assert!(
                 operator_cli(
                     &serde_json::json!({"request":{"executable":executable,"arguments":["policy","review"]}}),
-                    Path::new(r"C:\Acme")
+                    Path::new(r"C:\Acme"),
+                    guard,
                 ),
                 "{executable}"
             );
         }
         assert!(!operator_cli(
             &serde_json::json!({"request":{"executable":"shield-notes.exe","arguments":[]}}),
-            Path::new(r"C:\Acme")
+            Path::new(r"C:\Acme"),
+            guard,
         ));
+    }
+}
+
+/// Throwaway QA projects under a verified temporary root, outside the
+/// enrolled project: their `.shield` folders and a local Shield build run
+/// against them follow ordinary policy.
+#[cfg(test)]
+mod temporary_projects {
+    use super::*;
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises temporary-root, enrolled-project, and symlink boundaries across both policy modes"
+    )]
+    fn temporary_project_shield_folder_outside_enrolled_project_follows_ordinary_policy() {
+        let base = assert_fs::TempDir::new().unwrap();
+        let root = base.path().canonicalize().unwrap();
+        let enrolled = root.join("enrolled");
+        let scratch = root.join("scratch");
+        let temp_project = scratch.join("qa-project");
+        std::fs::create_dir_all(enrolled.join(".shield/state")).unwrap();
+        std::fs::create_dir_all(&temp_project).unwrap();
+        let working = crate::location::WorkingFiles {
+            write: vec![scratch.clone()],
+            ..Default::default()
+        };
+        for explicit in [false, true] {
+            let reads = ProjectReads::new(&enrolled, &[]).with_explicit_access(explicit);
+            let guard = Guard {
+                cache: None,
+                working_files: Some(&working),
+                project_reads: Some(&reads),
+                wildcards_expanded: false,
+            };
+            for target in [
+                temp_project.join(".shield"),
+                temp_project.join(".shield/config.yml"),
+                temp_project.join(".shield/state/state.json"),
+                temp_project.join(".shield/.gitignore"),
+                temp_project.join(".config/shield/config.yml"),
+            ] {
+                assert_eq!(
+                    classify(&target, guard, Access::Write),
+                    Protection::None,
+                    "explicit={explicit} {target:?}"
+                );
+                assert_eq!(
+                    classify(&target, guard, Access::Read),
+                    Protection::None,
+                    "explicit={explicit} {target:?}"
+                );
+                assert!(
+                    !removal(&target, &enrolled, guard),
+                    "explicit={explicit} {target:?}"
+                );
+            }
+            // The enrolled project's own .shield stays protected even if the
+            // enrolled project itself lies under a temporary write root.
+            let enrolled_inside_temp = crate::location::WorkingFiles {
+                write: vec![root.clone()],
+                ..Default::default()
+            };
+            let guard_enrolled_in_temp = Guard {
+                working_files: Some(&enrolled_inside_temp),
+                ..guard
+            };
+            assert_eq!(
+                classify(
+                    &enrolled.join(".shield"),
+                    guard_enrolled_in_temp,
+                    Access::Write
+                ),
+                Protection::Blocked
+            );
+            assert_eq!(
+                classify(
+                    &enrolled.join(".shield/state/state.json"),
+                    guard_enrolled_in_temp,
+                    Access::Write
+                ),
+                Protection::Blocked
+            );
+            assert!(removal(
+                &enrolled.join(".shield"),
+                &enrolled,
+                guard_enrolled_in_temp
+            ));
+            #[cfg(unix)]
+            {
+                let link = scratch.join("escape-link");
+                if !link.exists() {
+                    std::os::unix::fs::symlink(&enrolled, &link).unwrap();
+                }
+                assert_eq!(
+                    classify(&link.join(".shield/state/state.json"), guard, Access::Write),
+                    Protection::Blocked
+                );
+                assert_eq!(
+                    classify(&link.join(".shield"), guard, Access::Write),
+                    Protection::Blocked
+                );
+                assert_eq!(
+                    classify(&link.join(".shield/config.yml"), guard, Access::Write),
+                    if explicit {
+                        Protection::None
+                    } else {
+                        Protection::Blocked
+                    }
+                );
+                // An enrolled `.shield` symlinked into temp keeps fixed protection.
+                let linked_project = root.join("enrolled-linked");
+                let linked_target = scratch.join("redirected-shield");
+                std::fs::create_dir_all(&linked_project).unwrap();
+                std::fs::create_dir_all(&linked_target).unwrap();
+                let linked_shield = linked_project.join(".shield");
+                if !linked_shield.exists() {
+                    std::os::unix::fs::symlink(&linked_target, &linked_shield).unwrap();
+                }
+                let linked_reads =
+                    ProjectReads::new(&linked_project, &[]).with_explicit_access(explicit);
+                let linked_guard = Guard {
+                    project_reads: Some(&linked_reads),
+                    ..guard
+                };
+                assert_eq!(
+                    classify(
+                        &linked_shield.join("state/state.json"),
+                        linked_guard,
+                        Access::Write
+                    ),
+                    Protection::Blocked
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercises allowed, blocked, relative-config, inherited-env and copied-binary cases against one fixture"
+    )]
+    fn isolated_local_shield_build_exempts_temp_qa_without_opening_operator_cli() {
+        let base = assert_fs::TempDir::new().unwrap();
+        let root = base.path().canonicalize().unwrap();
+        let enrolled = root.join("enrolled");
+        let scratch = root.join("scratch");
+        let qa_home = scratch.join("qa-home");
+        let qa_project = scratch.join("qa-project");
+        let debug_shield = enrolled.join("packages/shield/target/debug/shield");
+        std::fs::create_dir_all(debug_shield.parent().unwrap()).unwrap();
+        std::fs::write(&debug_shield, b"debug-shield").unwrap();
+        std::fs::create_dir_all(&qa_home).unwrap();
+        std::fs::create_dir_all(&qa_project).unwrap();
+
+        let working = crate::location::WorkingFiles {
+            write: vec![scratch.clone()],
+            ..Default::default()
+        };
+        let reads = ProjectReads::new(&enrolled, &[]).with_explicit_access(true);
+        let guard = Guard {
+            cache: None,
+            working_files: Some(&working),
+            project_reads: Some(&reads),
+            wildcards_expanded: false,
+        };
+        let snapshot = crate::configuration::Candidate::from_yaml("schema_version: 2\npacks: []\n")
+            .unwrap()
+            .capture(&[], None)
+            .unwrap();
+        let evaluator =
+            crate::configuration::Evaluator::new(vec![(crate::policy::Scope::Project, snapshot)])
+                .unwrap();
+        let clean_env = |_: &str| None;
+        let check_at =
+            |cwd: &Path, source: &str, env: &dyn Fn(&str) -> Option<std::ffi::OsString>| {
+                let analysis = crate::shell::analyze(
+                    source,
+                    crate::shell::Dialect::Bash,
+                    enrolled.to_str().unwrap(),
+                    cwd.to_str().unwrap(),
+                    &evaluator,
+                )
+                .unwrap();
+                operator_route_with_env(&analysis, cwd, guard, Some(env))
+            };
+        let check = |source: &str| check_at(&enrolled, source, &clean_env);
+        let bin = debug_shield.to_str().unwrap();
+        let home = qa_home.to_str().unwrap();
+        let proj = qa_project.to_str().unwrap();
+        // Isolated local build with temp HOME and temp --project passes operator_route.
+        for allowed in [
+            format!(
+                "HOME={home} {bin} __internal native-hook --project {proj} --agent claude --event PreToolUse"
+            ),
+            format!(
+                "env HOME={home} {bin} __internal native-hook --project {proj} --agent claude --event PreToolUse"
+            ),
+            format!(
+                "env -u XDG_CONFIG_HOME HOME={home} {bin} __internal native-hook --project={proj} --agent claude"
+            ),
+            format!("HOME={home} {bin} __internal test-init --project {proj}"),
+            format!("HOME={home} {bin} mcp serve --project {proj}"),
+            format!("env HOME={home} {bin} mcp serve --project {proj}"),
+            format!("HOME={home} {bin} --config custom.yml __internal test-init --project {proj}"),
+            format!("HOME={home} {bin} --config custom.yml mcp serve --project {proj}"),
+            format!("{bin} __internal test-pack --help"),
+            format!("{bin} __internal test-pack --pack a.yml --cases b.yml"),
+            format!("{bin} __internal validate --pack a.yml"),
+        ] {
+            assert_eq!(check(&allowed), None, "{allowed}");
+        }
+        // Missing temp HOME, project outside temp, bare shield, PATH tampering,
+        // relative --config escape, __internal run, exported env or chained operator CLI stay blocked.
+        for blocked in [
+            format!(
+                "{bin} __internal native-hook --project {proj} --agent claude --event PreToolUse"
+            ),
+            format!(
+                "HOME={home} {bin} __internal native-hook --project {} --agent claude --event PreToolUse",
+                enrolled.display()
+            ),
+            format!(
+                "HOME={} {bin} __internal native-hook --project {proj} --agent claude --event PreToolUse",
+                enrolled.display()
+            ),
+            format!(
+                "HOME={home} shield __internal native-hook --project {proj} --agent claude --event PreToolUse"
+            ),
+            format!(
+                "HOME={home} {bin} mcp serve --project {proj} --publish-installation {proj}/out"
+            ),
+            format!("HOME={home} {bin} __internal run --project {proj} -- shield disable"),
+            format!("PATH=/tmp HOME={home} {bin} __internal test-init --project {proj}"),
+            format!("HOME={home} {bin} __internal test-init --project {proj} && shield disable"),
+            format!("env -i {bin} __internal test-init --project {proj}"),
+            format!("env -C /tmp HOME={home} {bin} __internal test-init --project {proj}"),
+            format!(
+                "HOME={home} XDG_CONFIG_HOME={} {bin} __internal test-init --project {proj}",
+                enrolled.display()
+            ),
+            format!("HOME={home} XDG_CACHE_HOME=$X {bin} __internal test-init --project {proj}"),
+            format!(
+                "export XDG_CACHE_HOME={}; HOME={home} {bin} __internal test-init --project {proj}",
+                enrolled.display()
+            ),
+        ] {
+            assert!(check(&blocked).is_some(), "{blocked}");
+        }
+        // Relative --config resolves against --project for __internal/mcp serve, not cwd.
+        let deep_cwd = scratch.join("a/b/c/d");
+        std::fs::create_dir_all(&deep_cwd).unwrap();
+        assert!(
+            check_at(
+                &deep_cwd,
+                &format!("HOME={home} {bin} --config ../../../../../../etc/x __internal test-init --project {proj}"),
+                &clean_env,
+            )
+            .is_some()
+        );
+        // Inherited outside XDG_CACHE_HOME blocks unless overridden, unset, or cleared.
+        let outside_xdg =
+            |name: &str| (name == "XDG_CACHE_HOME").then(|| enrolled.as_os_str().to_os_string());
+        assert!(
+            check_at(
+                &enrolled,
+                &format!("HOME={home} {bin} __internal test-init --project {proj}"),
+                &outside_xdg,
+            )
+            .is_some()
+        );
+        for cleared in [
+            format!(
+                "HOME={home} XDG_CACHE_HOME={home}/cache {bin} __internal test-init --project {proj}"
+            ),
+            format!(
+                "env -u XDG_CACHE_HOME HOME={home} {bin} __internal test-init --project {proj}"
+            ),
+            format!("env -i HOME={home} {bin} __internal test-init --project {proj}"),
+        ] {
+            assert_eq!(
+                check_at(&enrolled, &cleared, &outside_xdg),
+                None,
+                "{cleared}"
+            );
+        }
+        // A copy of the running executable inside the project is not a distinct build.
+        let copied_bin = enrolled.join("packages/shield/target/copy/shield");
+        std::fs::create_dir_all(copied_bin.parent().unwrap()).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &copied_bin).unwrap();
+        assert!(
+            check(&format!(
+                "HOME={home} {} __internal test-init --project {proj}",
+                copied_bin.display()
+            ))
+            .is_some()
+        );
     }
 }

@@ -32,6 +32,24 @@ pub enum Command {
     Run(Run),
     /// Print the history reader's verified, correlated event view for fixtures.
     HistoryEvents(HistoryEvents),
+    /// Development-build-only non-interactive enrollment for a temporary test project.
+    #[cfg(debug_assertions)]
+    TestInit(TestInit),
+}
+
+/// Development-build-only non-interactive enrollment for a temporary project and HOME.
+#[cfg(debug_assertions)]
+#[derive(Args)]
+pub struct TestInit {
+    /// Temporary project directory inside the system temporary folder.
+    #[arg(long)]
+    pub project: PathBuf,
+    /// Optional native agent(s) to register in the temporary project.
+    #[arg(long = "agent", value_parser = crate::agents::names())]
+    pub agents: Vec<String>,
+    /// Include the Baseline pack from the main registry.
+    #[arg(long)]
+    pub baseline: bool,
 }
 
 /// Read-only history event view of one enrolled project.

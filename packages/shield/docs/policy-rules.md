@@ -966,6 +966,19 @@ When writing a policy document directly, include `command-environment-v1` and
 `requirements-v1` in its capabilities. The read-root form also uses
 `location-v1` and `access-paths-v1`.
 
+### Pin an executable by BLAKE3 digest
+
+Add `executable_blake3` to an argv rule's `requirements` to pin a canonical
+absolute executable inside the project by its 64-character hexadecimal BLAKE3
+digest. The rule must specify an absolute `executable` path, `arguments.kind:
+exact` and `cwd: {exact: {root: project}}`. Shield hashes the regular file at
+decision time (up to 512 MiB, without following symlinks) and takes `on_unmet`
+when the file is missing, redirected, larger than 512 MiB or has a different
+digest. Combine it with `requirements.command_environment` to review a local
+build alongside explicit environment assignments. When writing a policy
+document directly, include `executable-blake3-v1` and `requirements-v1` in its
+capabilities.
+
 ### Other rule domains
 
 Rules also cover `shell`, `file`, `web`, `mcp` and completely bound

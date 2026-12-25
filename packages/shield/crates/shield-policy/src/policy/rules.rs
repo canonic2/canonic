@@ -19,6 +19,7 @@ pub(super) mod argument_rules;
 pub(crate) mod code_variables;
 pub(crate) mod command_environment;
 pub(crate) mod directories;
+pub(crate) mod executable_blake3;
 pub(crate) mod patterns;
 pub(crate) mod resources;
 pub(crate) mod selectors;
@@ -506,6 +507,9 @@ impl Rule {
                     true,
                     self.decision == Decision::Allow,
                 )?;
+                if requirements.get(executable_blake3::KEY).is_some() {
+                    executable_blake3::validate_rule(&self.conditions)?;
+                }
             }
             let has = |key| {
                 self.conditions.get(key).is_some()
@@ -845,6 +849,10 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     if any_child_has_key(v, "within") {
                         result.extend(["location-v1".into(), "access-paths-v1".into()]);
                     }
+                    continue;
+                }
+                if key == executable_blake3::KEY {
+                    result.extend([executable_blake3::CAPABILITY.into(), "location-v1".into()]);
                     continue;
                 }
                 let capability = match key.as_str() {
@@ -1414,6 +1422,7 @@ fn rank(value: &Value) -> u8 {
         "targets",
         "argument_paths",
         "executable_location",
+        "executable_blake3",
         "docker_isolated_bind",
         "graphql",
         "field_paths",

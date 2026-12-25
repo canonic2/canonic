@@ -21,7 +21,7 @@ tempfile.workspace = true
 # UTF-16 encoded PowerShell launch commands keep project paths literal on Windows,
 # and callback recognition decodes them on every platform.
 base64.workspace = true
-blake3 = "1.8.2"
+blake3.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

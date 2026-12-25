@@ -44,6 +44,28 @@ mod working_files;
 mod writers;
 pub use working_files::{FileSearch, StdinSource, WorkingFiles};
 
+const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Computes the BLAKE3 digest of a canonical regular executable inside `project`.
+/// Never follows a redirected build path or reads more than 512 MiB.
+#[must_use]
+pub fn executable_blake3_digest(executable: &str, project: &Path) -> Option<blake3::Hash> {
+    use std::io::Read as _;
+    let path = Path::new(executable);
+    let root = project.canonicalize().ok()?;
+    if !path.is_absolute() || !path.starts_with(&root) || path.canonicalize().ok()? != path {
+        return None;
+    }
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_EXECUTABLE_BYTES {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?.take(MAX_EXECUTABLE_BYTES + 1);
+    let mut hash = blake3::Hasher::new();
+    let bytes = std::io::copy(&mut file, &mut hash).ok()?;
+    (bytes == metadata.len()).then(|| hash.finalize())
+}
+
 fn hidden(path: &Path) -> bool {
     path.components().any(
         |part| matches!(part, Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")),
@@ -687,6 +709,7 @@ pub struct Observer {
     #[cfg(any(unix, windows))]
     entries: RefCell<BTreeMap<PathBuf, EntryIdentity>>,
     targets: OnceCell<Targets>,
+    executable_blake3: OnceCell<Option<blake3::Hash>>,
     location_evidence: RefCell<Option<Value>>,
     observations: Cell<usize>,
     unverified: Cell<bool>,
@@ -745,6 +768,7 @@ impl Observer {
             #[cfg(any(unix, windows))]
             entries: RefCell::new(BTreeMap::new()),
             targets: OnceCell::new(),
+            executable_blake3: OnceCell::new(),
             location_evidence: RefCell::default(),
             observations: Cell::new(0),
             unverified: Cell::new(false),
@@ -1735,6 +1759,24 @@ impl crate::policy::rules::resources::Resources for Observer {
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
         Self::executable_location(self, predicate, patterns)
+    }
+    fn executable_blake3(&self, expected: &str) -> Option<&'static str> {
+        if self.filesystem_unknown() {
+            return Some("evidence_unavailable");
+        }
+        let Input::Argv { executable, .. } = &self.input else {
+            return Some("evidence_unavailable");
+        };
+        let Ok(expected) = blake3::Hash::from_hex(expected) else {
+            return Some("predicate_mismatch");
+        };
+        let Some(actual) = *self
+            .executable_blake3
+            .get_or_init(|| executable_blake3_digest(executable, &self.project))
+        else {
+            return Some("evidence_unavailable");
+        };
+        (actual != expected).then_some("predicate_mismatch")
     }
     fn project_file(
         &self,

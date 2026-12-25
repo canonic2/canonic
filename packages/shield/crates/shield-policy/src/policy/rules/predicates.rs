@@ -1,5 +1,8 @@
 //! Stateless domain/predicate checks over current request facts; no policy authority.
-use super::{Error, Facts, Input, Provider, argument_rules, command_environment, selectors};
+use super::{
+    Error, Facts, Input, Provider, argument_rules, command_environment, executable_blake3,
+    selectors,
+};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -178,6 +181,9 @@ fn predicate_codes(
         },
         "argument_paths" => codes.extend(argument_paths(predicate, facts, patterns)?),
         "executable_location" => codes.extend(executable_location(predicate, facts, patterns)?),
+        key if key == executable_blake3::KEY => {
+            codes.extend(check_executable_blake3(predicate, facts)?);
+        }
         "docker_isolated_bind" => {
             codes.extend(docker_isolated_bind(predicate, facts, patterns)?);
         }
@@ -227,6 +233,21 @@ fn executable_location(
         .map_or(Ok(Some("evidence_unavailable")), |locations| {
             locations.executable_location(predicate, patterns)
         })
+}
+
+fn check_executable_blake3(
+    predicate: &Value,
+    facts: &Facts<'_>,
+) -> Result<Option<&'static str>, Error> {
+    let expected = predicate.as_str().ok_or(Error::Syntax)?;
+    if !facts.known_arguments || !facts.known_cwd {
+        return Ok(Some("evidence_unavailable"));
+    }
+    Ok(facts
+        .locations
+        .map_or(Some("evidence_unavailable"), |locations| {
+            locations.executable_blake3(expected)
+        }))
 }
 
 fn unset_or_empty(names: &Value, facts: &Facts<'_>) -> Result<Option<&'static str>, Error> {

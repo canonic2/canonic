@@ -144,7 +144,15 @@ fn literal_operations(receipt: &Value) -> Option<&[Value]> {
     let operations = receipt["_shell_analysis"]["operations"].as_array()?;
     (!operations.is_empty()
         && operations.len() <= 256
-        && operations.iter().all(|op| op["coverage"] == "literal-argv"))
+        && operations.iter().any(|op| op["coverage"] == "literal-argv")
+        && operations.iter().all(|op| {
+            matches!(
+                op["coverage"].as_str(),
+                Some(
+                    "literal-argv" | "literal-command-environment" | "checked-command-environment"
+                )
+            )
+        }))
     .then_some(operations.as_slice())
 }
 
@@ -224,8 +232,13 @@ fn handoff_session(
         let prepared=candidates.iter().map(|r|scope::prepare(&r.scope)).collect::<Result<Vec<_>,_>>()?;
         let mut selected=std::collections::BTreeMap::<String,Value>::new();
         for operation in operations {
+            if operation["coverage"] != "literal-argv" {
+                if operation["decision"] != "allow" {return Ok(None);}
+                continue;
+            }
             if operation["decision"]=="allow" {continue;}
             if failed_requirements(operation) {return Ok(None);}
+            let Some(assignments)=crate::shell::literal_command_assignments(operations,operation,false) else {return Ok(None);};
             let request:Request=serde_json::from_value(operation["request"].clone()).map_err(|_|Error::Invalid("unsupported_scope: operation context unavailable"))?;
             // Remapped argv/file consumers need their own selector binding;
             // the written argv alone cannot describe their effective context.
@@ -239,7 +252,7 @@ fn handoff_session(
                 let Some(grant)=&candidate.grant else{continue;};
                 if !grant.clock.valid(candidate.duration*1000)? {continue;}
                 if operation["decision"]=="deny" && !scope::covered_denies(&candidate.override_evidence,&operation["evaluation"]["evaluation"]) {continue;}
-                if !scope::matches(prepared,&request)? {continue;}
+                if !scope::matches(prepared,&request,&assignments)? {continue;}
                 let (Some(unit),Some(start),Some(end))=(operation["source_unit"].as_u64(),operation["span"]["start"].as_u64(),operation["span"]["end"].as_u64()) else{return Ok(None);};
                 found=Some(json!({"grant_id":grant.id,"approval_id":grant.approval,"operation_refs":[format!("shell:{unit}:{start}-{end}")],"override_denies":if operation["decision"]=="deny"{candidate.overrides.clone()}else{json!([])}}));break;
             }
