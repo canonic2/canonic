@@ -865,6 +865,35 @@ mod tests {
         let diff = failed.failure.unwrap().diff.unwrap();
         assert!(diff.contains("[SECRET]"), "{diff}");
         assert!(!diff.contains("ab1") && !diff.contains("cd2"), "{diff}");
+        // An MCP exchange holds the secret as JSON, in the request and here
+        // also in the reply.
+        let failed = goal(
+            r#"mcp /bin/sh server.sh
+request acme/echo '{"key":"${KEY}"}'
+json result /missing == '1'
+```
+
+```sh file=server.sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"acme","version":"1.0.0"}}}\n' "$id";;
+    *'"acme/echo"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$line";;
+  esac
+done
+"#,
+        )
+        .await;
+        let shown = [
+            failed.failure.unwrap().actual.unwrap(),
+            failed.evidence.unwrap().transcript,
+        ];
+        for text in shown {
+            assert!(text.contains("[SECRET]"), "{text}");
+            assert!(!text.contains("ab1") && !text.contains("cd2"), "{text}");
+        }
         goal("snapshot /bin/sh -c 'echo $TOKEN' ${{ secrets.token }}\n").await;
         let mut pending = Vec::new();
         let mut stack = vec![root.join("snapshots")];

@@ -175,16 +175,17 @@ impl Mask {
             for reserved in [&b" \"#<>?^`{}"[..], b" \"#<>'", b" \"<>`"] {
                 spellings.push(percent_encoded(secret, |c| reserved.contains(&c)));
             }
-            // Evidence also writes values as JSON and as quoted goal words.
-            for quoted in [
-                serde_json::json!(secret).to_string(),
-                super::syntax::quote_word(secret),
-            ] {
-                let inner = quoted
-                    .strip_prefix(['"', '\''])
-                    .and_then(|q| q.strip_suffix(['"', '\'']));
-                spellings.extend(inner.map(str::to_owned));
-            }
+            // Evidence also writes values as JSON, as JSON that a text inside
+            // JSON holds, and as quoted goal words.
+            let inner = |quoted: String| {
+                let quoted = quoted.strip_prefix(['"', '\''])?;
+                quoted.strip_suffix(['"', '\'']).map(str::to_owned)
+            };
+            let json = |text: &str| inner(serde_json::json!(text).to_string());
+            let once = json(secret);
+            spellings.extend(once.as_deref().and_then(json));
+            spellings.extend(once);
+            spellings.extend(inner(super::syntax::quote_word(secret)));
         }
         // Longest first, so a secret that contains another is hidden whole.
         spellings.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -311,6 +312,8 @@ mod tests {
         for text in [
             secret.clone(),
             serde_json::json!({"password":secret}).to_string(),
+            serde_json::json!({"text":serde_json::json!({"password":secret}).to_string()})
+                .to_string(),
             crate::goal::syntax::quote_word(&secret),
         ] {
             let masked = mask.apply(&text);
