@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0
+
+- **Breaking, Windows only:** `launch::spawn_owned_command` and `launch::OwnedJob` now need the `owned-command` Cargo feature, which is off by default. It holds the only code that uses an unstable standard-library API, so everything else in the library builds without unstable features. To keep using them, enable the feature and build with a nightly toolchain: `cargo add canonic-process-kit --features owned-command`.
+- Fixed `Service::Systemd` activation on Linux, which always failed because `systemctl` could not find the user manager. Activation now reaches it through `/run/user/<uid>`. Implement `Launcher` yourself if your user manager uses another runtime directory.
+- Fixed clients on Windows failing with an access error while an exiting manager's socket was still being deleted. Connect-or-start now keeps probing within its readiness budget while the old manager holds its lease, and returns the access error once two consecutive refused probes find no lease holder. Version replacement and `recovery::call` also retry a connection refused this way, before any request is sent.
+
 ## 0.11.1
 
 - Fixed a one-shot request's connection staying open after its result was collected when the caller still held the `Abandon` handle from `Admitted::abandon_handle`. The manager now sees the connection close as soon as the request completes, and calling `abandon` afterwards does nothing.
