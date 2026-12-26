@@ -35,6 +35,9 @@ pub(super) struct State {
     /// place that creates nothing: it only renames regular files over names
     /// that exist, so no absent name appears.
     pub(super) edits_only: bool,
+    /// The program in another stage of this pipeline whose possible file
+    /// changes first made `filesystem_unknown` true here.
+    pub(super) changing_stage: Option<String>,
     pub(super) environment_unknown: bool,
     pub(super) functions: BTreeMap<String, Vec<FunctionBinding>>,
     pub(super) defined_functions: BTreeSet<String>,
@@ -313,6 +316,26 @@ pub(super) fn taint(node: &Node, state: &mut State) {
 /// [`changes_files`] judges commands by name, which a function can shadow.
 pub(super) fn may_change_files(node: &Node, state: &State) -> bool {
     !state.functions.is_empty() || changes_files(node)
+}
+
+/// The literal name of the first pipeline stage in `node` that may change files.
+/// Groups, loops and other compound stages have no single name.
+pub(super) fn changing_stage(node: &Node) -> Option<&str> {
+    match node {
+        Node::Binary {
+            operator,
+            left,
+            right,
+        } if matches!(operator.as_str(), "|" | "|&") => {
+            changing_stage(left).or_else(|| changing_stage(right))
+        }
+        Node::Command { words, .. } if changes_files(node) => words
+            .iter()
+            .find(|word| !assignment(&word.raw))?
+            .literal
+            .as_deref(),
+        _ => None,
+    }
 }
 
 /// Whether `node` is one command that only reads files or prints text, so

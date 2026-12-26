@@ -1830,10 +1830,16 @@ fn grep_and_nl_read_verified_absences_and_name_operands_they_cannot_check() {
         ] {
             assert_permitted(&call(root.path(), agent, source), agent);
         }
-        for (source, operand) in [
-            ("grep -n Acme README.md dangling", "dangling"),
-            ("grep -rn Acme dangling/child docs", "dangling/child"),
-            ("nl -ba dangling", "dangling"),
+        for (source, operand, command) in [
+            ("grep -n Acme README.md dangling", "dangling", "grep"),
+            (
+                "grep -rn Acme dangling/child docs",
+                "dangling/child",
+                "grep",
+            ),
+            ("nl -ba dangling", "dangling", "nl"),
+            // An earlier step may create the file, so its absence is unknown.
+            ("touch made.md && nl -ba made.md", "made.md", "nl"),
         ] {
             let value = call(root.path(), agent, source);
             assert_eq!(denial_decision(&value), "deny", "{source}: {value}");
@@ -1842,7 +1848,7 @@ fn grep_and_nl_read_verified_absences_and_name_operands_they_cannot_check() {
                 .unwrap();
             for text in [summary, reason(&value)] {
                 assert!(
-                    text.contains(&format!("Read operand `{operand}`")),
+                    text.contains(&format!("Read operand `{operand}` of `{command}`")),
                     "{source}: {value}"
                 );
                 assert!(!text.contains("A required check could not be completed"));

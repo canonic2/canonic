@@ -1037,14 +1037,42 @@ fn derived_directories_reach_every_pipeline_stage() {
             assert_eq!(stage[0]["context"]["cwd_known"], true, "{source}: {value}");
         }
     }
-    // A `cd` inside a stage, or after a stage that may change files, still
-    // derives nothing new. That includes logical `cd .`: Bash changes to
-    // `$PWD` by name, which a sibling may have swapped.
+}
+
+#[test]
+fn cd_inside_a_stage_resolves_while_the_other_stages_only_read() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    let sub = base.join("sub");
+    for (source, folder, decision) in [
+        (
+            "cd -P -- ./sub && echo x | (cd . && acme read)",
+            &sub,
+            "allow",
+        ),
+        (
+            "cd -P -- ./sub && echo x | (cd -P -- .. && acme read)",
+            &base,
+            "deny",
+        ),
+    ] {
+        let value = analyze(source, root.path());
+        let acme = commands(&value, "acme");
+        assert_eq!(acme[0]["decision"], decision, "{source}: {value}");
+        assert_eq!(
+            acme[0]["cwd"],
+            folder.to_str().unwrap(),
+            "{source}: {value}"
+        );
+        assert_eq!(acme[0]["context"]["cwd_known"], true, "{source}: {value}");
+    }
+    // Beside or after a stage that may change files, `cd` derives nothing new.
+    // That includes logical `cd .`: Bash changes to `$PWD` by name, which a
+    // sibling may have swapped.
     for source in [
-        "cd -P -- ./sub && echo x | (cd -P -- .. && acme read)",
         "cd -P -- ./sub && echo x | mkdir existing && cd -P -- .. && acme read",
-        "cd -P -- ./sub && echo x | (cd . && acme read)",
         "cd -P -- ./sub && mkdir existing | (cd ./ && acme read)",
+        "cd -P -- ./sub && (cd . && acme read) | mkdir existing",
     ] {
         let value = analyze(source, root.path());
         let acme = commands(&value, "acme");

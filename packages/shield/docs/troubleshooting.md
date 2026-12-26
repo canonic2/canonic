@@ -383,11 +383,12 @@ when that file is absent. The same checks apply to missing `rg` pattern files
 (`-f`) and `--ignore-file` paths. Missing paths outside permitted roots or under
 exclusions still fail policy. A missing recursive search directory is also
 checked against excluded subtrees it could cover. A path is treated as absent
-only when nothing earlier in the same command could create it; otherwise the
-refusal names the path, and running the read as its own command lets Shield
-check it. This applies to the paths you name. Searching or listing a folder that
-exists is decided the same way after another command that changes files as on its
-own. When the refusal says an earlier `cd` can fail, the path exists in only
+only when nothing before or beside it in the request could create it. Otherwise
+the refusal names the path and the command that reads it. If an earlier step
+creates the file, run the read as its own command after that step. Approving a
+folder doesn't help here. This applies to the paths you name. Searching or
+listing a folder that exists is decided the same way after another command that
+changes files as on its own. When the refusal says an earlier `cd` can fail, the path exists in only
 some of the folders the read may run in: join the two with `&&`, or use an
 absolute path. When it says a `cd` names a folder that does not exist, check the
 folder it was resolved from: the shell may already be inside the folder you

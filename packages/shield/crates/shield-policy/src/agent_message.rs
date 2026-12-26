@@ -76,9 +76,7 @@ fn missing_facts(explanation: &Value) -> impl Iterator<Item = &Value> {
 /// [`cwd_failure`] does, or the first when no option or test explains any.
 #[must_use]
 pub fn unverified(explanation: &Value) -> Option<&Value> {
-    if let Some(check) =
-        missing_facts(explanation).find(|check| check["evidence"]["resource"].is_object())
-    {
+    if let Some(check) = unavailable_resource(explanation) {
         return Some(check);
     }
     if missing_facts(explanation).any(|check| cause_of(explanation, check).is_some()) {
@@ -374,19 +372,16 @@ pub fn location_failure(explanation: &Value) -> Option<String> {
     Some(format!("{subject} {requirement}.{settings}"))
 }
 
+/// The missing fact that names a path Shield could not verify.
 fn unavailable_resource(explanation: &Value) -> Option<&Value> {
-    applied_checks(explanation)
-        .find(|check| {
-            check["code"] == "evidence_unavailable" && check["evidence"]["resource"].is_object()
-        })
-        .map(|check| &check["evidence"]["resource"])
+    missing_facts(explanation).find(|check| check["evidence"]["resource"].is_object())
 }
 
 /// A short recovery step that remains useful when a host shows only its tool
 /// error. Structured evidence retains the operand; raw OS errors are not echoed.
 #[must_use]
 pub fn resource_failure(explanation: &Value) -> Option<String> {
-    describe_unavailable_resource(unavailable_resource(explanation)?)
+    describe_unavailable_resource(explanation, unavailable_resource(explanation)?)
 }
 
 fn cwd_check(explanation: &Value) -> Option<&Value> {
@@ -411,7 +406,8 @@ pub fn cwd_failure(explanation: &Value) -> Option<String> {
     })
 }
 
-fn describe_unavailable_resource(resource: &Value) -> Option<String> {
+fn describe_unavailable_resource(explanation: &Value, check: &Value) -> Option<String> {
+    let resource = &check["evidence"]["resource"];
     let path = resource["path"].as_str()?;
     if path.is_empty() || path.len() > 512 || path.chars().any(|c| c == '`' || disguises_text(c)) {
         return None;
@@ -448,7 +444,7 @@ fn describe_unavailable_resource(resource: &Value) -> Option<String> {
             "could not be resolved. Check its path and links before retrying, or drop it."
         }
         "absence_unverified" => {
-            "does not exist, and another operation in this request could create it. Correct or drop the path, or run the read as its own command."
+            "does not exist, and another operation in this request could create it. If an earlier step creates it, run the read as its own command after that step. Otherwise correct or drop the path."
         }
         "folder_uncertain" => {
             "does not exist in one of the folders this command may run in, because an earlier `cd` in this request can fail. Join the command to that `cd` with `&&`, use an absolute path, or run the read as its own command."
@@ -461,7 +457,9 @@ fn describe_unavailable_resource(resource: &Value) -> Option<String> {
         }
         _ => return None,
     };
-    Some(format!("Read operand `{path}` {detail}"))
+    let command = checked_command(explanation, check)
+        .map_or_else(String::new, |command| format!(" of {command}"));
+    Some(format!("Read operand `{path}`{command} {detail}"))
 }
 
 /// The alternative sharing the most options with the request, so `rg --files`
@@ -596,8 +594,13 @@ fn detail_from(
         .or(cwd)
         .map_or(first, |check| check_guidance(explanation, check));
     let authored = guidance.and_then(|g| g["message"].as_str());
-    let message = resource
-        .and_then(describe_unavailable_resource)
+    let unverified_path =
+        resource.and_then(|check| describe_unavailable_resource(explanation, check));
+    // The message about an unverified path already gives the next step.
+    let alternative = guidance
+        .filter(|_| unverified_path.is_none())
+        .and_then(|g| closest(explanation, g, folder_alternatives));
+    let message = unverified_path
         .or_else(|| cwd.and_then(|_| cwd_failure(explanation)))
         .or_else(|| {
             if rewrite {
@@ -613,7 +616,6 @@ fn detail_from(
         .or_else(|| authored.map(str::to_owned))
         .or_else(|| failure(explanation))
         .or_else(|| rule_fallback.then(|| deciding_rule(explanation)).flatten());
-    let alternative = guidance.and_then(|g| closest(explanation, g, folder_alternatives));
     let mut detail = message.unwrap_or_default();
     if let Some(alternative) = alternative {
         if !detail.is_empty() {
@@ -778,7 +780,7 @@ mod tests {
         let message = resource_failure(&explanation).unwrap();
         assert!(message.contains("does not exist"), "{message}");
         assert!(
-            message.contains("run the read as its own command"),
+            message.contains("run the read as its own command after that step"),
             "{message}"
         );
         explanation["requirement_checks"][0]["evidence"]["resource"]["code"] =

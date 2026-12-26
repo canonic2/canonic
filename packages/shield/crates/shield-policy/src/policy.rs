@@ -1942,8 +1942,21 @@ fn applied_feedback(
             && matched.decision == decision
             && let Some(authored) = &matched.guidance
         {
+            // Neither another form nor folder access verifies a named path.
+            let unverified_path = matched.requirement_checks.iter().any(|check| {
+                check.code == "evidence_unavailable"
+                    && check
+                        .evidence
+                        .as_ref()
+                        .is_some_and(|evidence| evidence["resource"].is_object())
+            });
+            let alternatives = authored
+                .alternatives
+                .clone()
+                .filter(|_| !unverified_path)
+                .unwrap_or_default();
             guidance.push(diagnostics::GuidanceRecord {
-                alternatives: authored.alternatives.clone().unwrap_or_default(),
+                alternatives,
                 branch: Some(matched.branch),
                 candidate_only: true,
                 message: authored.message.clone(),

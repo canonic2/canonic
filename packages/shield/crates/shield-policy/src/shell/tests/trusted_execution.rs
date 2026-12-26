@@ -20,6 +20,34 @@ fn argv_rule(id: &str, decision: &str, executable: &str, args: &[&str]) -> Value
         "domain":"argv","executable":executable,"arguments":{"kind":"exact","values":args}}})
 }
 
+/// The evaluation of a shell request and the message its agent would read.
+fn explain(
+    evaluator: &Evaluator,
+    cwd: &str,
+    dialect: &str,
+    source: &str,
+    environment: Option<&BTreeMap<String, String>>,
+) -> (Value, String) {
+    use crate::policy::resolution::normalized::{Context, Input};
+    let context = Context {
+        cwd: cwd.into(),
+        environment: environment.cloned(),
+        working_files: None,
+    };
+    let input = Input::Shell {
+        source: source.into(),
+        dialect: dialect.into(),
+        dialect_version: None,
+        original_input: json!({"command":source}),
+    };
+    let now = crate::evidence::now();
+    let value = evaluator
+        .evaluate_normalized(&input, &context, cwd, None, &now, &|| Ok(()))
+        .unwrap();
+    let detail = crate::agent_message::detail(&value["explanation"]).unwrap_or_default();
+    (value, detail)
+}
+
 fn pack(rule: &Value, enabled: bool, overrides: &Value, custom: Option<Value>) -> Evaluator {
     let mut custom_shape = rule.clone();
     custom_shape.as_object_mut().unwrap().remove("when");
@@ -68,6 +96,10 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
             "domain":"argv","executable":"mkdir","arguments":{"kind":"exact","values":["input"]}}}),
         json!({"id":"page","decision":"allow","conditions":{
             "domain":"argv","executable":"head","arguments":{"kind":"exact","values":[]}}}),
+        json!({"id":"save","decision":"allow","conditions":{
+            "domain":"argv","executable":"tee","arguments":{"kind":"exact","values":["out.txt"]}}}),
+        json!({"id":"output","decision":"allow","conditions":{"domain":"file","action":"write"},
+            "requirements":{"destination":{"within":{"root":"project"}}},"on_unmet":{"decision":"ask"}}),
         json!({"id":"status","decision":"allow","conditions":{
             "domain":"argv","executable":"git","arguments":{"kind":"exact","values":["status","--short"]}}}),
         json!({"id":"compare","decision":"allow","conditions":{
@@ -103,17 +135,29 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
         ("node input", "allow"),
         ("rm input && node input", "ask"),
         ("node input; acme-check inspect input", "ask"),
-        // Pipeline stages run together, so no stage keeps file evidence that
-        // another stage could change while it runs.
-        ("node input | head", "ask"),
-        ("head | node input", "ask"),
-        ("acme-check inspect input | head", "ask"),
+        // A stage keeps its file evidence while the other stages only read.
+        ("node input | head", "allow"),
+        ("head | node input", "allow"),
+        ("git status --short | node input | head", "allow"),
+        ("acme-check inspect input | head", "allow"),
+        ("tar -xzf input | head", "allow"),
+        // Stages run together, so one that may change files leaves the others
+        // without evidence, on either side and at any distance.
+        ("node input | tee out.txt", "ask"),
+        ("node input | head | tee out.txt", "ask"),
+        ("rm input | node input", "ask"),
+        ("rm input | head | node input", "ask"),
+        ("node input | acme-check inspect input", "ask"),
+        ("node input | head > out.txt", "ask"),
+        // What a stage changed is unknown to the commands after the pipeline.
+        ("node input | head && node input", "ask"),
+        ("head | node input; node input", "ask"),
+        ("tar -xzf input | head && node input", "ask"),
         // Commands that only read keep the evidence, in pipelines and lists.
         ("tar -tzf input | head", "allow"),
         ("tar -tzf input | head && node input", "allow"),
         ("TAR_OPTIONS=-v tar -tzf input && node input", "ask"),
         ("TAR_OPTIONS=-v tar -tzf input | head && node input", "ask"),
-        ("tar -xzf input | head", "ask"),
         ("tar -xzf input && node input", "ask"),
         ("git status --short && node input", "allow"),
         // So does a check on their output, unless a command inside changes files.
@@ -713,6 +757,8 @@ fn trusted_execution_covers_a_wildcard_as_the_files_it_lists() {
             "pwd && node --test tests/*.test.mjs",
             "pwd; node --test tests/*.test.mjs",
             "node --test tests/*.test.mjs && pwd",
+            // The shell lists the files before this stage's program starts.
+            "node --test tests/*.test.mjs | pwd",
             #[cfg(unix)]
             "cd . && node --test tests/*.test.mjs",
         ] {
@@ -731,7 +777,8 @@ fn trusted_execution_covers_a_wildcard_as_the_files_it_lists() {
             "pwd && node --test mixed/*.test.mjs",
             // The request can change which files match.
             "touch tests/new.test.mjs && node --test tests/*.test.mjs",
-            "node --test tests/*.test.mjs | pwd",
+            "touch tests/new.test.mjs | node --test tests/*.test.mjs",
+            "node --test tests/*.test.mjs | tee tests/new.test.mjs",
             "shopt -s dotglob; node --test tests/*.test.mjs",
             "GLOBIGNORE=acme; node --test tests/*.test.mjs",
             // The position and redirection rules stay the same.
@@ -780,6 +827,8 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
         argv_rule("status", "allow", "git", &["status", "--short"]),
         argv_rule("head", "allow", "head", &[]),
         argv_rule("touch", "allow", "touch", &["other.mjs"]),
+        json!({"id":"output","decision":"allow","conditions":{"domain":"file","action":"write"},
+            "requirements":{"destination":{"within":{"root":"project"}}},"on_unmet":{"decision":"ask"}}),
     ])
     .unwrap()
     .to_string();
@@ -817,7 +866,16 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
             "node scripts/build.mjs || git status --short",
             Some(&empty),
             "ask",
-            &["`NODE_OPTIONS` unset or empty", positions][..],
+            &["Shield applies execution trust only to", positions][..],
+        ),
+        (
+            "ACME=1 node scripts/build.mjs",
+            Some(&empty),
+            "ask",
+            &[
+                "`NODE_OPTIONS` unset or empty",
+                "this request may change the environment before it runs",
+            ][..],
         ),
         (
             "node scripts/build.mjs 2>&1 | head",
@@ -844,15 +902,45 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
             &["Shield applies execution trust only to a command without a redirection"][..],
         ),
         ("node input.mjs", Some(&empty), "allow", &[][..]),
+        ("node input.mjs | head", Some(&empty), "allow", &[][..]),
+        // The stage that may change files is named when there is one.
         (
-            "node input.mjs | head",
+            "node input.mjs | head | touch other.mjs",
             Some(&empty),
             "ask",
             &[
                 "rule `input`",
                 "file requirement",
-                "before or while it runs",
+                "the `touch` stage of its pipeline may change files",
             ][..],
+        ),
+        (
+            "touch other.mjs | node input.mjs",
+            Some(&empty),
+            "ask",
+            &["the `touch` stage of its pipeline may change files"][..],
+        ),
+        (
+            "node input.mjs | (touch other.mjs)",
+            Some(&empty),
+            "ask",
+            &[
+                "file requirement",
+                "another command in this request may change files before or while it runs",
+            ][..],
+        ),
+        // The command's own output opens before it runs.
+        (
+            "node input.mjs > out.txt",
+            Some(&empty),
+            "ask",
+            &["file requirement", "without an output redirection"][..],
+        ),
+        (
+            "touch other.mjs; git status --short | node input.mjs",
+            Some(&empty),
+            "ask",
+            &["another command in this request may change files"][..],
         ),
         // A wildcard is judged by the files it lists, or named when it can't be.
         (
@@ -871,8 +959,9 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
                 "name the files",
             ][..],
         ),
+        ("node in*.mjs | head", Some(&empty), "allow", &[][..]),
         (
-            "node in*.mjs | head",
+            "node in*.mjs | touch other.mjs",
             Some(&empty),
             "ask",
             &[
@@ -895,10 +984,7 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
             "script=scripts/build.mjs; node \"$script\"",
             Some(&empty),
             "ask",
-            &[
-                "`NODE_OPTIONS` unset or empty",
-                "only for a command whose words use no expansion",
-            ][..],
+            &["only to a command whose words use no expansion"][..],
         ),
         #[cfg(unix)]
         (
@@ -915,29 +1001,8 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
             &[positions][..],
         ),
     ] {
-        let context = crate::policy::resolution::normalized::Context {
-            cwd: cwd.to_owned(),
-            environment: environment.cloned(),
-            working_files: None,
-        };
-        let input = crate::policy::resolution::normalized::Input::Shell {
-            source: source.into(),
-            dialect: "bash".into(),
-            dialect_version: None,
-            original_input: json!({"command":source}),
-        };
-        let value = evaluator
-            .evaluate_normalized(
-                &input,
-                &context,
-                cwd,
-                None,
-                &crate::evidence::now(),
-                &|| Ok(()),
-            )
-            .unwrap();
+        let (value, detail) = explain(&evaluator, cwd, "bash", source, environment);
         assert_eq!(value["decision"], expected, "{source}: {value}");
-        let detail = crate::agent_message::detail(&value["explanation"]).unwrap_or_default();
         for fragment in fragments {
             assert!(detail.contains(fragment), "{source}: {detail}");
         }
@@ -988,6 +1053,83 @@ fn trusted_execution_keeps_the_reported_environment_after_cd() {
                     "{dialect:?} {source} {observed} {reported}: {report}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn environment_requirements_use_the_reported_environment_in_every_position() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let cwd = project.path().to_str().unwrap();
+    // Not an interpreter, so its rule needs no execution trust.
+    let mut install = argv_rule("install", "allow", "acme-pm", &["install"]);
+    install["requirements"] = json!({"environment":{"unset_or_empty":["ACME_REGISTRY"]}});
+    install["on_unmet"] = json!({"decision":"ask","message":"Unset ACME_REGISTRY first."});
+    let rules = crate::policy::rules::document(&[
+        install,
+        argv_rule("status", "allow", "git", &["status", "--short"]),
+        argv_rule("head", "allow", "head", &[]),
+    ])
+    .unwrap()
+    .to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let evaluate = |source: &str, dialect: &str, environment: Option<&BTreeMap<_, _>>| {
+        let (value, detail) = explain(&evaluator, cwd, dialect, source, environment);
+        (value["decision"].clone(), detail)
+    };
+    let empty = BTreeMap::new();
+    let set = BTreeMap::from([("ACME_REGISTRY".to_owned(), "https://example.com".to_owned())]);
+    for dialect in ["bash", "posix"] {
+        for source in [
+            "acme-pm install",
+            "acme-pm install | head",
+            "git status --short | acme-pm install",
+            "acme-pm install 2>&1 | head",
+            "git status --short && acme-pm install",
+            "acme-pm install || git status --short",
+            "(acme-pm install)",
+            "{ acme-pm install; }",
+        ] {
+            let (decision, detail) = evaluate(source, dialect, Some(&empty));
+            assert_eq!(decision, "allow", "{dialect} {source}: {detail}");
+            // A value that is set fails the requirement in the same places.
+            let (decision, detail) = evaluate(source, dialect, Some(&set));
+            assert_eq!(decision, "ask", "{dialect} {source}: {detail}");
+            assert!(detail.contains("Unset ACME_REGISTRY first"), "{detail}");
+            let (decision, detail) = evaluate(source, dialect, None);
+            assert_eq!(decision, "ask", "{dialect} {source}: {detail}");
+            for fragment in ["`ACME_REGISTRY`", "reported no environment"] {
+                assert!(detail.contains(fragment), "{source}: {detail}");
+            }
+        }
+        for source in [
+            "ACME=1 acme-pm install",
+            "env acme-pm install",
+            "ACME=1 acme-pm install | head",
+        ] {
+            let (decision, detail) = evaluate(source, dialect, Some(&empty));
+            assert_eq!(decision, "ask", "{dialect} {source}: {detail}");
+            for fragment in ["`ACME_REGISTRY`", "may change the environment"] {
+                assert!(detail.contains(fragment), "{source}: {detail}");
+            }
+        }
+        for source in [
+            "export ACME_REGISTRY=https://example.com; acme-pm install",
+            "export ACME_REGISTRY=https://example.com && acme-pm install | head",
+        ] {
+            let (value, _) = explain(&evaluator, cwd, dialect, source, Some(&empty));
+            // `export` asks too, so check the later command's own decision.
+            let install = value["analysis_coverage"]["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|operation| operation["request"]["executable"] == "acme-pm")
+                .unwrap();
+            assert_eq!(install["decision"], "ask", "{dialect} {source}: {value}");
         }
     }
 }
