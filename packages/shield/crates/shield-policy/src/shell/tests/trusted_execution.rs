@@ -15,6 +15,11 @@ fn test_rule() -> Value {
         "on_unmet":{"decision":"ask"}})
 }
 
+fn argv_rule(id: &str, decision: &str, executable: &str, args: &[&str]) -> Value {
+    json!({"id":id,"decision":decision,"conditions":{
+        "domain":"argv","executable":executable,"arguments":{"kind":"exact","values":args}}})
+}
+
 fn pack(rule: &Value, enabled: bool, overrides: &Value, custom: Option<Value>) -> Evaluator {
     let mut custom_shape = rule.clone();
     custom_shape.as_object_mut().unwrap().remove("when");
@@ -576,10 +581,6 @@ fn trusted_execution_checks_only_the_script_when_it_takes_its_own_arguments() {
 fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
     let project = assert_fs::TempDir::new().unwrap();
     let cwd = project.path().to_str().unwrap();
-    let argv_rule = |id: &str, decision: &str, executable: &str, args: &[&str]| {
-        json!({"id":id,"decision":decision,"conditions":{
-            "domain":"argv","executable":executable,"arguments":{"kind":"exact","values":args}}})
-    };
     let mut trusted = argv_rule("build", "allow", "node", &["scripts/build.mjs"]);
     trusted["trust_execution"] = json!(true);
     trusted["conditions"]["cwd"] = json!({"exact":{"root":"project"}});
@@ -690,6 +691,64 @@ fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
 }
 
 #[test]
+fn trusted_execution_covers_a_wildcard_as_the_files_it_lists() {
+    let project = assert_fs::TempDir::new().unwrap();
+    for folder in ["tests", "mixed/folder.test.mjs"] {
+        std::fs::create_dir_all(project.path().join(folder)).unwrap();
+    }
+    for file in ["tests/first.test.mjs", "tests/second.test.mjs"] {
+        std::fs::write(project.path().join(file), "").unwrap();
+    }
+    let cwd = project.path().to_str().unwrap();
+    let pwd = argv_rule("pwd", "allow", "pwd", &[]);
+    let engine = pack(&test_rule(), true, &json!({}), Some(pwd));
+    let empty = BTreeMap::new();
+    let preload = BTreeMap::from([("NODE_OPTIONS".into(), "--require=other.cjs".into())]);
+    let evaluate = |source: &str, dialect, environment| {
+        analyze_controlled(source, dialect, cwd, environment, cwd, &engine, &|| Ok(())).unwrap()
+    };
+    for dialect in [Dialect::Bash, Dialect::Posix] {
+        for source in [
+            "node --test tests/*.test.mjs",
+            "pwd && node --test tests/*.test.mjs",
+            "pwd; node --test tests/*.test.mjs",
+            "node --test tests/*.test.mjs && pwd",
+            #[cfg(unix)]
+            "cd . && node --test tests/*.test.mjs",
+        ] {
+            let report = evaluate(source, dialect, Some(&empty));
+            assert_eq!(report["decision"], "allow", "{source}: {report}");
+            assert_eq!(
+                shell_operation(&report, "node")["request"]["arguments"],
+                json!(["--test", "tests/first.test.mjs", "tests/second.test.mjs"]),
+                "{source}"
+            );
+            let report = evaluate(source, dialect, Some(&preload));
+            assert_eq!(report["decision"], "ask", "{source}: {report}");
+        }
+        for source in [
+            // A folder matches, and the rule accepts only files.
+            "pwd && node --test mixed/*.test.mjs",
+            // The request can change which files match.
+            "touch tests/new.test.mjs && node --test tests/*.test.mjs",
+            "node --test tests/*.test.mjs | pwd",
+            "shopt -s dotglob; node --test tests/*.test.mjs",
+            "GLOBIGNORE=acme; node --test tests/*.test.mjs",
+            // The position and redirection rules stay the same.
+            "pwd || node --test tests/*.test.mjs",
+            "pwd && node --test tests/*.test.mjs > output.txt",
+        ] {
+            let report = evaluate(source, dialect, Some(&empty));
+            assert_eq!(
+                shell_operation(&report, "node")["decision"],
+                "ask",
+                "{source}: {report}"
+            );
+        }
+    }
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one table of withheld-trust reasons shares the rule fixture"
@@ -697,12 +756,8 @@ fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
 fn trusted_execution_guidance_names_why_it_does_not_apply() {
     let project = assert_fs::TempDir::new().unwrap();
     let cwd = project.path().to_str().unwrap();
-    let argv_rule = |id: &str, executable: &str, args: &[&str]| {
-        json!({"id":id,"decision":"allow","conditions":{
-            "domain":"argv","executable":executable,"arguments":{"kind":"exact","values":args}}})
-    };
     let trusted = |id: &str, script: &str, environment: bool| {
-        let mut rule = argv_rule(id, "node", &[script]);
+        let mut rule = argv_rule(id, "allow", "node", &[script]);
         rule["trust_execution"] = json!(true);
         rule["conditions"]["cwd"] = json!({"exact":{"root":"project"}});
         if environment {
@@ -720,9 +775,11 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
     let rules = crate::policy::rules::document(&[
         trusted("build", "scripts/build.mjs", true),
         trusted("check", "scripts/check.mjs", false),
+        trusted("home", &format!("{cwd}/home.mjs"), false),
         checked,
-        argv_rule("status", "git", &["status", "--short"]),
-        argv_rule("head", "head", &[]),
+        argv_rule("status", "allow", "git", &["status", "--short"]),
+        argv_rule("head", "allow", "head", &[]),
+        argv_rule("touch", "allow", "touch", &["other.mjs"]),
     ])
     .unwrap()
     .to_string();
@@ -732,6 +789,8 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
         .unwrap();
     let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
     let empty = BTreeMap::new();
+    #[cfg(unix)]
+    let home = BTreeMap::from([("HOME".into(), cwd.into())]);
     let positions = "stands alone, joins a `;` or `&&` list, or is a stage of a plain `|` pipeline";
     for (source, environment, expected, fragments) in [
         // A preview without the reported environment names the variable the
@@ -794,6 +853,66 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
                 "file requirement",
                 "before or while it runs",
             ][..],
+        ),
+        // A wildcard is judged by the files it lists, or named when it can't be.
+        (
+            "git status --short && node in*.mjs",
+            Some(&empty),
+            "allow",
+            &[][..],
+        ),
+        (
+            "touch other.mjs && node in*.mjs",
+            Some(&empty),
+            "ask",
+            &[
+                "shell wildcard `in*.mjs`",
+                "this request may change before or while the command runs",
+                "name the files",
+            ][..],
+        ),
+        (
+            "node in*.mjs | head",
+            Some(&empty),
+            "ask",
+            &[
+                "shell wildcard `in*.mjs`",
+                "this request may change before or while the command runs",
+                "Run the command with the wildcard on its own",
+            ][..],
+        ),
+        // Any other expansion is the reason, not the command's position.
+        (
+            "script=scripts/check.mjs; node \"$script\"",
+            Some(&empty),
+            "ask",
+            &[
+                "Shield applies execution trust only to a command whose words use no expansion except file wildcards",
+                "Write the expanded words out in full",
+            ][..],
+        ),
+        (
+            "script=scripts/build.mjs; node \"$script\"",
+            Some(&empty),
+            "ask",
+            &[
+                "`NODE_OPTIONS` unset or empty",
+                "only for a command whose words use no expansion",
+            ][..],
+        ),
+        #[cfg(unix)]
+        (
+            "node \"$HOME/home.mjs\"",
+            Some(&home),
+            "ask",
+            &["only to a command whose words use no expansion"][..],
+        ),
+        // Writing the words out would not help in these positions.
+        (
+            "script=scripts/check.mjs; git status --short || node \"$script\"",
+            Some(&empty),
+            "ask",
+            &[positions][..],
         ),
     ] {
         let context = crate::policy::resolution::normalized::Context {
@@ -890,8 +1009,7 @@ fn trusted_execution_is_shared_by_other_interpreters_and_separate_from_prefixes(
 
     rule.as_object_mut().unwrap().remove("trust_execution");
     rule["agents"] = json!({"codex":{"prefixes":[["python3","-I","-m","unittest"]]}});
-    let pwd = json!({"id":"pwd","decision":"allow","conditions":{"domain":"argv",
-        "executable":"pwd","arguments":{"kind":"exact","values":[]}}});
+    let pwd = argv_rule("pwd", "allow", "pwd", &[]);
     let engine = pack(&rule, true, &json!({}), Some(pwd));
     for source in [source, "python3 -I -m unittest && pwd"] {
         assert_eq!(

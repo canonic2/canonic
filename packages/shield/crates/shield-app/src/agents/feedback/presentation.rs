@@ -35,13 +35,15 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         }
         "approval-required" if receipt["_session_mode"] == "deny-asks" => {
             let location = crate::agent_message::location_failure(diagnostics);
-            let detail = location.as_deref().or_else(|| diagnostics["guidance"][0]["message"].as_str().and_then(plain_text));
+            let detail = location.as_deref().or_else(|| super::ask_reason(receipt).and_then(plain_text));
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
             format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause}")
         }
         "approval-required" => "This request requires approval. A reusable site allowance is available for separate review.".into(),
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
         "git-stash-index-unverified" => "Git records the full index in a stash. Shield could not verify that protected index entries are unchanged.".into(),
+        "project-read-denied" => excluded("deny_read", "reading", receipt),
+        "project-write-denied" => excluded("deny_write", "changes to", receipt),
         "cwd-unresolved" => "A redirect uses a relative path after a `cd` or other command left the working folder unknown.".into(),
         "codex-prefix-project-policy-required" => "A Codex prefix rule covers this request. It requires an Allow in the saved project policy.".into(),
         "protected-access" if receipt["protected_path"].as_str().is_none() => "This request reaches protected files or directories.".into(),
@@ -86,6 +88,33 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
     reply
 }
 
+/// One of the project's own access lists refused the request, as configured:
+/// name the list, what it covers and where a person changes it.
+fn excluded(list: &str, effect: &str, receipt: &Value) -> String {
+    use crate::agent_message::{LOCATION_PATH_BYTES, display_location_path};
+    let shown = |path: &Value| {
+        let path = display_location_path(path.as_str()?, LOCATION_PATH_BYTES)?;
+        Some(format!("`{path}`"))
+    };
+    let evidence = &receipt["path_exclusion"]["evidence"];
+    let cause = if let Some(target) = shown(&evidence["target"]) {
+        let entry =
+            shown(&evidence["entry"]).map_or_else(String::new, |entry| format!(" (entry {entry})"));
+        format!("The project's `{list}` list blocks {effect} {target}{entry}.")
+    } else if evidence.is_null()
+        && let Some(path) = shown(&receipt["protected_path"])
+    {
+        // The native read check also refuses a command whose reads it can't
+        // determine, naming one listed path the command could reach.
+        format!("This request may reach {path}, which the project's `{list}` list blocks.")
+    } else {
+        format!("The project's `{list}` list blocks this request.")
+    };
+    format!(
+        "{cause} To change the list, edit `access_paths.{list}` in the project's Shield `config.yml` or `config.local.yml`."
+    )
+}
+
 /// A policy Deny reads "denied" in both channels: a rule decided it, and the
 /// hook may offer the person a one-time override. A request Shield could not
 /// check in its submitted form reads "rewrite needed", since a revised one can
@@ -110,7 +139,7 @@ fn outcome(receipt: &Value) -> &'static str {
 pub(super) fn plain_text(text: &str) -> Option<&str> {
     (!text.is_empty()
         && text.len() <= crate::agent_message::MAX_MESSAGE
-        && !text.chars().any(char::is_control))
+        && !text.chars().any(crate::agent_message::disguises_text))
     .then_some(text)
 }
 
@@ -271,6 +300,46 @@ mod tests {
                 );
                 assert!(!context.contains("request_approve"), "{context}");
             }
+        }
+    }
+
+    #[test]
+    fn exclusion_refusals_name_the_list_and_only_paths_fit_to_show() {
+        let shown = |code: &str, fields: Value| {
+            let mut receipt = fields;
+            receipt["code"] = json!(code);
+            let user = denial(super::super::raw_deny(code), &receipt).reason;
+            assert!(!user.contains("could not be verified"), "{user}");
+            assert!(!user.contains("doctor"), "{user}");
+            user
+        };
+        assert_eq!(
+            shown(
+                "project-write-denied",
+                json!({"path_exclusion":{"evidence":{"entry":"shared/","target":"/srv/acme/shared/a.txt"}},
+                    "protected_path":"/srv/acme/other.txt"})
+            ),
+            "Shield: refused. The project's `deny_write` list blocks changes to `/srv/acme/shared/a.txt` (entry `shared/`). To change the list, edit `access_paths.deny_write` in the project's Shield `config.yml` or `config.local.yml`."
+        );
+        // The native read check records only a path the request could reach.
+        let read = shown("project-read-denied", json!({"protected_path":".env"}));
+        assert!(
+            read.contains(
+                "This request may reach `.env`, which the project's `deny_read` list blocks."
+            ),
+            "{read}"
+        );
+        for fields in [
+            json!({}),
+            // Another path is never named in place of one unfit to show.
+            json!({"path_exclusion":{"evidence":{"target":"/srv/acme/a`b\n"}},
+                "protected_path":"/srv/acme/other.txt"}),
+        ] {
+            let unnamed = shown("project-write-denied", fields);
+            assert!(
+                unnamed.contains("The project's `deny_write` list blocks this request."),
+                "{unnamed}"
+            );
         }
     }
 

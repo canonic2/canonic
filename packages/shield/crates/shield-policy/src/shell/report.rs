@@ -836,6 +836,8 @@ pub(crate) enum TrustGap {
     Form,
     /// The command has a redirection of its own.
     Redirected,
+    /// A word has an expansion other than a file wildcard.
+    Expanded,
     /// An earlier command in the request may have changed the environment.
     EnvironmentChanged,
     /// The request reported no environment.

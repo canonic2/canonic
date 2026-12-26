@@ -404,6 +404,12 @@ fn web_reviews_decline_suppresses_save_offers_in_ten_native_calls() {
             asked["hookSpecificOutput"]["permissionDecision"], "ask",
             "{asked}"
         );
+        // Without the save offer, the person still reads why policy asks.
+        assert_ne!(
+            asked["hookSpecificOutput"]["permissionDecisionReason"],
+            "Shield: approval required. Allow this request?",
+            "{asked}"
+        );
         for instruction in ["policy_propose", "policy_apply", "review_ids"] {
             assert!(!agent_context(&asked).contains(instruction), "{asked}");
         }

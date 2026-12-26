@@ -340,6 +340,27 @@ fn web_change(guidance: &Value, operation: &Value) -> Option<Value> {
     }
 }
 
+/// Why policy asks, for the person who decides: the rule's authored guidance
+/// or, without one, the reason the native gate recorded.
+fn ask_reason(receipt: &Value) -> Option<&str> {
+    receipt["diagnostics"]["guidance"][0]["message"]
+        .as_str()
+        .or_else(|| {
+            receipt["ask_reason"]
+                .as_str()
+                .and_then(presentation::plain_text)
+        })
+}
+
+/// The native question, after why policy asks when the receipt says.
+fn explained_approval(adapter: &dyn AgentAdapter, receipt: &Value) -> Reply {
+    let question = question(adapter);
+    ask_reason(receipt).map_or_else(
+        || approval(question),
+        |detail| approval(&format!("{detail} {question}")),
+    )
+}
+
 /// Native permission prompts address the user. Alternatives and proposal payloads
 /// belong in agent feedback, including the post-approval note above.
 fn approval_prompt(
@@ -348,11 +369,8 @@ fn approval_prompt(
     receipt: &Value,
     operation: &Value,
 ) -> Reply {
-    let mut value = approval(question(adapter));
+    let mut value = explained_approval(adapter, receipt);
     let guidance = &receipt["diagnostics"]["guidance"][0];
-    if let Some(detail) = guidance["message"].as_str() {
-        value.reason = format!("Shield: approval required. {detail} {}", question(adapter));
-    }
     let offer = draft(
         root,
         adapter,
@@ -395,11 +413,11 @@ fn web_review(
     let Ok(crate::review::web_reviews::Offer::Pending { id, proposal }) =
         crate::review::web_reviews::offer(root, adapter.spec().id, session, &change)
     else {
-        return Some(approval(if native == NativeApproval::Fallback {
-            adapter.spec().approval_action
+        return Some(if native == NativeApproval::Fallback {
+            approval(adapter.spec().approval_action)
         } else {
-            question(adapter)
-        }));
+            explained_approval(adapter, receipt)
+        });
     };
     let mut offer = web_offer(
         guidance,
@@ -501,7 +519,7 @@ fn asked(
             .all(|item| item.as_str().is_some_and(|s| s.contains("policy_propose")))
     });
     if offer.is_some() && generic {
-        detail = guidance["message"].as_str();
+        detail = ask_reason(receipt);
     }
     if guidance["source"] == "shell-analysis"
         && let Some(detail) = detail
@@ -674,7 +692,7 @@ pub(super) fn respond(
             reply.reason =
                 "Shield: refused. Project policy requires approval in Claude Code auto mode."
                     .into();
-            if let Some(detail) = receipt["diagnostics"]["guidance"][0]["message"].as_str() {
+            if let Some(detail) = ask_reason(receipt) {
                 reply.reason.push(' ');
                 reply.reason.push_str(detail);
             }
@@ -1404,6 +1422,47 @@ mod tests {
                 .unwrap()
                 .contains("Call policy_propose with agent_reason.")
         );
+    }
+
+    #[test]
+    fn a_rules_own_reason_explains_its_ask_on_every_route() {
+        let root = assert_fs::TempDir::new().unwrap();
+        for (agent, approval, mode) in [
+            ("claude", NativeApproval::Prompt, "default"),
+            ("claude", NativeApproval::ShieldReview, "default"),
+            ("claude", NativeApproval::Prompt, "deny-asks"),
+            ("codex", NativeApproval::Fallback, "default"),
+        ] {
+            let explain = |ask_reason: &str, guidance: Value| {
+                let receipt = json!({"decision":"ask","code":"approval-required",
+                    "disposition":"blocked","_session_mode":mode,"ask_reason":ask_reason,
+                    "diagnostics":{"message":"Acme detail.","guidance":guidance}});
+                respond(
+                    root.path(),
+                    crate::agents::find(agent).unwrap(),
+                    approval,
+                    &receipt,
+                    &json!({"kind":"mcp"}),
+                    "acme-session",
+                )
+                .unwrap()
+                .reason
+            };
+            let reason = "Review the endpoint this tool contacts.";
+            let shown = explain(reason, json!([]));
+            assert!(shown.contains(reason), "{agent} {mode}: {shown}");
+            // Authored guidance comes first, and unsafe text is never shown.
+            let guided = explain(reason, json!([{"message":"Acme guidance."}]));
+            assert!(
+                guided.contains("Acme guidance."),
+                "{agent} {mode}: {guided}"
+            );
+            assert!(!guided.contains(reason), "{agent} {mode}: {guided}");
+            for disguise in ['\u{1b}', '\u{202e}'] {
+                let hidden = explain(&format!("Acme{disguise} forgery."), json!([]));
+                assert!(!hidden.contains("forgery"), "{agent} {mode}: {hidden}");
+            }
+        }
     }
 
     #[test]
