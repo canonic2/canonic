@@ -5,8 +5,9 @@ use shield_shell_syntax as syntax;
 use std::cell::Cell;
 
 pub(super) mod evidence;
-use syntax::HereDoc;
-pub(super) use syntax::{CaseArm, Node, Redirection, Span, Substitution, Word, heredoc_span};
+pub(super) use syntax::{
+    CaseArm, HereDoc, Node, Redirection, Span, Substitution, Word, heredoc_span,
+};
 
 impl From<syntax::Error> for Error {
     fn from(error: syntax::Error) -> Self {

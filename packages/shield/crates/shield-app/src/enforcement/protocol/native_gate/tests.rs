@@ -92,6 +92,75 @@ fn hub_allowing_presets_are_operator_routes_even_in_terminal_wrappers() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn unquoted_shell_heredocs_with_unknown_expansions_retain_fixed_protections() {
+    let dir = assert_fs::TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let snapshot = crate::configuration::Candidate::from_yaml("schema_version: 1\npacks: []\n")
+        .unwrap()
+        .capture(&[], None)
+        .unwrap();
+    let evaluator =
+        crate::configuration::Evaluator::new(vec![(crate::policy::Scope::Project, snapshot)])
+            .unwrap();
+    let guard = paths::Guard {
+        cache: None,
+        working_files: None,
+        project_reads: None,
+        wildcards_expanded: false,
+    };
+    for (source, expected) in [
+        (
+            "sh <<EOF\nshield policy apply\necho $USER\nEOF\n",
+            "operator-cli",
+        ),
+        (
+            "sh <<EOF\nshield policy apply\nx=\\$(date)\necho $USER\nEOF\n",
+            "operator-cli",
+        ),
+        (
+            "sh <<EOF\necho x > .shield/rules.yml\necho $USER\nEOF\n",
+            "protected-access",
+        ),
+        (
+            "p=.shield/rules.yml; sh <<EOF\necho x > '$p'\nEOF\n",
+            "protected-access",
+        ),
+    ] {
+        let analysis = crate::shell::analyze(
+            source,
+            crate::shell::Dialect::Bash,
+            root.to_str().unwrap(),
+            root.to_str().unwrap(),
+            &evaluator,
+        )
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+        let value = json!({"_shell_analysis": analysis});
+        assert!(
+            fixed(&value, &root, &root, guard, Mode::AllowAll),
+            "{source}: {value}"
+        );
+        let (protection, _) = footprint(&value, &root, &root, guard).finding;
+        let refused = blocked(&value, &root, &root, guard, protection);
+        assert_eq!(
+            refused.as_ref().map(|item| item.code),
+            Some(expected),
+            "{source}: {value}"
+        );
+    }
+    assert!(
+        crate::shell::analyze(
+            "sh <<EOF\nsh -c 'if'\nshield rule add --help\necho $USER\nEOF\n",
+            crate::shell::Dialect::Bash,
+            root.to_str().unwrap(),
+            root.to_str().unwrap(),
+            &evaluator,
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn a_refusal_names_an_approved_write_root_and_whether_running_there_can_help() {
     let fixture = assert_fs::TempDir::new().unwrap();
