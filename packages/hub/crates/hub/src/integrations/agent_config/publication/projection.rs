@@ -436,10 +436,7 @@ fn destination(
                 canonic_agent_kit::Scope::User,
             )
             .map_err(|error| refuse(error.to_string()))?;
-            let name = path
-                .strip_prefix(&root.path)
-                .map_or_else(|_| path.clone(), Path::to_path_buf);
-            Ok((name.to_string_lossy().into_owned(), key.into(), format))
+            Ok((root.destination(&path), key.into(), format))
         }
     }
 }
@@ -675,10 +672,7 @@ pub(crate) fn claude_settings(root: &Root, agent_homes: &BTreeMap<String, PathBu
                     || root.path.join(".claude/settings.json"),
                     |directory| directory.join("settings.json"),
                 );
-            path.strip_prefix(&root.path)
-                .map_or_else(|_| path.clone(), Path::to_path_buf)
-                .to_string_lossy()
-                .into_owned()
+            root.destination(&path)
         }
     }
 }
@@ -795,11 +789,7 @@ fn hooks_file(
     )
     .map_err(|error| Error::CapabilityUnavailable(error.to_string()))?
     .unwrap_or_else(|| root.path.join(".codex/hooks.json"));
-    Ok(path
-        .strip_prefix(&root.path)
-        .unwrap_or(&path)
-        .to_string_lossy()
-        .into_owned())
+    Ok(root.destination(&path))
 }
 
 /// One hook group per event of each of the server's hooks that `host` gets,

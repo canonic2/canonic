@@ -101,8 +101,9 @@ fn version(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn on_path(name: &str) -> Option<std::path::PathBuf> {
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join(name))
+        .map(|directory| directory.join(&name))
         .find(|candidate| candidate.is_file())
 }
 

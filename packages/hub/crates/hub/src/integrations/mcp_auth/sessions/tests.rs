@@ -176,6 +176,8 @@ fn profile_lookup_finishes_before_new_tokens_are_stored() {
                 Err(error) => panic!("{error}"),
             }
         };
+        // On Windows an accepted socket inherits the listener's mode.
+        stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         stream.set_write_timeout(Some(WAIT)).unwrap();
         let mut request = [0; 4096];
@@ -421,9 +423,11 @@ fn steady_use_reaches_the_record_so_a_restart_sees_it() {
 }
 
 /// A token endpoint that is down: it answers every request with 503 and
-/// counts the connections it receives.
+/// counts the connections it receives. It reads each request whole, because
+/// Windows resets a connection closed with unread data and the client can
+/// lose the reply.
 fn failing_token_endpoint() -> (String, Arc<AtomicUsize>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
         "http://127.0.0.1:{}/token",
@@ -434,7 +438,7 @@ fn failing_token_endpoint() -> (String, Arc<AtomicUsize>) {
     thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             counted.fetch_add(1, Ordering::SeqCst);
-            let _ = stream.read(&mut [0; 4096]);
+            let _ = authorization::read_request(&mut stream);
             let _ = stream.write_all(
                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
@@ -450,7 +454,7 @@ fn stalled_token_endpoint() -> (
     std::sync::mpsc::Receiver<()>,
     std::sync::mpsc::Sender<()>,
 ) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
         "http://127.0.0.1:{}/token",
@@ -460,7 +464,7 @@ fn stalled_token_endpoint() -> (
     let (release, released) = std::sync::mpsc::channel::<()>();
     thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
-            let _ = stream.read(&mut [0; 4096]);
+            let _ = authorization::read_request(&mut stream);
             let _ = arrived.send(());
             if released.recv().is_err() {
                 return;

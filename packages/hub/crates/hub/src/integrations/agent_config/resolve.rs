@@ -9,7 +9,7 @@ use super::{
         self, Attribution, Authority, Connection, Decision, DefaultDecision, Definition, Exposure,
         Hook, Package, Permissions, Target,
     },
-    sources::Snapshot,
+    sources::{self, Snapshot},
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -205,7 +205,7 @@ pub(crate) const MAX_SERVERS: usize = 128;
 )]
 pub(crate) fn resolve(snapshot: Snapshot) -> Result<Effective> {
     let config_file = snapshot.config.name();
-    let default_local = snapshot.root.local_config().to_string_lossy().into_owned();
+    let default_local = sources::name(&snapshot.root.local_config());
     let shared = model::shared_config(&snapshot.config.bytes, &config_file)?;
     let local_file = snapshot
         .local_config
@@ -271,11 +271,7 @@ pub(crate) fn resolve(snapshot: Snapshot) -> Result<Effective> {
     }
     let mut servers = BTreeMap::new();
     for id in ids {
-        let shared_file = snapshot
-            .root
-            .definition(Layer::Shared, id)
-            .to_string_lossy()
-            .into_owned();
+        let shared_file = sources::name(&snapshot.root.definition(Layer::Shared, id));
         let base = definitions.get(id);
         let (definition_origin, connection, connection_from) = match (base, replacements.get(id)) {
             (Some(_), Some((connection, file))) => (

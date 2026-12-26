@@ -197,9 +197,9 @@ mod tests {
         session.request_context(&json!(1)).unwrap()
     }
 
-    fn offer(store: &Approvals) -> Outcome {
+    fn offer(store: &Approvals, context: &RequestContext) -> Outcome {
         store.ask(
-            &context(json!({})),
+            context,
             "process_stop",
             &public(),
             "Stop?",
@@ -211,7 +211,12 @@ mod tests {
     }
 
     fn ask(store: &Approvals) -> String {
-        let Outcome::PendingInput(interim) = offer(store) else {
+        ask_in(store, &context(json!({})))
+    }
+
+    /// Asks within `context`, which costs a whole catalog and session to build.
+    fn ask_in(store: &Approvals, context: &RequestContext) -> String {
+        let Outcome::PendingInput(interim) = offer(store, context) else {
             panic!("confirmation required")
         };
         let state = interim.result().as_value()["requestState"]
@@ -342,34 +347,15 @@ mod tests {
     #[test]
     fn unavailable_forms_and_capacity_never_store_unapproved_work() {
         let store = Approvals::default();
-        let mut no_form = (*context(json!({}))).clone();
+        let form = context(json!({}));
+        let mut no_form = (*form).clone();
         no_form.capabilities = json!({});
-        let outcome = store.ask(
-            &no_form,
-            "process_stop",
-            &public(),
-            "Stop?",
-            Action::Command {
-                cli: Box::new(super::super::tests::cli()),
-                started: Instant::now(),
-            },
-        );
-        assert!(matches!(outcome, Outcome::Tool(_)));
-        let first = ask(&store);
+        assert!(matches!(offer(&store, &no_form), Outcome::Tool(_)));
+        let first = ask_in(&store, &form);
         for _ in 1..canonic_mcp_kit::pending::CAPACITY {
-            ask(&store);
+            ask_in(&store, &form);
         }
-        let outcome = store.ask(
-            &context(json!({})),
-            "process_stop",
-            &public(),
-            "Stop?",
-            Action::Command {
-                cli: Box::new(super::super::tests::cli()),
-                started: Instant::now(),
-            },
-        );
-        let Outcome::Tool(result) = outcome else {
+        let Outcome::Tool(result) = offer(&store, &form) else {
             panic!("capacity must return a tool error")
         };
         assert_eq!(
@@ -387,7 +373,7 @@ mod tests {
                 .decision,
             Decision::Cancelled
         );
-        ask(&store);
+        ask_in(&store, &form);
         let answer = context(json!({"inputResponses":{"confirmation":{"action":"accept"}}}));
         assert!(
             store
@@ -399,7 +385,8 @@ mod tests {
     #[test]
     fn abandoned_reply_and_disconnect_revoke_confirmation() {
         let store = Approvals::default();
-        let Outcome::PendingInput(interim) = offer(&store) else {
+        let form = context(json!({}));
+        let Outcome::PendingInput(interim) = offer(&store, &form) else {
             panic!("confirmation required");
         };
         let undelivered = interim.result().as_value()["requestState"]
@@ -425,7 +412,7 @@ mod tests {
                 .retry(&accept(delivered), "process_stop", &arguments)
                 .is_err()
         );
-        assert!(matches!(offer(&store), Outcome::Tool(_)));
+        assert!(matches!(offer(&store, &form), Outcome::Tool(_)));
     }
 
     #[test]

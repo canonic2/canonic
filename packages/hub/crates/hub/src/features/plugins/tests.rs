@@ -331,26 +331,30 @@ fn released_context_resolver_honors_member_feature_and_no_persist_bindings() {
         &format!("# Local integration notes\n{script}\n# Additional helpers may follow\n"),
     );
     assert!(SPECKIT.discover(&files).unwrap().launch);
-    let output = std::process::Command::new("bash")
-        .args([
-            "-c",
-            "source \"$1\"; get_feature_paths --no-persist",
-            "fixture",
-        ])
-        .arg(member.join(".specify/scripts/bash/common.sh"))
-        .current_dir(&root)
-        .envs(SPECKIT.environment(&member, "specs/001-api"))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stdout)
-            .contains(member.join("specs/001-api").to_str().unwrap())
-    );
-    assert_eq!(
-        fs::read_to_string(member.join(".specify/feature.json")).unwrap(),
-        "{\"feature_directory\":\"specs/other\"}\n"
-    );
+    // Only Unix launches run the Bash resolver.
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("bash")
+            .args([
+                "-c",
+                "source \"$1\"; get_feature_paths --no-persist",
+                "fixture",
+            ])
+            .arg(member.join(".specify/scripts/bash/common.sh"))
+            .current_dir(&root)
+            .envs(SPECKIT.environment(&member, "specs/001-api"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains(member.join("specs/001-api").to_str().unwrap())
+        );
+        assert_eq!(
+            fs::read_to_string(member.join(".specify/feature.json")).unwrap(),
+            "{\"feature_directory\":\"specs/other\"}\n"
+        );
+    }
     write(
         &member,
         ".specify/scripts/bash/common.sh",

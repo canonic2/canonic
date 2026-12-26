@@ -60,7 +60,9 @@ fn shared_definitions_resolve_with_shared_provenance() {
     assert_eq!(server.agents.effective, ["claude", "cursor"]);
     assert_eq!(server.activation, Activation::Active);
     assert_eq!(server.permissions.tools["search"].value, Decision::Allow);
-    assert_eq!(server.permissions.tools["search"].from.layer, "shared");
+    let from = &server.permissions.tools["search"].from;
+    assert_eq!(from.layer, "shared");
+    assert_eq!(from.file.as_deref(), Some(".hub/mcp/acme-search.yml"));
     assert_eq!(server.enabled.from.layer, "shared");
     assert!(!server.private());
 }

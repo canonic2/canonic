@@ -19,6 +19,10 @@ fn observation(index: u64) -> Observation {
 }
 
 #[test]
+#[cfg_attr(
+    not(unix),
+    ignore = "the cache is bound to a workspace directory, which needs a Unix host"
+)]
 fn aged_cache_persists_new_records_after_more_than_64_agents() {
     let temp = assert_fs::TempDir::new().unwrap();
     let doc = crate::features::task::model::Document {

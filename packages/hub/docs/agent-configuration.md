@@ -25,6 +25,10 @@ selected agents. If the directory needs a workspace registration, setup
 attaches it as `main`. It preserves existing configuration and agent choices.
 Setup starts no application services.
 
+On Windows, where Hub workspaces aren't available, setup skips the workspace
+registration and the review of future workspaces. Its result reports
+`"workspace": "unsupported"` under `onboarding`.
+
 | If you want to | Run |
 | --- | --- |
 | Connect the current project and register its directory if needed | `hub setup` |

@@ -2,6 +2,7 @@
 //! the manager loads from. Tokens never appear here.
 
 use super::{home::Home, key::SessionKey};
+use crate::integrations::mcp_project::sync_directory;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -211,7 +212,7 @@ impl Records {
     pub(crate) fn finish(&self, id: &str, intent: Intent) -> Result<()> {
         let path = self.intent_path(id, intent);
         match fs::remove_file(path) {
-            Ok(()) => sync_directory(&self.home.records()),
+            Ok(()) => Ok(sync_directory(&self.home.records())?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
@@ -355,23 +356,11 @@ impl Records {
 
     pub(crate) fn delete(&self, id: &str) -> Result<()> {
         match fs::remove_file(self.path(id)) {
-            Ok(()) => sync_directory(&self.home.records()),
+            Ok(()) => Ok(sync_directory(&self.home.records())?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error).context("Delete session record"),
         }
     }
-}
-
-#[cfg_attr(
-    not(unix),
-    expect(clippy::unnecessary_wraps, reason = "only Unix syncs the directory")
-)]
-fn sync_directory(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    fs::File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 fn private_file(path: &Path) -> Result<fs::File> {

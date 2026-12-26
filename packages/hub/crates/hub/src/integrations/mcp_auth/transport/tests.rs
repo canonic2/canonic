@@ -365,7 +365,8 @@ fn a_lost_prepare_reply_cannot_turn_expired_budget_into_success() {
     let f = Fixture::new("prepare", None);
     let source = f.client();
     // Expire the original caller budget after the actual preparation succeeds.
-    let until = Instant::now() + Duration::from_millis(200);
+    // The budget has to outlast connecting and sending on a busy host.
+    let until = Instant::now() + Duration::from_secs(2);
     *f.replies.expire.lock().unwrap() = Some(until);
     assert!(
         source

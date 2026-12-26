@@ -72,7 +72,7 @@ security-framework = "3.7"
 vt100 = { version = "0.18", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_IO", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Tests exercise lock and unlock against a fixture-owned provider.

@@ -161,8 +161,7 @@ fn save(root: &Path, ledger: &Ledger) -> Result<(), RpcError> {
     let bytes = serde_json::to_vec(ledger).map_err(|_| internal())?;
     mcp_project::publish_bounded(root, Path::new(FILE), &bytes, true, BYTES)
         .map_err(|_| internal())?;
-    let parent = root.join(".hub/local");
-    mcp_project::sync(&std::fs::File::open(parent).map_err(|_| internal())?).map_err(|_| internal())
+    mcp_project::sync_directory(&root.join(".hub/local")).map_err(|_| internal())
 }
 fn restore(record: &Record) -> Result<Snapshot, RpcError> {
     if !eligible(&record.tool) || record.version != 2 {
@@ -1266,18 +1265,23 @@ mod tests {
             let _lease = mcp_project::lease(&root).unwrap();
             save(&root, &ledger).unwrap();
         }
-        let result = manage(
-            &cli,
-            &TaskRequest::Get {
-                task_id: TaskId::new("a".repeat(32)).unwrap(),
-            },
-        )
-        .unwrap();
-        let TaskResult::Snapshot(snapshot) = result else {
-            panic!("snapshot")
-        };
-        assert_eq!(snapshot.status(), "failed");
-        assert!(!root.join(".hub/local/state/format.json").exists());
+        // Finding out what became of the work reads workspace operations, which
+        // only Unix hosts have.
+        #[cfg(unix)]
+        {
+            let result = manage(
+                &cli,
+                &TaskRequest::Get {
+                    task_id: TaskId::new("a".repeat(32)).unwrap(),
+                },
+            )
+            .unwrap();
+            let TaskResult::Snapshot(snapshot) = result else {
+                panic!("snapshot")
+            };
+            assert_eq!(snapshot.status(), "failed");
+            assert!(!root.join(".hub/local/state/format.json").exists());
+        }
         assert!(
             manage(
                 &cli,

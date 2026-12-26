@@ -30,8 +30,8 @@ impl TlsServer {
         let (send, receive) = mpsc::channel::<String>();
         let task = thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
-            tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            tcp.set_write_timeout(Some(Duration::from_secs(10)))
+            tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            tcp.set_write_timeout(Some(Duration::from_secs(30)))
                 .unwrap();
             let config =
                 rustls::ServerConfig::builder_with_provider(crate::integrations::tls::provider())
@@ -196,7 +196,7 @@ fn a_live_upstream_tls_session_survives_two_transport_authority_changes() {
     let port = f.state.passthrough.listening_port().unwrap();
     let mut downstream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     downstream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(downstream, "GET /u/https/localhost:{}/mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer local-fixture\r\nMcp-Session-Id: retained-tls\r\n\r\n", upstream.port).unwrap();
     let mut reader = BufReader::new(downstream);

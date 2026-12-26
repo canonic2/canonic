@@ -5,6 +5,7 @@ use super::{
     Error, Result,
     layout::{self, Layer, Root},
 };
+use crate::features::configuration::location::label;
 use crate::integrations::mcp_project;
 use crate::interface::hash::digest;
 use std::{
@@ -38,8 +39,13 @@ pub(crate) struct Source {
 
 impl Source {
     pub(crate) fn name(&self) -> String {
-        self.path.to_string_lossy().into_owned()
+        name(&self.path)
     }
+}
+
+/// A source's root-relative path as messages name it, with `/` on every host.
+pub(super) fn name(relative: &Path) -> String {
+    label(Path::new(""), relative)
 }
 
 /// Every source of a root, read once.
@@ -245,11 +251,7 @@ fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathBuf>, SeedEr
         };
         let relative = from(&relative);
         let target = mcp_project::checked(checkout, &relative).map_err(|error| {
-            SeedError::Copy(Error::invalid(
-                relative.to_string_lossy(),
-                "",
-                format!("{error:#}"),
-            ))
+            SeedError::Copy(Error::invalid(name(&relative), "", format!("{error:#}")))
         })?;
         if target.symlink_metadata().is_ok() {
             continue;
@@ -257,11 +259,7 @@ fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathBuf>, SeedEr
         mcp_project::prepare_private(checkout, &destination.local())
             .and_then(|()| mcp_project::publish(checkout, &relative, &source.bytes, false))
             .map_err(|error| {
-                SeedError::Copy(Error::invalid(
-                    relative.to_string_lossy(),
-                    "",
-                    format!("{error:#}"),
-                ))
+                SeedError::Copy(Error::invalid(name(&relative), "", format!("{error:#}")))
             })?;
         copied.push(relative);
     }
@@ -309,7 +307,7 @@ pub(crate) fn read_private(root: &Path, relative: &Path) -> Result<Option<Source
 }
 
 fn read_with(root: &Path, relative: &Path, private: bool) -> Result<Option<Source>> {
-    let name = relative.to_string_lossy().into_owned();
+    let name = name(relative);
     let bytes = if private {
         mcp_project::read_private(root, relative)
     } else {
@@ -328,7 +326,7 @@ fn read_with(root: &Path, relative: &Path, private: bool) -> Result<Option<Sourc
 fn folder(root: &Root, layer: Layer, total: &mut usize) -> Result<BTreeMap<String, Source>> {
     let relative = root.mcp(layer);
     let relative = relative.as_path();
-    let name = relative.to_string_lossy().into_owned();
+    let name = name(relative);
     let base = root.path.as_path();
     let path = mcp_project::checked(base, relative)
         .map_err(|error| Error::invalid(&name, "", format!("{error:#}")))?;

@@ -44,9 +44,7 @@ pub(crate) fn retire(reference: &Reference, operation: &str) -> Result<()> {
         ));
     }
     match std::fs::remove_file(path(reference, operation)) {
-        Ok(()) => {
-            storage::sync(&std::fs::File::open(&reference.directory.path)?).map_err(Into::into)
-        }
+        Ok(()) => storage::sync_directory(&reference.directory.path).map_err(Into::into),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }

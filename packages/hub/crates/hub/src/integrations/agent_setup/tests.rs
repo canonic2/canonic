@@ -1002,7 +1002,11 @@ fn user_only_surfaces_and_yaml_preserve_other_values() {
     let (_temp, context) = fixture();
     let mut options = options(&["goose", "augment-cli", "cline-cli", "kilo"]);
     options.scope = Scope::User;
-    let path = context.home.join(".config/goose/config.yaml");
+    let path = context.home.join(if cfg!(windows) {
+        "AppData/Roaming/Block/goose/config/config.yaml"
+    } else {
+        ".config/goose/config.yaml"
+    });
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(
         &path,

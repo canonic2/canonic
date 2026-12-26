@@ -11,12 +11,10 @@ pub(super) fn relative(value: &str, dot: bool) -> Result<PathBuf> {
         return Ok(PathBuf::new());
     }
     let path = Path::new(value);
-    let normalized: PathBuf = path.components().collect();
-    if value.is_empty()
-        || value.len() > 1024
+    if value.len() > 1024
         || value.contains('\\')
         || value.chars().any(char::is_control)
-        || normalized.as_os_str() != path.as_os_str()
+        || value.split('/').any(|part| matches!(part, "" | "." | ".."))
         || path
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))

@@ -189,7 +189,7 @@ fn stdio_discovery_ends_the_windows_job_when_the_launcher_exits() {
         .env("ACME_CHILD_PID_FILE", &pid_file)
         .args(["-NoProfile", "-NonInteractive", "-Command", r#"
 $ErrorActionPreference = 'Stop'
-$child = [Diagnostics.Process]::Start('powershell.exe', '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 25"')
+$child = [Diagnostics.Process]::Start('powershell.exe', '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 110"')
 [IO.File]::WriteAllText($env:ACME_CHILD_PID_FILE, [string]$child.Id)
 [void][Console]::ReadLine()
 [Console]::WriteLine('{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}')
@@ -197,7 +197,8 @@ $child = [Diagnostics.Process]::Start('powershell.exe', '-NoProfile -NonInteract
 [void][Console]::ReadLine()
 [Console]::WriteLine('{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}')
 "#]);
-    collect_until(launcher, Instant::now() + Duration::from_secs(10)).unwrap();
+    // The child outlives the discovery deadline, so only the job can end it.
+    collect(launcher).unwrap();
     let pid: u32 = std::fs::read_to_string(pid_file)
         .unwrap()
         .trim()

@@ -111,15 +111,24 @@ fn working_directories_are_project_relative_unless_private() {
     code(source(
         "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme\n  cwd: ../acme\n",
     ));
+    // An absolute Windows path names its drive.
+    let cwd = if cfg!(windows) {
+        "C:/opt/acme"
+    } else {
+        "/opt/acme"
+    };
     let private = local_connection(
-        b"schema_version: 1\nconnection:\n  transport: stdio\n  command: acme\n  cwd: /opt/acme\n",
+        format!(
+            "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme\n  cwd: {cwd}\n"
+        )
+        .as_bytes(),
         ".hub/local/mcp/acme.yml",
     )
     .unwrap();
     let Connection::Stdio(stdio) = private else {
         panic!()
     };
-    assert_eq!(stdio.cwd, Cwd::Absolute("/opt/acme".into()));
+    assert_eq!(stdio.cwd, Cwd::Absolute(cwd.into()));
 }
 
 #[test]

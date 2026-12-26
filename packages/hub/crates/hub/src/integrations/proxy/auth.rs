@@ -321,15 +321,15 @@ impl Controller {
         );
         let deadline = Instant::now() + WAIT;
         loop {
-            match fs2::FileExt::try_lock_exclusive(&file) {
+            match file.try_lock() {
                 Ok(()) => return Ok(file),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(std::fs::TryLockError::WouldBlock) => {
                     if Instant::now() >= deadline {
                         bail!("another Hub process is updating this login");
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                Err(error) => return Err(error.into()),
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
             }
         }
     }

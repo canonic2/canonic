@@ -9,6 +9,13 @@ use canonic_mcp_kit::{Inbound, RequestContext, Session, stdio::Outcome};
 use serde_json::json;
 use std::{collections::BTreeMap, fmt::Write, fs, sync::Arc};
 
+/// What applied setup reports about the workspace, which needs a Unix host.
+const REGISTRATION: &str = if cfg!(unix) {
+    "registered"
+} else {
+    "unsupported"
+};
+
 fn codex_only() -> Vec<String> {
     vec!["codex".into()]
 }
@@ -274,7 +281,7 @@ fn setup_initializes_and_registers_only_the_selected_project() {
     assert!(message.contains("Create hub.yml"), "{message}");
     let accepted = setup.decide(Decision::Accepted);
     assert_eq!(accepted["ok"], true, "{accepted}");
-    assert_eq!(accepted["data"]["onboarding"]["workspace"], "registered");
+    assert_eq!(accepted["data"]["onboarding"]["workspace"], REGISTRATION);
     assert!(p.cli.root.join("hub.yml").is_file());
     assert!(!server_directory.path().join("hub.yml").exists());
     assert!(!server_directory.path().join(".hub").exists());
@@ -589,7 +596,7 @@ fn setup_finishes_accepted_intent_before_reviewing_new_onboarding() {
     assert!(p.read(".codex/config.toml").contains("acme-mcp"));
     let result = setup.decide(Decision::Accepted);
     assert_eq!(result["ok"], true, "{result}");
-    assert_eq!(result["data"]["onboarding"]["workspace"], "registered");
+    assert_eq!(result["data"]["onboarding"]["workspace"], REGISTRATION);
 }
 
 fn context(extra: Value) -> Arc<RequestContext> {
@@ -959,6 +966,10 @@ fn a_checkout_without_records_sets_up_installed_agents_and_records_them() {
 }
 
 #[test]
+#[cfg_attr(
+    not(unix),
+    ignore = "only Unix hosts have managed workspaces to approve"
+)]
 fn setup_reviews_future_workspace_publication_when_recording_an_existing_agent_choice() {
     let c = Fresh::new();
     c.setup(codex_only).unwrap().apply(&c.environment).unwrap();

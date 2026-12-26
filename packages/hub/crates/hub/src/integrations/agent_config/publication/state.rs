@@ -582,6 +582,57 @@ fn other(error: anyhow::Error) -> Error {
     Error::Other(error)
 }
 
+/// Whether state under `root` can hold names written by an earlier Hub on
+/// Windows, which separated the folders of some project files with `\`.
+/// [`Root::destination`] now uses `/`, so reading renames them: otherwise one
+/// file would have an owned name and a desired name.
+fn renames(root: &Root) -> bool {
+    cfg!(windows) && root.scope == Scope::Project
+}
+
+/// Respell a project-relative name with `/`; an absolute one keeps its form.
+fn portable(name: &mut String) {
+    if !std::path::Path::new(name.as_str()).is_absolute() {
+        *name = name.replace('\\', "/");
+    }
+}
+
+/// Respell every entry's names, and the entry IDs that start with one. A
+/// valid workspace approval covers the names too, so it follows them.
+fn rename_receipts(receipts: &mut Receipts) -> Result<()> {
+    let approved = receipts.approves_workspaces()?;
+    for (id, mut receipt) in std::mem::take(&mut receipts.entries) {
+        let rest = id.strip_prefix(&receipt.destination).map(str::to_owned);
+        portable(&mut receipt.destination);
+        if let Some(name) = &mut receipt.bundle_root {
+            portable(name);
+        }
+        let id = rest.map_or(id, |rest| format!("{}{rest}", receipt.destination));
+        let destination = receipt.destination.clone();
+        if receipts.entries.insert(id, receipt).is_some() {
+            return Err(Error::RecoveryRequired(format!(
+                "Publication receipts record an entry of {destination} twice; restore or remove them, then review again"
+            )));
+        }
+    }
+    if approved {
+        receipts.workspace_approval = Some(receipts.workspace_digest()?);
+    }
+    Ok(())
+}
+
+/// Respell the names in a journal's effects and in the receipts it establishes.
+fn rename_operation(operation: &mut Operation) -> Result<()> {
+    rename_receipts(&mut operation.receipts)?;
+    for effect in &mut operation.effects {
+        portable(&mut effect.destination);
+        if let Some(name) = &mut effect.bundle_root {
+            portable(name);
+        }
+    }
+    Ok(())
+}
+
 /// The current receipts and their exact bytes, for revalidation.
 pub(crate) fn receipts(root: &Root) -> Result<(Option<Vec<u8>>, Receipts)> {
     let bytes =
@@ -592,7 +643,7 @@ pub(crate) fn receipts(root: &Root) -> Result<(Option<Vec<u8>>, Receipts)> {
             ..Receipts::default()
         },
         Some(bytes) => {
-            let receipts: Receipts = serde_json::from_slice(bytes).map_err(|_| {
+            let mut receipts: Receipts = serde_json::from_slice(bytes).map_err(|_| {
                 Error::RecoveryRequired(format!(
                     "Publication receipts at {} are unreadable; restore or remove them, then review again",
                     receipts_path(root).display()
@@ -604,6 +655,9 @@ pub(crate) fn receipts(root: &Root) -> Result<(Option<Vec<u8>>, Receipts)> {
                 ));
             }
             validate_receipts(&receipts)?;
+            if renames(root) {
+                rename_receipts(&mut receipts)?;
+            }
             receipts
         }
     };
@@ -701,7 +755,7 @@ pub(crate) fn load(root: &Root, id: &str) -> Result<Operation> {
             .map_err(other)?
             .ok_or_else(|| Error::RecordUnavailable(format!("No configuration operation {id}")))?
     };
-    let operation: Operation = serde_json::from_slice(&bytes).map_err(|_| {
+    let mut operation: Operation = serde_json::from_slice(&bytes).map_err(|_| {
         Error::RecoveryRequired(format!("Configuration operation {id} is unreadable"))
     })?;
     validate_receipts(&operation.receipts)?;
@@ -721,6 +775,9 @@ pub(crate) fn load(root: &Root, id: &str) -> Result<Operation> {
         if let Some(value) = &effect.desired {
             super::files::validate(value)?;
         }
+    }
+    if renames(root) {
+        rename_operation(&mut operation)?;
     }
     Ok(operation)
 }
@@ -879,6 +936,109 @@ mod tests {
             }},
         }))
         .unwrap()
+    }
+
+    /// Receipts an earlier Hub on Windows wrote, naming a skill file, its
+    /// bundle and the entry ID with `\`.
+    fn backslashed() -> Receipts {
+        let mut earlier = receipts("a", "acme");
+        let mut receipt = earlier.entries.remove("entry").unwrap();
+        receipt.destination = r".codex\hooks.json".into();
+        receipt.bundle_root = Some(r".codex\skills".into());
+        receipt.key = vec![r"a\b".into()];
+        earlier
+            .entries
+            .insert(r".codex\hooks.json|a\b|acme".into(), receipt);
+        earlier
+    }
+
+    /// A key holding a backslash is content and keeps it.
+    #[test]
+    fn receipts_named_with_backslashes_are_respelled() {
+        let mut earlier = backslashed();
+        super::rename_receipts(&mut earlier).unwrap();
+        let (id, receipt) = earlier.entries.first_key_value().unwrap();
+        assert_eq!(id, r".codex/hooks.json|a\b|acme");
+        assert_eq!(receipt.destination, ".codex/hooks.json");
+        assert_eq!(receipt.bundle_root.as_deref(), Some(".codex/skills"));
+        assert_eq!(receipt.key, [r"a\b"]);
+        assert_eq!(earlier.workspace_approval, None);
+    }
+
+    #[test]
+    fn respelling_keeps_a_valid_workspace_approval_and_no_other() {
+        let approvals = [
+            (backslashed().workspace_digest().unwrap(), true),
+            (backslashed().legacy_workspace_digest().unwrap(), true),
+            ("0".repeat(64), false),
+        ];
+        for (approval, valid) in approvals {
+            let mut earlier = backslashed();
+            earlier.workspace_approval = Some(approval);
+            super::rename_receipts(&mut earlier).unwrap();
+            assert_eq!(earlier.approves_workspaces().unwrap(), valid);
+        }
+    }
+
+    #[test]
+    fn respelling_refuses_two_receipts_for_one_entry() {
+        let mut both = backslashed();
+        super::rename_receipts(&mut both).unwrap();
+        both.entries.extend(backslashed().entries);
+        let error = super::rename_receipts(&mut both).unwrap_err();
+        assert!(
+            matches!(error, super::Error::RecoveryRequired(_)),
+            "{error}"
+        );
+    }
+
+    /// An interrupted publication finishes under the new names, and a file
+    /// outside the project keeps its own.
+    #[test]
+    fn journals_named_with_backslashes_are_respelled() {
+        let outside = if cfg!(windows) {
+            r"C:\Users\acme\settings.json"
+        } else {
+            r"/home/acme\settings.json"
+        };
+        let effect = |destination: &str| {
+            serde_json::json!({
+                "bundle_root": r".codex\skills",
+                "destination": destination,
+                "key": [],
+                "alias": "acme",
+                "format": "json",
+                "before": null,
+                "desired": null,
+                "done": false,
+            })
+        };
+        let mut operation: super::Operation = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "id": "a",
+            "sequence": 1,
+            "state": "accepted",
+            "catalog": "1",
+            "sources": "",
+            "effects": [effect(r".codex\skills\acme\SKILL.md"), effect(outside)],
+            "receipts": backslashed(),
+        }))
+        .unwrap();
+        super::rename_operation(&mut operation).unwrap();
+        assert_eq!(
+            operation.destinations().collect::<Vec<_>>(),
+            [".codex/skills/acme/SKILL.md", outside]
+        );
+        assert_eq!(
+            operation.effects[0].bundle_root.as_deref(),
+            Some(".codex/skills")
+        );
+        assert!(
+            operation
+                .receipts
+                .entries
+                .contains_key(r".codex/hooks.json|a\b|acme")
+        );
     }
 
     /// An approval Hub 0.68 recorded over the complete receipts stays valid

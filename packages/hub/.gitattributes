@@ -1,0 +1,3 @@
+# Hub embeds plugins, guides and skills and compares their exact bytes, so
+# Windows checkouts keep the committed line endings.
+* text=auto eol=lf

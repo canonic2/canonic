@@ -12,6 +12,7 @@ on:
         required: true
         type: string
       test-target:
+        description: An integration test target to build and test together with the library's unit tests
         type: string
       library:
         description: Check a library with all features instead of building the package's binary
@@ -125,7 +126,7 @@ jobs:
           WORKSPACE: ${{ inputs.workspace }}
         run: |
           '[profile.default.junit]', 'path = "ci-junit.xml"' | Set-Content "$env:RUNNER_TEMP/nextest-ci.toml"
-          $testTargetArgs = @(if ($env:TEST_TARGET) { '--test', $env:TEST_TARGET } elseif ($env:LIBRARY -eq 'true') { '--all-features' } elseif ($env:WORKSPACE -eq 'true') { '--workspace', '--exclude', 'xtask' } else { '--lib' })
+          $testTargetArgs = @(if ($env:TEST_TARGET) { '--lib', '--test', $env:TEST_TARGET } elseif ($env:LIBRARY -eq 'true') { '--all-features' } elseif ($env:WORKSPACE -eq 'true') { '--workspace', '--exclude', 'xtask' } else { '--lib' })
           cargo nextest run --locked @testTargetArgs --target $env:TARGET --no-tests=fail -E $env:TESTS --tool-config-file "canonic-ci:$env:RUNNER_TEMP/nextest-ci.toml"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

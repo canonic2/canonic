@@ -120,17 +120,12 @@ impl Record {
             .truncate(false)
             .open(self.path.with_extension("lock"))
             .map_err(invalid_record)?;
-        fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
-            let contended = error.kind() == std::io::ErrorKind::WouldBlock
-                || error.raw_os_error() == fs2::lock_contended_error().raw_os_error();
-            if contended {
-                Error::new(
-                    "secret_grant_review_changed",
-                    "another approval is being saved. Review the grant again",
-                )
-            } else {
-                invalid_record(error)
-            }
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => Error::new(
+                "secret_grant_review_changed",
+                "another approval is being saved. Review the grant again",
+            ),
+            fs::TryLockError::Error(error) => invalid_record(error),
         })?;
         let current = self.load(&grant.project)?;
         if storage::encode(&current.as_ref())? != storage::encode(&previous)? {
@@ -145,6 +140,16 @@ impl Record {
         if bytes.len() > CONFIG_LIMIT {
             return Err(invalid_record("approval exceeds the size limit"));
         }
+        // An elevated Windows session gives ordinary new files to the
+        // Administrators group; a private record belongs to the user.
+        #[cfg(windows)]
+        let mut candidate = tempfile::Builder::new()
+            .make_in(self.directory(), |path| {
+                canonic_process_kit::endpoint::lock_private_file(path)
+                    .map_err(std::io::Error::other)
+            })
+            .map_err(invalid_record)?;
+        #[cfg(not(windows))]
         let mut candidate =
             tempfile::NamedTempFile::new_in(self.directory()).map_err(invalid_record)?;
         candidate.write_all(&bytes).map_err(invalid_record)?;
@@ -152,10 +157,7 @@ impl Record {
         candidate
             .persist(&self.path)
             .map_err(|error| invalid_record(error.error))?;
-        #[cfg(unix)]
-        storage::sync(&fs::File::open(self.directory()).map_err(invalid_record)?)
-            .map_err(invalid_record)?;
-        Ok(())
+        storage::sync_directory(self.directory()).map_err(invalid_record)
     }
 }
 

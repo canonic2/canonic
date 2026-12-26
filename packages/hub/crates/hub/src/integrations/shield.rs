@@ -51,9 +51,10 @@ pub(crate) fn authority(root: &Path) -> bool {
 /// The `shield` executable on Hub's `PATH`, ignoring relative entries.
 fn program() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
+    let name = format!("shield{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&path)
         .filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join("shield"))
+        .map(|directory| directory.join(&name))
         .find(|candidate| {
             #[cfg(unix)]
             {

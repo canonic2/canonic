@@ -108,7 +108,7 @@ pub(crate) struct Engine {
 /// Ends a test's manager so its state can be opened again. A reply can arrive
 /// before the worker that sent it lets go of the engine, and the writer lease
 /// goes with the last holder.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn release(engine: Arc<Engine>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while Arc::strong_count(&engine) > 1 {

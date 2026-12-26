@@ -699,6 +699,12 @@ mod tests {
     const GENERATION_A: &str = "00000000-0000-4000-8000-00000000000a";
     const GENERATION_B: &str = "00000000-0000-4000-8000-00000000000b";
 
+    /// `path` as an absolute folder; an absolute Windows path names its drive.
+    fn folder(path: &str) -> std::path::PathBuf {
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        format!("{drive}{path}").into()
+    }
+
     /// A route receipt published in `root` whose locator names `located`.
     fn route_receipt(
         root: &str,
@@ -711,7 +717,7 @@ mod tests {
         let mut receipt = receipt(grant, None);
         let mut locator = receipt.managed_grant.clone().unwrap();
         locator.generation = located.into();
-        let route = Route::new(&Root::new(root.into(), scope), entry, &locator);
+        let route = Route::new(&Root::new(folder(root), scope), entry, &locator);
         receipt.value["url"] = json!(format!(
             "http://127.0.0.1:1/{PREFIX}{}/mcp",
             workspace_mcp::pack(&route).unwrap()
@@ -762,7 +768,7 @@ mod tests {
         let login = |root: &str, generation: &str, client: &str| {
             let mut receipt = receipt(generation, None);
             let grant = receipt.managed_grant.clone().unwrap();
-            let route = Route::new(&Root::new(root.into(), Project), "e", &grant);
+            let route = Route::new(&Root::new(folder(root), Project), "e", &grant);
             let mut address = Address::new(
                 Some("3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913"),
                 "https://mcp.example.com/mcp",

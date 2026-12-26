@@ -36,8 +36,9 @@ pub(super) fn executable() -> Result<PathBuf> {
     if let Some(executable) = FIXTURE.with(|fixture| fixture.borrow().clone()) {
         return Ok(executable);
     }
+    let name = format!("gate{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|directory| directory.join("gate"))
+        .map(|directory| directory.join(&name))
         .find(|path| {
             let Ok(metadata) = std::fs::metadata(path) else {
                 return false;
