@@ -134,22 +134,22 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
     different_dialect["conditions"]["input"]["dialect"] = json!("posix");
     let mut different_cwd = exact_deny.clone();
     different_cwd["conditions"]["context"]["cwd"] = json!(root.path().join("fixture"));
-    // Standalone argv receives the reported environment. The compound argv
-    // Allow alone cannot establish that the environment-dependent rule misses.
+    // The reported environment describes the command in every position.
     let environment_deny = json!({"id":"environment-deny","decision":"deny","conditions":{
         "domain":"argv","executable":"node","arguments":{"kind":"exact","values":["scripts/check.mjs"]},
         "environment":{"unset_or_empty":["ACME_REVIEW"]}}});
     let evaluate = |engine: &Evaluator, source: &str| {
         evaluate_shell(engine, source, &context, &|| Ok(())).unwrap()
     };
-    for (extra, standalone, split) in [
-        (None, Decision::Allow, true),
-        (Some(shell_rule(script, "ask")), Decision::Ask, false),
-        (Some(exact_deny), Decision::Deny, false),
-        (Some(different_dialect), Decision::Allow, true),
-        (Some(different_cwd), Decision::Allow, true),
-        (Some(environment_deny), Decision::Deny, false),
-        (Some(shell_rule(compound, "ask")), Decision::Allow, false),
+    let (allow, ask, deny) = (Decision::Allow, Decision::Ask, Decision::Deny);
+    for (extra, standalone, combined, split) in [
+        (None, allow, ask, true),
+        (Some(shell_rule(script, "ask")), ask, ask, false),
+        (Some(exact_deny), deny, ask, false),
+        (Some(different_dialect), allow, ask, true),
+        (Some(different_cwd), allow, ask, true),
+        (Some(environment_deny), deny, deny, false),
+        (Some(shell_rule(compound, "ask")), allow, ask, false),
     ] {
         let rules: Vec<_> = [trusted.clone(), status.clone(), diff.clone()]
             .into_iter()
@@ -159,7 +159,7 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
         let engine = Evaluator::new(vec![(Scope::Project, snapshot(&[], Some(&rules)))]).unwrap();
         assert_eq!(evaluate(&engine, script).decision, standalone);
         let report = evaluate(&engine, compound);
-        assert_eq!(report.decision, Decision::Ask);
+        assert_eq!(report.decision, combined);
         assert_eq!(report.standalone_interpreter_next_action().is_some(), split);
         if split {
             let spaced = evaluate(&engine, "node  scripts/check.mjs || git status --short");
@@ -179,12 +179,75 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
             "node\tscripts/check.mjs || git status --short",
         ] {
             let report = evaluate(&engine, source);
-            assert_eq!(report.decision, Decision::Ask, "{source}");
+            assert_eq!(report.decision, combined, "{source}");
             assert!(
                 report.standalone_interpreter_next_action().is_none(),
                 "{source}"
             );
         }
+    }
+}
+
+#[test]
+fn a_read_of_a_file_an_earlier_step_may_create_explains_how_to_run_it() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let context = Context {
+        cwd: project
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
+        environment: None,
+        working_files: None,
+    };
+    let offer = "Propose the folder with access_path_add.";
+    let range = "Use sed -n RANGEp FILE.";
+    let read = |executable: &str| {
+        json!({"id":format!("read-{executable}"),"decision":"allow",
+            "conditions":{"domain":"argv","executable":executable,"arguments":{"kind":"any"}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},
+            "on_unmet":{"decision":"deny","message":"Read approved paths.",
+                "alternatives":[offer, range]}})
+    };
+    let rules = crate::policy::rules::document(&[
+        read("nl"),
+        read("sort"),
+        json!({"id":"create","decision":"allow","conditions":{"domain":"argv",
+            "executable":"touch","arguments":{"kind":"any"}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let engine = Evaluator::new(vec![(Scope::Project, snapshot(&[], Some(&rules)))]).unwrap();
+    let explain = |source: &str| {
+        let report = evaluate_shell(&engine, source, &context, &|| Ok(())).unwrap();
+        assert_eq!(report.decision, Decision::Deny, "{source}");
+        serde_json::to_value(&report.explanation).unwrap()
+    };
+    for command in ["nl", "sort"] {
+        let explanation = explain(&format!("touch notes.txt && {command} notes.txt"));
+        let message = crate::agent_message::detail(&explanation).unwrap();
+        for fragment in [
+            format!("Read operand `notes.txt` of `{command}` does not exist").as_str(),
+            "run the read as its own command after that step",
+        ] {
+            assert!(message.contains(fragment), "{message}");
+        }
+        assert!(!message.contains(range), "{message}");
+        // Neither alternative can show whether the file will exist.
+        assert_eq!(
+            explanation["guidance"][0]["alternatives"],
+            json!([]),
+            "{explanation}"
+        );
+        // A path known to be outside keeps them.
+        let explanation = explain(&format!("{command} /outside/notes.txt"));
+        assert_eq!(
+            explanation["guidance"][0]["alternatives"],
+            json!([offer, range]),
+            "{explanation}"
+        );
     }
 }
 

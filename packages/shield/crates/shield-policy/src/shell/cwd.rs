@@ -247,6 +247,14 @@ impl State {
         self.links_changed = true;
     }
 
+    /// Another stage of the same pipeline may change files while this one runs.
+    pub(super) fn sibling_mutation(&mut self, sibling: &Node) {
+        if !self.filesystem_unknown {
+            self.changing_stage = super::state::changing_stage(sibling).map(str::to_owned);
+        }
+        self.filesystem_mutation();
+    }
+
     /// A literal sed edit in place that creates nothing: later names observed
     /// absent stay absent, but `cd` targets may have been replaced.
     pub(super) fn in_place_edit(&mut self) {

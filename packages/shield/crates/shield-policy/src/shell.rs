@@ -39,7 +39,8 @@ pub use history::redact_http_history;
 #[cfg(test)]
 use report::ReportCoverage;
 pub(crate) use report::{
-    ArgumentRewrite, Coverage, Operation, PolicyRequest, Report, SourceUnit, TrustGap,
+    ArgumentRewrite, Coverage, EnvironmentGap, Gaps, Operation, PolicyRequest, Report, SourceUnit,
+    TrustGap,
 };
 pub(crate) use wrappers::argv_source;
 pub use wrappers::literal_launcher_offset;
@@ -1774,18 +1775,11 @@ impl Analysis<'_> {
             && launch.env_wrapper.is_none();
         let interpreter_needs_review =
             needs_review && evaluation.decision == Decision::Allow && interpreter;
-        let trust_gap = if !needs_review || !interpreter || unknown_context {
-            None
-        } else if launch.form_gap.is_some() {
-            launch.form_gap
-        } else if !environment_known {
-            Some(TrustGap::EnvironmentChanged)
-        } else {
-            let unreported = self.clients.reported.is_none()
-                && self
-                    .working_files
-                    .is_none_or(|files| files.nonempty_environment.is_none());
-            unreported.then_some(TrustGap::EnvironmentUnreported)
+        let gaps = Gaps {
+            trust: launch.form_gap.filter(|_| !unknown_context),
+            environment: self.environment_gap(state),
+            files_unknown: state.filesystem_unknown,
+            changing_stage: state.changing_stage.clone(),
         };
         let indirect = self.tool_nested(effects.as_ref(), span, state, depth, Some(&evaluation))?;
         budget::measure(
@@ -1861,8 +1855,7 @@ impl Analysis<'_> {
                 evaluation: Box::new(evaluation),
                 detail: Box::new(Invocation::Literal {
                     interpreter_needs_review,
-                    trust_gap,
-                    files_unknown: state.filesystem_unknown,
+                    gaps,
                     uncovered_code_variables,
                     effects: effects.map(Box::new),
                     evaluation_model: if state.cwd_unknown {
@@ -1975,6 +1968,21 @@ impl Analysis<'_> {
         Ok(same.then_some(evaluation))
     }
 
+    /// Why an environment requirement of a command run in `state` could not be
+    /// checked. An unresolved folder is explained first, so it has none.
+    fn environment_gap(&self, state: &State) -> Option<EnvironmentGap> {
+        if state.cwd_unknown {
+            return None;
+        }
+        if state.environment_unknown {
+            return Some(EnvironmentGap::Changed);
+        }
+        let observed = self
+            .working_files
+            .is_some_and(|files| files.nonempty_environment.is_some());
+        (self.clients.reported.is_none() && !observed).then_some(EnvironmentGap::Unreported)
+    }
+
     fn contextual_argv(
         &self,
         request: &Request,
@@ -1982,8 +1990,8 @@ impl Analysis<'_> {
         launch: &LiteralLaunch<'_, '_>,
     ) -> Result<CandidateEvaluation, Error> {
         let piped = launch.piped;
-        // `cd` changes only PWD and OLDPWD, so the reported environment still
-        // describes later commands.
+        // The reported environment describes every command until one may change
+        // it, whatever its position. `cd` changes only PWD and OLDPWD.
         let environment_known = !state.environment_unknown;
         // Loop bodies are visited without the state their later steps leave.
         let repeated = self.frames.iter().any(control::Frame::repeats);
@@ -2004,10 +2012,7 @@ impl Analysis<'_> {
             scope
         });
         let environment = self.clients.reported.filter(|_| {
-            matches!(self.dialect, Dialect::Bash | Dialect::Posix)
-                && (matches!(self.root_argv, Some(RootArgv::StandaloneLiteral(_)))
-                    || launch.list_execution_candidate)
-                && environment_known
+            matches!(self.dialect, Dialect::Bash | Dialect::Posix) && environment_known
         });
         self.evaluator.evaluate_shell_argv(
             request,

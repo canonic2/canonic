@@ -1,7 +1,7 @@
 //! Preflight for a bounded physical walk that hands regular files to wc.
 
 use super::{
-    Analysis, CandidateEvaluation, Coverage, Data, Decision, Dialect, Error, Invocation,
+    Analysis, CandidateEvaluation, Coverage, Data, Decision, Dialect, Error, Gaps, Invocation,
     LiteralLaunch, Operation, ReportFacts, Request, RootArgv, State, structure::Span,
 };
 use std::path::Path;
@@ -157,8 +157,7 @@ impl Analysis<'_> {
                     detail: Box::new(Invocation::Literal {
                         uncovered_code_variables: Vec::new(),
                         interpreter_needs_review: false,
-                        trust_gap: None,
-                        files_unknown: false,
+                        gaps: Gaps::default(),
                         effects: None,
                         evaluation_model: model,
                         context: ReportFacts::cwd(true).environment(true),

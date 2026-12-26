@@ -253,14 +253,19 @@ impl Analysis<'_> {
         depth: usize,
     ) -> Result<Decision, Error> {
         if matches!(operator, "|" | "|&") {
-            // The sides run at the same time, so a change by either one makes
-            // what both observe uncertain.
+            // The sides run at the same time, so a change by one makes what the
+            // other observes uncertain. Visiting each side applies its own
+            // changes, as it does outside a pipeline.
+            let left_changes = may_change_files(left, state);
+            let right_changes = may_change_files(right, state);
             let mut lhs = state.clone();
-            let changes = may_change_files(left, state) || may_change_files(right, state);
-            if changes {
-                lhs.filesystem_mutation();
+            if right_changes {
+                lhs.sibling_mutation(right);
             }
-            let mut rhs = lhs.clone();
+            let mut rhs = state.clone();
+            if left_changes {
+                rhs.sibling_mutation(left);
+            }
             // Only a simple command directly after the pipe is known
             // to read it; groups and subshells are not modeled.
             rhs.stdin_pipe = matches!(right, Node::Command { .. });
@@ -276,7 +281,9 @@ impl Analysis<'_> {
             }
             // Bash lastpipe may propagate the last command's state. The
             // filesystem uncertainty carries over even if that command stopped.
-            let changes = changes || lhs.filesystem_unknown && !state.filesystem_unknown;
+            let changes = left_changes
+                || right_changes
+                || lhs.filesystem_unknown && !state.filesystem_unknown;
             state.join(&rhs);
             if changes {
                 state.filesystem_mutation();

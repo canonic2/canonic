@@ -700,8 +700,9 @@ every earlier step is one of these:
 
 After any other step, including `sed -i.bak`, `ln`, an output redirection and
 commands such as `make`, the missing name leaves the edit
-unmodeled. So does running the edit in a loop, a pipeline or a background job,
-or after a `cd` that follows an edit. Run the edit as its own command instead.
+unmodeled. So does running the edit in a loop or a background job, beside a
+pipeline stage that may change files, or after a `cd` that follows an edit. Run
+the edit as its own command instead.
 
 Rules decide these targets like any
 other read or write, so an Allow limited to project reads does not cover an
@@ -1133,7 +1134,7 @@ and permission, and the other members can have their own redirections. A command
 after `cd folder &&` is checked from that folder with the same environment.
 Earlier commands can invalidate evidence a later command needs. For example,
 `export` or `source` can change variables, so a rule that checks the environment
-asks for an interpreter that runs after them.
+asks for a command that runs after them.
 
 A trusted stage can read the output of the stage before it, as in
 `git status --short | node tools/check.mjs`. Shield treats that input as data
@@ -1142,23 +1143,22 @@ command that reads code from its input, such as an interactive interpreter
 (`python3 manage.py shell`) or a script operand of `-`.
 
 Pipeline stages run at the same time, so one stage can change files while another
-starts. When every stage is a command Shield knows only reads, such as
-`rg TODO src | head -50`, file checks work as they do for a single command. An
-interpreter can change files, so a rule that checks files, like the
-`project-tools` example above, asks when its command is a pipeline stage; run
-that command on its own or in a list instead. A rule without file checks, like one that lists `tools/check.mjs` as an exact argument, works as a
-stage: it can allow `node tools/check.mjs | head` when another rule allows
-`head`.
+starts. A rule that checks files, like the `project-tools` example above, works
+as a stage when Shield knows that every other stage only reads, as in
+`node tools/check.mjs | head -50`. Beside a stage that may change files, such as
+`tee report.txt` or a program Shield doesn't know, the rule asks, and the message
+names that stage when it can. Run the command on its own instead. A rule
+without file checks, like one that lists `tools/check.mjs` as an exact argument,
+works beside any stage your rules allow.
 
 Trust applies to a literal invocation without redirections, assignments,
 wrappers or substitutions of its own. A file wildcard counts as the files it
 matches, so `cd app && node --test tests/*.test.mjs` is checked like the same
-files written out. Shield asks when the request may change which files match: an
-earlier command may add one, or the command is a pipeline stage, where an
-interpreter runs while the shell lists them. Name the files or run the command
-on its own. Your shell may also sort the matches differently from Shield, so a
-rule that checks only the first operand shouldn't trust a wildcard with several
-matches. Write out other expansions, such as `$FILE` or `{a,b}.mjs`.
+files written out. Shield asks when an earlier command or another pipeline stage
+may change which files match. Name the files or run the command on its own. Your
+shell may also sort the matches differently from Shield, so a rule that checks
+only the first operand shouldn't trust a wildcard with several matches. Write
+out other expansions, such as `$FILE` or `{a,b}.mjs`.
 
 `|&` pipelines, `||` lists, groups, subshells and background jobs keep their
 usual review. When Shield still asks, its message says why: for example, the command's form, its own redirection, or

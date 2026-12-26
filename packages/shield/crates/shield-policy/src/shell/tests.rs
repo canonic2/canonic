@@ -4110,6 +4110,8 @@ fn missing_sed_inputs_are_absent_only_when_nothing_else_in_the_request_can_creat
         "(true && exit); sed -i '' p notes.txt",
         "true < \"$P\"; sed -i '' p notes.txt",
         "true >/dev/null 2>&1; sed -i '' p notes.txt",
+        // Neither does a stage that only reads.
+        "sed -i '' p notes.txt | head",
     ] {
         assert_eq!(last_edit(source), "allow", "{source}");
     }

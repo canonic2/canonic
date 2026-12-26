@@ -625,19 +625,14 @@ impl Operation {
             Invocation::Literal { interpreter_needs_review: true, .. }
         ))
     }
-    /// What withheld execution trust or the reported environment, and whether
-    /// another command may change files first or concurrently.
-    pub(crate) fn trust_gap(&self) -> (Option<TrustGap>, bool) {
+    /// What this launch lacks for execution trust or its rule's requirements.
+    pub(crate) fn gaps(&self) -> Option<&Gaps> {
         if let Data::Invocation { detail, .. } = &self.data
-            && let Invocation::Literal {
-                trust_gap,
-                files_unknown,
-                ..
-            } = detail.as_ref()
+            && let Invocation::Literal { gaps, .. } = detail.as_ref()
         {
-            return (*trust_gap, *files_unknown);
+            return Some(gaps);
         }
-        (None, false)
+        None
     }
     /// The assigned variables that change what a program runs.
     pub(crate) fn code_variables(&self) -> &[crate::policy::rules::code_variables::Match] {
@@ -828,8 +823,19 @@ pub(crate) enum ArgumentRewrite {
     },
 }
 
-/// Why shell analysis withheld execution trust and the reported environment
-/// from an interpreter launch, so guidance can name the actual reason.
+/// Evidence a launch lacks, so guidance can name the actual reason a rule's
+/// execution trust or requirement does not hold.
+#[derive(Default)]
+pub(crate) struct Gaps {
+    pub(crate) trust: Option<TrustGap>,
+    pub(crate) environment: Option<EnvironmentGap>,
+    /// Another command may change files before or while this one runs.
+    pub(crate) files_unknown: bool,
+    /// The program in another stage of its pipeline that may change them.
+    pub(crate) changing_stage: Option<String>,
+}
+
+/// Why the form of an interpreter launch is outside execution trust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrustGap {
     /// Not a standalone command, a `;` or `&&` list member or a `|` stage.
@@ -838,18 +844,21 @@ pub(crate) enum TrustGap {
     Redirected,
     /// A word has an expansion other than a file wildcard.
     Expanded,
-    /// An earlier command in the request may have changed the environment.
-    EnvironmentChanged,
+}
+
+/// Why no environment evidence describes a launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EnvironmentGap {
+    /// The request may change the environment before the command runs.
+    Changed,
     /// The request reported no environment.
-    EnvironmentUnreported,
+    Unreported,
 }
 
 pub(super) enum Invocation {
     Literal {
         interpreter_needs_review: bool,
-        trust_gap: Option<TrustGap>,
-        /// Another command may change files before or while this one runs.
-        files_unknown: bool,
+        gaps: Gaps,
         uncovered_code_variables: Vec<crate::policy::rules::code_variables::Match>,
         effects: Option<Box<effects::Hints>>,
         evaluation_model: &'static str,
