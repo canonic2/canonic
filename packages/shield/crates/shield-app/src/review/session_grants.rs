@@ -31,6 +31,12 @@ pub(crate) use view::{confirmation, revoke_confirmation, show};
 /// How long a closed record and an idle conversation context stay readable.
 /// A pending offer waits for its answer without a deadline.
 const RETAIN: u64 = 86_400_000;
+/// Refuses a call without `session_ref` from a host that names no conversation.
+pub(super) const UNIDENTIFIED: &str = "session_unavailable: This host did not identify the conversation. Shield's hook reports it to the agent beside each session tool call, including a refused one, as \"Shield conversation reference: session-...\"; pass that value as session_ref. Gemini CLI and OpenCode agents see it only with a policy refusal. If none appears, doctor checks the hooks.";
+/// Refuses an identified conversation Shield could not record.
+const UNRECORDED: &str = "session_unavailable: Shield could not record this conversation. doctor checks whether this agent is connected.";
+/// Refuses a `session_ref` that names no live conversation.
+const UNKNOWN_REFERENCE: &str = "session_unavailable: This session_ref is unknown or has expired. Shield's hook reports the current one beside the agent's session tool calls as \"Shield conversation reference: session-...\"; use that value.";
 use super::hook_approval::MAX_FORM;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -103,6 +109,13 @@ struct Grant {
 
 pub(super) fn session_key(agent: &str, session: &str) -> String {
     hash(&json!([agent, session]))
+}
+
+/// Whether `reference` names a conversation Shield still retains.
+fn is_live(state: &State, reference: &str, now: u64) -> bool {
+    state.session_grants.contexts.values().any(|session| {
+        session.reference == reference && now < session.created.saturating_add(RETAIN)
+    })
 }
 
 pub(super) fn store(context: &Context) -> Result<Store, Error> {
@@ -540,9 +553,7 @@ fn propose_input(context: &Context, input: &ProposalInput) -> Result<Value, Erro
             .iter()
             .find(|(_, s)| s.reference == input.session_ref)
             .map(|(k, s)| (k.clone(), s.clone()))
-            .ok_or(Error::Invalid(
-                "session_unavailable: run a native request to obtain session_ref",
-            ))?;
+            .ok_or(Error::Invalid(UNKNOWN_REFERENCE))?;
         check_binding(&authority, context, &session_key, &session)?;
         let owner = context.retry_owner();
         if let Some(row) = state.session_grants.records.values().find(|r| {
@@ -989,9 +1000,7 @@ pub(crate) fn conversation(context: &Context, reference: &str) -> Result<(String
         .contexts
         .iter()
         .find(|(_, s)| s.reference == reference && now < s.created.saturating_add(RETAIN))
-        .ok_or(Error::Invalid(
-            "session_unavailable: run a native request to obtain session_ref",
-        ))?;
+        .ok_or(Error::Invalid(UNKNOWN_REFERENCE))?;
     check_binding(&authority, context, key, session)?;
     Ok((session.agent.clone(), session.session_id.clone()))
 }

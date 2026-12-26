@@ -575,6 +575,11 @@ fn draft(
     )))
 }
 
+/// The label session tools tell an agent to look for.
+pub(super) fn conversation_reference(reference: &str) -> String {
+    format!("Shield conversation reference: {reference}.")
+}
+
 // Map a completed evaluation receipt to the host's permission response.
 pub(super) fn respond(
     root: &Path,
@@ -632,7 +637,7 @@ pub(super) fn respond(
             });
         let args = folder.map(|change| json!({"change": change, "session_ref":reference}));
         let hint = args.map_or_else(
-            || format!("Conversation reference: {reference}."),
+            || conversation_reference(reference),
             |args| format!("For temporary folder access, call session_grant_propose with {args} and pass its apply_arguments to session_grant_approve for the user's review."),
         );
         reply.agent_context = Some(match reply.agent_context {
@@ -654,7 +659,8 @@ pub(super) fn respond(
         && let Some(reference) = receipt["session_context"]["session_ref"].as_str()
     {
         let hint = format!(
-            "Session reference: {reference}. session_grant_show exposes grants; session_grant_propose prepares a bounded batch and session_grant_approve presents the user's form. An ordinary grant covers Ask only. Do not repeat a declined offer or broaden it to avoid a refusal. Reconsider only at the person's explicit request with fresh confirmation."
+            "{} session_grant_show exposes grants; session_grant_propose prepares a bounded batch and session_grant_approve presents the user's form. An ordinary grant covers Ask only. Do not repeat a declined offer or broaden it to avoid a refusal. Reconsider only at the person's explicit request with fresh confirmation.",
+            conversation_reference(reference)
         );
         reply.agent_context = Some(
             reply
@@ -1465,6 +1471,8 @@ mod tests {
             for route in ["_approve", "policy_apply", "pack_add", "approval required"] {
                 assert!(!context.contains(route), "{route}: {context}");
             }
+            // Only the person can change the mode, so no part names a command.
+            assert!(!wire.to_string().contains("session mode set"), "{wire}");
         }
     }
 

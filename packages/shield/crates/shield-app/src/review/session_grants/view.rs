@@ -242,7 +242,8 @@ pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<Str
     })
 }
 
-pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
+/// The checked arguments and the conversation they select.
+fn selection(args: &Value) -> Result<(&serde_json::Map<String, Value>, Option<&str>), Error> {
     let args = args
         .as_object()
         .ok_or(Error::Invalid("invalid session grant selection"))?;
@@ -260,11 +261,34 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
     if args.get("session_ref").is_some() && selection.is_none() {
         return Err(Error::Invalid("session_ref must be a string"));
     }
+    Ok((args, selection))
+}
+
+/// Why the caller may see no records, when it is not that there are none.
+fn unbound(
+    state: &State,
+    context: &Context,
+    selection: Option<&str>,
+    version: Option<u64>,
+    now: u64,
+) -> Option<&'static str> {
+    match selection {
+        Some(reference) => {
+            (!super::is_live(state, reference, now)).then_some(super::UNKNOWN_REFERENCE)
+        }
+        None => (context.session_id.is_none() && context.surface != "cli" && version != Some(1))
+            .then_some(super::UNIDENTIFIED),
+    }
+}
+
+pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
+    let (args, selection) = selection(args)?;
     let now = super::super::clock::now_ms()?;
     let version = super::super::configuration_version(std::path::Path::new(&context.project_root));
     let explicit = version == Some(2);
-    store(context)?.inspect_checkpoint(context,&||Ok(()),|state| {
+    store(context)?.inspect_checkpoint(context, &|| Ok(()), |state| {
         let authority = super::Authority::capture(state);
+        let unbound = unbound(state, context, selection, version, now);
         let visible = |row: &Record| {
             // A fallback reference names a conversation and is only shown to
             // its operator, a bound host, or a caller who already has it.
@@ -272,10 +296,17 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
                 && (context.surface == "cli"
                     || version == Some(1) && row.policy.is_none()
                     || (selection.is_some() || context.session_id.is_some())
-                        && super::check_binding(&authority, context, &row.session_key, &row.session).is_ok())
+                        && super::check_binding(
+                            &authority,
+                            context,
+                            &row.session_key,
+                            &row.session,
+                        )
+                        .is_ok())
         };
         let render = |row| {
-            let mut record = super::version::annotate(context,row,public_with(row,state,&authority,now));
+            let record = public_with(row, state, &authority, now);
+            let mut record = super::version::annotate(context, row, record);
             if row.policy.is_some() != explicit {
                 record["apply_arguments"] = Value::Null;
                 record["review"] = Value::Null;
@@ -284,32 +315,72 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
             }
             record
         };
-        if let Some(id)=args.get("proposal_id").or_else(||args.get("grant_id")) {
+        if let Some(id) = args.get("proposal_id").or_else(|| args.get("grant_id")) {
             if args.contains_key("limit") || args.contains_key("cursor") || !id.is_string() {
                 return Err(Error::Invalid("ID selection cannot include pagination"));
             }
-            let row=state.session_grants.records.values().filter(|r|visible(r)).find(|r|json!(r.id)==*id || r.grant.as_ref().is_some_and(|g|json!(g.id)==*id)).ok_or(Error::Missing)?;
+            let row = state
+                .session_grants
+                .records
+                .values()
+                .filter(|r| visible(r))
+                .find(|r| {
+                    json!(r.id) == *id || r.grant.as_ref().is_some_and(|g| json!(g.id) == *id)
+                })
+                .ok_or_else(|| unbound.map_or(Error::Missing, Error::Invalid))?;
             return Ok(render(row));
         }
-        let mut query=Value::Object(args.clone());
-        query["project_id"]=json!(state.project_id);
+        let mut query = Value::Object(args.clone());
+        query["project_id"] = json!(state.project_id);
         if context.surface != "cli" && version != Some(1) {
-            query["viewer"]=json!([context.agent,context.session_id]);
+            query["viewer"] = json!([context.agent, context.session_id]);
         }
-        let rows:Vec<_>=state.session_grants.records.values().filter(|r|visible(r)).collect();
-        let total=rows.len();
-        let request=canonic_mcp_kit::page::Request::from_mcp(&query,canonic_mcp_kit::page::Limits::STANDARD).map_err(crate::review::page::error)?;
-        let scope=crate::review::page::scope("session_grant_list",&query);
-        let after=crate::review::page::after(&scope,&request)?;
-        let page=crate::review::page::collect("session_grant_list",&query,
-            rows.into_iter().filter(|r|after.as_ref().is_none_or(|last|r.id.as_bytes()>last.as_slice())).map(|r|(r.id.as_bytes().to_vec(),render(r))),
-            "session_grant_show")?;
-        let supported=context.surface == "cli" || context.agent.as_deref().is_some_and(|a|super::registration(state,a).is_ok());
-        let reason=(!supported).then_some("A registered native integration is required.");
-        Ok(json!({"supported":supported,"consumer":context.agent,"session_binding":"native host context required",
-            "confirmation_available":Value::Null,"reason":reason,
+        let rows: Vec<_> = state
+            .session_grants
+            .records
+            .values()
+            .filter(|r| visible(r))
+            .collect();
+        let total = rows.len();
+        let request = canonic_mcp_kit::page::Request::from_mcp(
+            &query,
+            canonic_mcp_kit::page::Limits::STANDARD,
+        )
+        .map_err(crate::review::page::error)?;
+        let scope = crate::review::page::scope("session_grant_list", &query);
+        let after = crate::review::page::after(&scope, &request)?;
+        let page = crate::review::page::collect(
+            "session_grant_list",
+            &query,
+            rows.into_iter()
+                .filter(|r| {
+                    after
+                        .as_ref()
+                        .is_none_or(|last| r.id.as_bytes() > last.as_slice())
+                })
+                .map(|r| (r.id.as_bytes().to_vec(), render(r))),
+            "session_grant_show",
+        )?;
+        let supported = context.surface == "cli"
+            || context
+                .agent
+                .as_deref()
+                .is_some_and(|a| super::registration(state, a).is_ok());
+        let reason = (!supported).then_some("A registered native integration is required.");
+        // Finished records outlive the conversation that a reference names.
+        let unbound = unbound.filter(|_| total == 0);
+        let binding = match (selection, &context.session_id) {
+            (Some(_), _) if unbound.is_none() => "session_ref",
+            (None, Some(_)) => "host-reported",
+            _ => "unavailable",
+        };
+        let next_action = unbound.map(|text| text.trim_start_matches("session_unavailable: "));
+        Ok(
+            json!({"supported":supported,"consumer":context.agent,"session_binding":binding,
+            "confirmation_available":Value::Null,"reason":reason,"next_action":next_action,
             "records":page.items,"total":total,
-            "next_cursor":page.next_cursor}))
+            "next_cursor":page.next_cursor}),
+        )
     })
 }
 

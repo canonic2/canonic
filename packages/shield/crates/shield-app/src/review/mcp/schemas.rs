@@ -799,7 +799,7 @@ fn request_inventory() -> Vec<Definition> {
         (
             "session_grant_list",
             "List retained session grants and candidates. For explicit policy, inspection uses the host's conversation or its hook-issued session_ref.",
-            || object(paging(json!({"session_ref":id()})), &[]),
+            || object(paging(json!({"session_ref":session_ref()})), &[]),
         ),
         session_grant_show(),
         session_grant_propose(),
@@ -844,7 +844,7 @@ fn request_inventory() -> Vec<Definition> {
 fn session_ref() -> Value {
     let mut schema = id();
     schema["description"] = json!(
-        "The session reference a Shield hook reported; omit only when the host identifies this session to Shield."
+        "The value Shield's hook reports beside each session tool call as \"Shield conversation reference: session-...\". A call without it works only when the host identifies the conversation."
     );
     schema
 }
@@ -959,7 +959,7 @@ fn session_grant_show() -> Definition {
         "Inspect reusable session grants, pending proposals, expiry and capability. For explicit policy, inspection uses the host's conversation or its hook-issued session_ref. Include that reference with an ID when the host does not identify the conversation.",
         || {
             let mut schema = object(
-                paging(json!({"session_ref":id(),"proposal_id":id(),"grant_id":id()})),
+                paging(json!({"session_ref":session_ref(),"proposal_id":id(),"grant_id":id()})),
                 &[],
             );
             schema["if"] =
@@ -984,7 +984,7 @@ fn session_grant_propose() -> Definition {
                 &["conditions"],
             );
             let mut schema = object(
-                json!({"session_ref":id(),"idempotency_key":id(),"scope":{"type":"array","minItems":1,"maxItems":32,"items":selector},
+                json!({"session_ref":session_ref(),"idempotency_key":id(),"scope":{"type":"array","minItems":1,"maxItems":32,"items":selector},
             "change":change(),"changes":{"type":"array","minItems":1,"maxItems":16,"items":change()},"replaces_grant_id":id(),
             "duration_seconds":{"type":"integer","minimum":60,"maximum":28800,"default":7200},"reason":{"type":"string","maxLength":1024},
             "override_denies":{"type":"array","maxItems":32,"uniqueItems":true,"items":object(json!({"rule_ref":rule_ref(),"branch":{"const":"met"},"rule_digest":string()}),&["rule_ref","branch","rule_digest"])}}),

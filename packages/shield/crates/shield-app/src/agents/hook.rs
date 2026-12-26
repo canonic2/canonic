@@ -334,19 +334,12 @@ fn handle(
         return Some(disabled_reply(adapter, request, &disabled));
     }
     if let Some(name) = request.shield_tool {
-        let mut notice = legacy_mode(root, adapter, request, token, None, log);
-        if !request.event.post()
-            && matches!(name, "status" | "session_grant_show" | "session_mode_show")
-            && crate::review::uses_explicit_policy(root)
-        {
-            let mut bound = context.clone();
-            bound.surface = "hook".into();
-            bound.agent = Some(adapter.spec().id.into());
-            bound.session_id = Some(request.session.into());
-            if let Ok(Some(reference)) = crate::review::session_grants::capture_reference(&bound) {
-                notice = Some(format!("Shield conversation reference: {reference}."));
-            }
-        }
+        let mode_notice = legacy_mode(root, adapter, request, token, None, log);
+        let reference = conversation_reference(root, &context, adapter, request, name);
+        let notice = match (mode_notice, reference) {
+            (Some(notice), Some(reference)) => Some(format!("{notice} {reference}")),
+            (notice, reference) => notice.or(reference),
+        };
         return Some(shield_tool_reply(
             &context,
             adapter,
@@ -400,6 +393,38 @@ fn handle(
         unmodeled,
         notice.as_deref(),
     )
+}
+
+/// Shield tools that accept the conversation's `session_ref`.
+const SESSION_TOOLS: [&str; 5] = [
+    "session_grant_list",
+    "session_grant_show",
+    "session_grant_propose",
+    "session_mode_show",
+    "session_mode_set",
+];
+
+/// The conversation's reference, reported beside each call that can use it.
+/// Most MCP hosts don't identify the conversation to the server, so a call
+/// refused for that reason can be repeated with this value.
+fn conversation_reference(
+    root: &Path,
+    context: &crate::review::Context,
+    adapter: &dyn AgentAdapter,
+    request: &Request<'_>,
+    tool: &str,
+) -> Option<String> {
+    let usable = SESSION_TOOLS.contains(&tool)
+        || tool == "status" && crate::review::uses_explicit_policy(root);
+    if request.event.post() || !usable {
+        return None;
+    }
+    let mut bound = context.clone();
+    bound.surface = "hook".into();
+    bound.agent = Some(adapter.spec().id.into());
+    bound.session_id = Some(request.session.into());
+    let reference = crate::review::session_grants::capture_reference(&bound).ok()??;
+    Some(feedback::conversation_reference(&reference))
 }
 
 /// Resolve old modes using the same contract that will decide the request.

@@ -2387,37 +2387,90 @@ fn fixed_protected_state_never_offers_in_session_approval() {
     }
 }
 
-#[test]
-fn a_codex_session_learns_the_reference_its_session_tools_need() {
-    let (_root, context) = fixture();
-    let root = Path::new(&context.project_root);
-    fs::write(
-        crate::layout::config_file(root),
-        "schema_version: 2\npacks: []\n",
-    )
-    .unwrap();
+/// The reference the hook reports beside a session's call to a Shield tool.
+fn reported_reference(root: &Path, agent: &str, session: &str, tool: &str) -> String {
     let allowed = hook(
         root,
-        "codex",
+        agent,
         Event::Before,
-        &json!({"hook_event_name":"PreToolUse","tool_name":"mcp__shield__session_mode_show",
-            "tool_use_id":"acme-call","session_id":"acme-session","cwd":root,"tool_input":{}}),
+        &json!({"hook_event_name":"PreToolUse","tool_name":format!("mcp__shield__{tool}"),
+            "tool_use_id":"acme-call","session_id":session,"cwd":root,"tool_input":{}}),
     );
-    let advice = agent_context(&allowed);
-    let reference = advice
+    agent_context(&allowed)
         .split_once("Shield conversation reference: ")
         .and_then(|(_, rest)| rest.split_once('.'))
-        .unwrap_or_else(|| panic!("{allowed}"))
-        .0;
-    let shown = review::mcp::call_with_confirmation(
-        &mcp(root, "codex"),
-        &review::mcp::Connection::new("acme-connection".into()),
-        "session_mode_show",
-        &json!({"session_ref":reference}),
-        &|| Ok(()),
-        false,
-    );
-    assert!(shown["error"].is_null(), "{shown}");
+        .unwrap_or_else(|| panic!("{agent} {tool}: {allowed}"))
+        .0
+        .to_owned()
+}
+
+const POLICY_CONTRACTS: [&str; 2] = [
+    "schema_version: 1\npacks: []\n",
+    "schema_version: 2\npacks: []\n",
+];
+
+#[test]
+fn every_tool_that_takes_a_session_reference_reports_it_on_a_sessions_first_call() {
+    let catalog = review::mcp::tools();
+    let tools: Vec<_> = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|tool| tool["inputSchema"]["properties"]["session_ref"].is_object())
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(tools.contains(&"session_mode_set"), "{tools:?}");
+    for config in POLICY_CONTRACTS {
+        let (_root, context) = fixture();
+        let root = Path::new(&context.project_root);
+        fs::write(crate::layout::config_file(root), config).unwrap();
+        for agent in ["claude", "codex"] {
+            for tool in &tools {
+                let session = format!("acme-{tool}");
+                let reference = reported_reference(root, agent, &session, tool);
+                assert!(reference.starts_with("session-"), "{reference}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_first_mode_change_succeeds_with_the_reference_reported_beside_its_refusal() {
+    for config in POLICY_CONTRACTS {
+        for agent in ["claude", "codex"] {
+            let (_root, context) = fixture();
+            let root = Path::new(&context.project_root);
+            fs::write(crate::layout::config_file(root), config).unwrap();
+            let call = |tool: &str, arguments: &Value| {
+                review::mcp::call_with_confirmation(
+                    &mcp(root, agent),
+                    &review::mcp::Connection::new("acme-connection".into()),
+                    tool,
+                    arguments,
+                    &|| Ok(()),
+                    false,
+                )
+            };
+            let reference = reported_reference(root, agent, "acme-first", "session_mode_set");
+            let refused = call("session_mode_set", &json!({"mode":"deny-asks"}));
+            assert_eq!(refused["error"]["code"], "session_unavailable", "{refused}");
+            // The refusal names the label the hook reports the value under.
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Shield conversation reference: session-"),
+                "{refused}"
+            );
+            let set = call(
+                "session_mode_set",
+                &json!({"mode":"deny-asks","session_ref":reference}),
+            );
+            assert_eq!(set["data"]["mode"], "deny-asks", "{set}");
+            let shown = call("session_mode_show", &json!({"session_ref":reference}));
+            assert_eq!(shown["data"]["mode"], "deny-asks", "{shown}");
+        }
+    }
 }
 
 #[test]

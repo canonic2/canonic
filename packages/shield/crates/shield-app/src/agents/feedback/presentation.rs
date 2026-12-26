@@ -37,7 +37,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             let location = crate::agent_message::location_failure(diagnostics);
             let detail = location.as_deref().or_else(|| diagnostics["guidance"][0]["message"].as_str().and_then(plain_text));
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
-            format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause} `shield session mode set` controls the mode.")
+            format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause}")
         }
         "approval-required" => "This request requires approval. A reusable site allowance is available for separate review.".into(),
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
