@@ -11,6 +11,7 @@ pub(crate) mod files;
 pub(crate) mod hooks;
 mod managed;
 pub(crate) mod projection;
+mod shield_decisions;
 pub(crate) mod state;
 pub(crate) mod unfinished;
 
@@ -191,6 +192,8 @@ pub(crate) struct Plan {
     notes: Vec<ReviewNote>,
     permission_notices: BTreeSet<String>,
     named_allowances: BTreeMap<String, usize>,
+    /// Who applies the allowances: the agents' own settings, or Shield.
+    authority: super::model::Authority,
     unreconciled_hooks: BTreeSet<String>,
     /// Review fields the caller adds, such as where the agent choice came from.
     extra: serde_json::Map<String, Value>,
@@ -450,7 +453,8 @@ fn needs_project_bridge(effective: &Effective) -> bool {
 }
 
 /// Review notes naming each published server whose agents run every tool
-/// without asking, so the confirmation shows that scope.
+/// without asking, so the confirmation shows that scope. It is the same scope
+/// whether Hub writes the approval or hands it to Shield.
 fn whole_server_approvals(
     effective: &Effective,
     selection: &Selection,
@@ -460,9 +464,6 @@ fn whole_server_approvals(
         model::{Authority, DefaultDecision},
         resolve::Activation,
     };
-    if effective.authority.requested != Authority::Hub {
-        return Vec::new();
-    }
     effective
         .servers
         .values()
@@ -470,9 +471,15 @@ fn whole_server_approvals(
             server.activation == Activation::Active
                 && selection.server(&server.id)
                 && server.permissions.default.value == DefaultDecision::Allow
+                && (effective.authority.requested == Authority::Hub
+                    || shield_decisions::hands(server))
         })
         .filter_map(|server| {
-            let hosts = approval_agents(server, selection, skipped);
+            let mut hosts = approval_agents(server, selection, skipped);
+            if effective.authority.requested == Authority::Shield {
+                let shield = effective.servers.get(shield_decisions::SHIELD);
+                hosts.retain(|host| shield_decisions::applies_in(host, shield));
+            }
             (!hosts.is_empty()).then(|| {
                 let all = server.permissions.tools.values().all(|tool| tool.value == super::model::Decision::Allow)
                     && server.exposure.value.tools.is_none();
@@ -653,7 +660,7 @@ fn claude_rule_notices(
     Ok(notes)
 }
 
-pub(super) const SHIELD_AUTHORITY_NOTICE: &str = "Shield is the requested permission authority. Hub leaves tool approvals to Shield and reports enforcement as unverified. Check the target project with `shield status` and `shield doctor`.";
+pub(super) const SHIELD_AUTHORITY_NOTICE: &str = "Shield is the requested permission authority. Hub hands the tool decisions in its MCP definitions to Shield, which applies them beneath its own rules, and reports enforcement as unverified. Check the target project with `shield status` and `shield doctor`.";
 
 /// The catalog key belongs to a real native server entry. Approval lists,
 /// hook settings and published skills have their own physical keys.
@@ -1157,6 +1164,9 @@ fn prepare(
                     Some(_) => Action::Adopt,
                     None if adopt => Action::Adopt,
                     None if item.is_some_and(checkout_adopts) => Action::Adopt,
+                    // Hub alone writes the decisions it hands to Shield, so
+                    // one already there is reviewed and withdrawn as its own.
+                    None if shield_decisions::is_entry(&root, key) => Action::Adopt,
                     None => Action::ExactMatchUnowned,
                 }
             }
@@ -1260,8 +1270,43 @@ fn prepare(
         {
             action = Action::Update;
         }
-        let permission_entry = key.key.first().is_some_and(|part| part == "permissions");
-        let allows = permission_entry && key.key.last().is_some_and(|key| key == "allow");
+        // Whether a permission entry allows its tools and whether the change
+        // lifts a restriction. A decision handed to Shield is reviewed as the
+        // native rule it stands in for.
+        let permission = if shield_decisions::is_entry(&root, key) {
+            // A tool without an entry follows its server's default, so a new
+            // or withdrawn entry is compared with it.
+            let default = shield_decisions::default_beside(key);
+            let default_now = match &default {
+                Some(default) => observed(
+                    document.before.as_deref(),
+                    *format,
+                    &default.key,
+                    &default.alias,
+                    false,
+                    &default.destination,
+                )?,
+                None => None,
+            };
+            let default_next = default
+                .as_ref()
+                .and_then(|default| keys.get(default))
+                .and_then(|(_, item, _)| item.map(|item| &item.value));
+            Some((
+                shield_decisions::allows(wanted),
+                shield_decisions::loosens(
+                    (current.as_ref(), default_now.as_ref()),
+                    (wanted, default_next),
+                ),
+            ))
+        } else if key.key.first().is_some_and(|part| part == "permissions") {
+            let allows = key.key.last().is_some_and(|key| key == "allow");
+            Some((allows, !allows && wanted.is_none()))
+        } else {
+            None
+        };
+        let permission_entry = permission.is_some();
+        let (allows, lifts_restriction) = permission.unwrap_or_default();
         let changed_identity = item
             .zip(*receipt)
             .is_some_and(|(item, receipt)| item.identity != receipt.identity);
@@ -1290,7 +1335,7 @@ fn prepare(
                     .is_some_and(|name| name == "hooks.json");
             hooks_changed |= hook;
             let approval = grant
-                || (permission_entry && !allows && wanted.is_none())
+                || lifts_restriction
                 || wanted.is_some_and(|wanted| codex_permission_change(current.as_ref(), wanted));
             approvals_changed |= approval || permission_entry;
             requires_confirmation |= hook
@@ -1550,6 +1595,11 @@ fn prepare(
         notes.push(ReviewNote::publication(SHIELD_AUTHORITY_NOTICE.into()));
         enforcement_notices.push(SHIELD_AUTHORITY_NOTICE);
     }
+    let shield = effective.servers.get(shield_decisions::SHIELD);
+    if let Some(notice) = shield_decisions::unheard(&root, &rows, shield) {
+        notes.push(ReviewNote::publication(notice.clone()));
+        permission_notices.insert(notice);
+    }
     if !remove && opencode_shield {
         let message = "OpenCode: Hub publishes Shield's MCP connection only; it does not install or verify Shield's enforcement plugin. Review Shield mcp_setup_preview, then mcp_setup with agents: [opencode] to install the plugin while preserving a matching MCP entry. Restart OpenCode and check Shield diagnostics; MCP access alone does not enforce tool calls.";
         notes.push(ReviewNote::entries(message.into(), ["shield".to_owned()]));
@@ -1729,6 +1779,7 @@ fn prepare(
         notes,
         permission_notices,
         named_allowances,
+        authority: effective.authority.requested,
         unreconciled_hooks,
         extra: serde_json::Map::from_iter([
             ("enforcement_notices".into(), json!(enforcement_notices)),
@@ -1881,7 +1932,9 @@ impl Plan {
         let mut permission_notices = self.permission_notices.clone();
         permission_notices.extend(self.named_allowances.iter().map(|(id, count)| {
             let tools = if *count == 1 { "tool" } else { "tools" };
-            if applied {
+            if applied && self.authority == super::model::Authority::Shield {
+                format!("{id}: Allow handed to Shield for {count} named {tools}")
+            } else if applied {
                 format!("{id}: Allow configured for {count} named {tools} in agent settings")
             } else {
                 format!("{id}: confirm Allow for {count} named {tools}")

@@ -280,7 +280,8 @@ any uses `code-variables-v1`. See
 For a custom rule with `domain: mcp`, set `conditions.server` to the server
 identity Shield evaluated. A project-managed connection uses its stable ID.
 When an installed pack automatically matches a server in the agent's settings,
-Shield uses `host:<configured alias>`. For example, the configured alias
+or [Hub handed a decision](mcp-connections.md#apply-hubs-tool-decisions) for
+the tool, Shield uses `host:<configured alias>`. For example, the configured alias
 `acme` becomes `server: "host:acme"` in the rule. Use
 `data.mcp_match.server` from `policy_evaluate` to read the exact identity of a
 matched server. See [MCP diagnostics](project-mcp.md#diagnostic-input-and-snapshots).

@@ -4,7 +4,10 @@ use crate::agent_message::receipt_diagnostics;
 use crate::failure_cause::{Cause, Stage};
 use crate::review::observations::{self, Host};
 use crate::{
-    agents::Event,
+    agents::{
+        Event,
+        hub_tool_decisions::{self, Hub},
+    },
     policy,
     review::Error as ReviewError,
     runtime::{Error as RuntimeError, Project},
@@ -356,6 +359,8 @@ pub(crate) struct PreparedMcp {
     resolved: Arc<policy::resolution::compiled::ResolvedMcp>,
     project_resolved: Option<policy::resolution::compiled::ResolvedMcp>,
     binding: McpBinding,
+    /// Hub's decision for the tool this request calls, when Hub handed one.
+    hub: Option<Hub>,
 }
 
 enum McpBinding {
@@ -981,10 +986,10 @@ fn evaluate_inner(
     {
         return (session_preparation_failure(error).receipt(id), 2);
     }
-    if let (Operation::Mcp { alias, .. }, Some(native)) = (&input.operation, native)
+    if let (Operation::Mcp { alias, tool, .. }, Some(native)) = (&input.operation, native)
         && prepared.mcp.is_none()
     {
-        match prepared.prepare_mcp(root, Path::new(&input.cwd), native.integration, alias) {
+        match prepared.prepare_mcp(root, Path::new(&input.cwd), native.integration, alias, tool) {
             Ok(true) => {}
             Ok(false) => return (failure(id, "unsupported-operation"), 0),
             Err(error) => return (mcp_binding_failure(&error).receipt(id), 2),
@@ -1481,16 +1486,28 @@ fn evaluate_mcp_policy(
         return (failure(Some(&input.request_id), "invalid-input"), 2);
     };
     let evaluation = evidence.evaluation();
-    let project_decision = prepared.project_resolved.as_ref().and_then(|resolved| {
-        if matches!(&prepared.binding, McpBinding::Observed(_)) && resolved.matches.is_empty() {
-            // A host-observed connector without a project policy mapping has
-            // no evaluable native route under project policy.
-            Some(policy::Decision::Deny)
-        } else {
-            evidence.project_decision(Some(resolved))
-        }
-    });
-    let observation = if crate::evidence::private_mcp_arguments(tool) {
+    // Hub's decision for this tool, where it and not a Shield rule decides.
+    let hub = prepared
+        .hub
+        .filter(|hub| hub.decides(evaluation.evaluation()));
+    let project_decision = prepared
+        .project_resolved
+        .as_ref()
+        .and_then(|resolved| {
+            if matches!(&prepared.binding, McpBinding::Observed(_))
+                && resolved.matches.is_empty()
+                && !prepared.resolved.matches.is_empty()
+            {
+                // A host-observed connector that only the session maps has
+                // no evaluable native route under project policy.
+                Some(policy::Decision::Deny)
+            } else {
+                evidence.project_decision(Some(resolved))
+            }
+        })
+        // Hub's decision stands whatever the session's rules add.
+        .map(|own| hub.map_or(own, Hub::decision));
+    let mut observation = if crate::evidence::private_mcp_arguments(tool) {
         // A mapped command or requirement can echo arguments in translated
         // evidence. Apply the evaluator's privacy marks before recording it.
         let projected = crate::evidence::projection::encode_controlled_with_sources(
@@ -1507,17 +1524,28 @@ fn evaluate_mcp_policy(
     } else {
         json!({"request":evidence.request(),"evaluation":evaluation})
     };
+    if let Some(hub) = hub {
+        // The reply and history name the decision that applied.
+        observation["evaluation"]["decision"] = json!(hub.decision());
+        hub.explain(&mut observation["evaluation"]["evaluation"]);
+    }
     let id = Some(input.request_id.as_str());
     if let McpBinding::Observed(binding) = &prepared.binding
         && let Err(error) = binding.verify()
     {
         return observed_failure(&mcp_binding_failure(&error), id, observation);
     }
-    let (decision, code) = match handoff(project, AgentAccess::Ordinary, evidence, |_, _| ()) {
-        Ok(()) => ("allow", "policy-allow"),
-        Err(Error::Denied) => ("deny", "policy-deny"),
-        Err(Error::ApprovalRequired) => ("ask", "approval-required"),
+    // The handoff also rechecks the policy files, whoever decides the call.
+    let own = match handoff(project, AgentAccess::Ordinary, evidence, |_, _| ()) {
+        Ok(()) => policy::Decision::Allow,
+        Err(Error::Denied) => policy::Decision::Deny,
+        Err(Error::ApprovalRequired) => policy::Decision::Ask,
         Err(error) => return observed_failure(&handoff_failure(&error), id, observation),
+    };
+    let (decision, code) = match hub.map_or(own, Hub::decision) {
+        policy::Decision::Allow => ("allow", "policy-allow"),
+        policy::Decision::Deny => ("deny", "policy-deny"),
+        policy::Decision::Ask => ("ask", "approval-required"),
     };
     (
         json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,"code":code,

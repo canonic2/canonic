@@ -7,6 +7,8 @@ use crate::integrations::agent_config::resolve::tests::write;
 use assert_fs::TempDir;
 use std::fs;
 
+mod shield_decisions;
+
 thread_local! {
     static INTERRUPT_AFTER_SOURCE_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static AFTER_NATIVE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -3829,7 +3831,8 @@ fn default_allow_approves_the_whole_server_on_each_agent() {
         Some("prompt")
     );
 
-    // Under Shield authority the review claims no tool approvals.
+    // Under Shield authority Hub hands the same decisions to Shield, so the
+    // review states the same scope.
     let delegated = Project::new(&[
         (
             ".hub/config.yml",
@@ -3843,7 +3846,9 @@ fn default_allow_approves_the_whole_server_on_each_agent() {
         .review()
         .clone();
     assert!(
-        !review["notes"].to_string().contains("without asking"),
+        review["notes"]
+            .to_string()
+            .contains("acme-search: claude, codex run every tool without asking"),
         "{review}"
     );
 

@@ -260,7 +260,9 @@ own setup is the route, Hub doesn't run it and reports `setup_required`.
 When your configuration selects Shield as the permission authority, Hub names
 it in the short setup review and leaves enforcement unverified. Use
 `shield status` and `shield doctor` in the target project to check enforcement.
-Hub writes no tool approvals then. In a Codex server entry Hub publishes, the
+Hub writes no tool approvals into your agents' settings then. It hands the
+[tool decisions in your MCP definitions](#tool-decisions-under-shield) to
+Shield instead. In a Codex server entry Hub publishes, the
 approval settings Shield adds (`default_tools_approval_mode`, `disabled_tools`
 and each tool's `approval_mode`) stay as Shield wrote them: setup does not
 report them as edits, and a later change Hub publishes to that server keeps
@@ -493,7 +495,7 @@ Hub holds no API keys: a server that uses one keeps
 `owner: native` and the agent sends the key. See
 [Hub-held MCP logins](mcp-sessions.md).
 
-With Hub permission authority, use exact protocol tool names for decisions:
+Use exact protocol tool names for decisions:
 
 ```yaml
 permissions:
@@ -503,6 +505,7 @@ permissions:
     delete: deny
 ```
 
+With Hub as the permission authority, each agent's own settings receive them.
 Codex receives per-tool approval modes and a deny list in its server entry.
 Claude Code receives exact `allow`, `ask`, or `deny` rules in its local project
 settings. Claude Code's encoding requires simple names made of letters, digits,
@@ -538,9 +541,48 @@ defaults.
 Setup publishes the decisions in the server's file as written once you
 confirm the review. It does not need a record of the server's tools.
 
+#### Tool decisions under Shield
+
+With `permissions.authority: shield`, the same `permissions` block applies
+through Shield in Claude Code, Codex, Antigravity CLI and Copilot CLI, the
+agents where Shield's hook decides MCP calls. `hub setup` reviews the decisions as it does under its own authority and
+records them for Shield in `.hub/local/agent-config/tool-decisions.json`, or
+in `~/.hub/agent-config/tool-decisions.json` for the servers you define for
+every project. Your agents' own settings receive no approvals.
+
+Shield then decides each call from both declarations:
+
+- A tool your definition allows runs without a prompt, unless a Shield rule
+  that names the tool asks about or denies that call. A permission pack's
+  fallback for the tools it does not name is not such a rule.
+- A tool your definition asks about or denies is asked about or denied even
+  when a Shield rule allows it.
+- `permissions.default: allow` or `deny` covers the server's other tools the
+  same way. With the default `ask`, a tool without a decision of its own is
+  handled as before: by Shield's rules where a permission pack matches the
+  server, and otherwise by the agent's own prompt.
+
+A new or wider Allow, and an Ask or Deny you remove or weaken, need your
+confirmation in `hub setup`, and the result reports how many named tools were
+handed to Shield. Under `default: deny`, a new Ask for one tool weakens that
+tool's Deny, so it needs confirmation too. `permissions.agents` limits the
+agents a server's decisions apply to under either authority.
+
+A decision reaches an agent only through Shield's hook there. The review
+names each agent that receives decisions without one: another agent, or one
+of those four when the Shield definition Hub publishes gives it no hook that
+answers the agent's permission prompt. Calls there follow the agent's own
+permissions. The decisions in Shield's own definition are not handed over,
+because Shield applies them to its own tools itself.
+
+Hub owns the entries in that file. Change a decision in the server's
+definition and run `hub setup`; an entry edited by hand is reported as a
+conflict instead of being published over.
+
 Recording a tool catalog is optional. For HTTP connections Hub forwards, a
 recorded catalog lets Hub pause approvals when the server's tools change (see
-below), and `hub mcp catalog show` lists the recorded names. Record one with
+below), under either authority, and `hub mcp catalog show` lists the recorded
+names. Record one with
 `hub mcp catalog probe acme-search` in a terminal, then confirm. On an MCP host
 that supports confirmation, call `mcp_catalog_probe` with
 `server: "acme-search"`. Then run `hub setup` again so forwarded routes use it.

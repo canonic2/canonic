@@ -136,8 +136,9 @@ fn shrink_guard(
     ));
 }
 
-/// The connection Hub forwards and whether its permissions allow any tool on
-/// the entry's agents.
+/// The connection Hub forwards and whether an Allow in its permissions takes
+/// effect on the entry's agents: one Hub writes under its own authority, or
+/// under Shield's the one Hub hands to Shield, where Shield applies it.
 fn forwarded<'a>(effective: &'a Effective, item: &Desired) -> Option<(&'a Server, &'a Http, bool)> {
     // Skill entries name no server.
     let server = effective.servers.get(&item.server)?;
@@ -157,7 +158,18 @@ fn forwarded<'a>(effective: &'a Effective, item: &Desired) -> Option<(&'a Server
             .agents
             .as_ref()
             .is_none_or(|agents| agents.iter().any(|agent| item.surfaces.contains(agent)));
-    (forwarded && is_server_entry(item, &effective.snapshot.root)).then_some((server, http, allows))
+    let shield = effective.servers.get(super::shield_decisions::SHIELD);
+    let in_effect = effective.authority.requested == Authority::Hub
+        || (super::shield_decisions::hands(server)
+            && item
+                .surfaces
+                .iter()
+                .any(|host| super::shield_decisions::applies_in(host, shield)));
+    (forwarded && is_server_entry(item, &effective.snapshot.root)).then_some((
+        server,
+        http,
+        allows && in_effect,
+    ))
 }
 
 fn legacy_address<'a>(
@@ -389,7 +401,6 @@ pub(super) fn bind(
         let Some((server, http, allows)) = forwarded(effective, item) else {
             continue;
         };
-        let allows = allows && effective.authority.requested == Authority::Hub;
         let entry = key.id();
         let receipt = receipts.entries.get(&entry);
         let previous = receipt.and_then(|receipt| receipt.managed_grant.as_ref());

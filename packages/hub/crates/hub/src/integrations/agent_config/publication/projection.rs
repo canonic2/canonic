@@ -11,6 +11,7 @@ use super::super::{
     permissions, privacy,
     resolve::{Activation, Effective, Server},
 };
+use super::shield_decisions;
 use crate::integrations::hosts;
 use crate::integrations::hosts::{Feature, Format, NativeConnection, NativeEnv};
 use crate::integrations::native_client::Client;
@@ -177,8 +178,7 @@ pub(crate) fn project(
             )));
         }
     }
-    // Delegated permissions are Shield's to write; Hub writes none of them.
-    let approvals = effective.authority.requested == Authority::Hub;
+    let authority = effective.authority.requested;
     let mut refusals = Vec::new();
     // What to choose between when agents sharing a file need different entries.
     let mut choices = BTreeSet::new();
@@ -215,14 +215,14 @@ pub(crate) fn project(
                 host,
                 login,
                 agent_homes,
-                approvals,
+                authority,
                 &workspace_port,
             ) {
                 Ok(HostOutcome::Supported(items)) => {
                     record_desired(&mut desired, &mut refusals, &mut choices, host, items);
                 }
                 Ok(HostOutcome::Unsupported(reason)) => {
-                    if can_skip_host(server, selection, host, approvals) {
+                    if can_skip_host(server, selection, host, authority == Authority::Hub) {
                         server_skipped.push(SkippedServer {
                             server: server.id.clone(),
                             agent: host.clone(),
@@ -445,14 +445,15 @@ fn destination(
 }
 
 /// The server's entry on `host`, followed by any approval rules the host
-/// keeps outside it.
+/// keeps outside it or, under Shield's authority, the tool decisions Hub
+/// hands to Shield.
 fn entries(
     root: &Root,
     server: &Server,
     host: &str,
     login: Login<'_>,
     agent_homes: &BTreeMap<String, PathBuf>,
-    approvals: bool,
+    authority: Authority,
     workspace_port: &impl Fn() -> Result<u16>,
 ) -> Result<HostOutcome<Vec<Desired>>> {
     let surface = hosts::get(host).expect("resolution admits only catalog hosts");
@@ -461,7 +462,9 @@ fn entries(
         .agents
         .as_ref()
         .is_none_or(|agents| agents.iter().any(|agent| agent == host));
-    let approvals = approvals && selected_approvals;
+    // Under Shield's authority Hub writes no native approvals and hands the
+    // decisions to Shield instead.
+    let approvals = authority == Authority::Hub && selected_approvals;
     let (path, key, format) = destination(root, host, &server.id, agent_homes)?;
     let alias = server.alias(host).to_owned();
     let mut value = match native(root, server, host, &alias, login, workspace_port)? {
@@ -505,6 +508,11 @@ fn entries(
             )]
         },
     }];
+    if authority == Authority::Shield && selected_approvals {
+        items.extend(shield_decisions::entries(
+            root, server, host, &alias, &identity,
+        ));
+    }
     let connection_approval = (root.scope == Scope::Project && host == "claude")
         .then(|| (vec![CLAUDE_CONNECTION_APPROVALS.into()], alias));
     if connection_approval.is_some() || !rules.is_empty() {

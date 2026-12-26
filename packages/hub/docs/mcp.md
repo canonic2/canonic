@@ -26,7 +26,9 @@ hub setup --agent codex --yes --json
 ```
 
 Hub's own MCP integration is automatic. Fresh setup leaves tool approvals to
-the host or Shield. Existing explicit approvals are preserved. The normal
+the host or Shield. Existing explicit approvals are preserved. Where Shield is
+the permission authority, the tool decisions in your MCP definitions
+[apply through Shield](agent-configuration.md#tool-decisions-under-shield). The normal
 review and result describe outcomes in a few lines. For the complete
 configuration and file inventory, use `hub setup --dry-run --details` or call
 `setup_preview` with `details: true`.

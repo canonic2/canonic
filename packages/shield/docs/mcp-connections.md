@@ -140,6 +140,90 @@ file. The current per-file limit is 1 MiB. Inspect `shield doctor` and repair th
 file. A malformed entry for a different, identifiable alias does not block the
 requested server; an unparseable whole file cannot provide that isolation.
 
+## Apply Hub's tool decisions
+
+A project whose Hub configuration names Shield as the permission authority
+(`permissions.authority: shield` in `.hub/config.yml`) keeps its per-tool
+decisions in Hub's MCP definitions:
+
+```yaml
+# .hub/mcp/acme.yml
+permissions:
+  tools:
+    search: allow
+    publish: ask
+    purge: deny
+```
+
+`hub setup` reviews those decisions and hands them to Shield in
+`.hub/local/agent-config/tool-decisions.json`, or in
+`~/.hub/agent-config/tool-decisions.json` for servers you define for every
+project. Shield applies them in its hook for Claude Code, Codex, Antigravity
+CLI and Copilot CLI, to the server it finds under that name in the agent's
+settings. No permission pack needs to cover the server. In other agents MCP
+calls keep the agent's own permissions, and `hub setup` says so when it hands
+decisions for one. In Copilot CLI the decisions reach the servers whose calls
+Shield [can place](#use-an-existing-server); the others keep Copilot's own
+permissions.
+
+Both declarations count:
+
+| Hub's definition | Shield's rules | Result |
+| --- | --- | --- |
+| Allow | No rule decides the call | The call runs without a prompt |
+| Allow | A rule asks or denies | Shield's Ask or Deny |
+| Ask or Deny | No rule decides the call | Hub's Ask or Deny |
+| Ask or Deny | A rule allows | Hub's Ask or Deny |
+| No decision | Any | As without Hub: Shield's rules where a pack matches the server, otherwise the agent's own prompt |
+
+A pack's rules and your own rules count as Shield's rules for the tools they
+name. A pack's fallback rule, which asks about the tools the pack does not
+name, is not a decision: Hub's decision for such a tool applies.
+`permissions.default: allow` or `deny` in the definition covers the server's
+other tools the same way.
+
+Some agents report a tool under a rewritten name, with punctuation replaced
+by underscores, or by hyphens in Copilot CLI. Shield matches the name as your
+definition writes it, with an underscore in place of any character that is no
+letter or digit, and with a hyphen in place of any such character but an
+underscore. When two tools of a server share one rewritten name, the stricter
+of their decisions applies to both there.
+
+A connection you [declare in Shield](#declare-a-connection) keeps the
+project's policy for it. Hub's decisions apply to the servers Shield finds
+only in the agent's settings.
+
+To restrict the calls of a tool Hub allows, add a rule for the server as the
+agent names it, `server: "host:acme"` for the alias `acme`. This one denies a
+search outside two regions and leaves the others to run:
+
+```yaml
+id: search-approved-regions
+decision: allow
+conditions:
+  domain: mcp
+  server: "host:acme"
+  tool: search
+requirements:
+  fields:
+    /region: {text: {one_of: [us-east-1, eu-west-1]}}
+on_unmet:
+  decision: deny
+```
+
+`policy_evaluate` returns the same decision the hook applies, with the reason
+`hub-tool-decision` when Hub's decision settled the call. To change such a
+decision, edit the server's definition and run `hub setup`; a Shield rule
+cannot allow what the definition asks about or denies.
+
+A new project's write exclusions cover the handed file, so Shield refuses an
+agent's writes to it. A project set up earlier keeps the exclusions it has:
+add `.hub/local/agent-config/tool-decisions.json` to
+`access_paths.deny_write` there, or an agent can write itself an Allow in
+that file. Shield reads the file as part of the checkout, like the agent
+settings beside it. It reads only the decisions Hub wrote for the call's
+server, and an entry that is not `allow`, `ask` or `deny` decides nothing.
+
 ## Declare a connection
 
 Optionally add `mcp` to `.shield/config.yml` when Shield should publish a connection
