@@ -50,6 +50,31 @@ pub struct MutationArgs {
 }
 
 #[derive(Debug, Clone, Default, Args)]
+pub struct AppendMutationArgs {
+    /// Workspace ID, unambiguous name or project#name; defaults to the workspace containing the current directory.
+    #[arg(short = 'w', long = "workspace", value_name = "WORKSPACE")]
+    pub(crate) workspace: Option<String>,
+    /// Optional task revision guard; a changed task refuses. Omit to append without checking the revision.
+    #[arg(long)]
+    pub(crate) if_revision: Option<u64>,
+    /// Reuse a 32-digit hexadecimal ID to retrieve the same accepted change.
+    #[arg(long)]
+    pub(crate) request_id: Option<String>,
+    /// Validate the change and return a short review and digest without writing.
+    #[arg(long = "dry-run")]
+    pub(crate) preview: bool,
+    /// Require the digest returned by the matching dry run before applying.
+    #[arg(long)]
+    pub(crate) preview_digest: Option<String>,
+    /// Inspect one preview item as change:INDEX (zero-based) or record:ID.
+    #[arg(long, requires = "preview")]
+    pub(crate) inspect: Option<String>,
+    /// Continue an oversized preview item at its returned byte offset.
+    #[arg(long, requires = "inspect")]
+    pub(crate) offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Args)]
 pub struct UpdateArgs {
     #[command(flatten)]
     pub(crate) mutation: MutationArgs,
@@ -215,7 +240,7 @@ pub enum StepCommand {
     /// Add a step; starts no agent or process.
     Add {
         #[command(flatten)]
-        mutation: MutationArgs,
+        mutation: AppendMutationArgs,
         #[command(flatten)]
         fields: Box<StepFields>,
     },
@@ -243,7 +268,7 @@ pub enum CheckCommand {
     /// Add a "done when" check to the task, or to one step with --step.
     Add {
         #[command(flatten)]
-        mutation: MutationArgs,
+        mutation: AppendMutationArgs,
         /// The step this check belongs to; omitted, the task.
         #[arg(long)]
         step: Option<String>,
@@ -277,7 +302,7 @@ pub enum NoteCommand {
     /// Add a note to the task.
     Add {
         #[command(flatten)]
-        mutation: MutationArgs,
+        mutation: AppendMutationArgs,
         /// Note text.
         #[arg(long)]
         text: String,
@@ -402,6 +427,32 @@ pub(crate) fn mutation_input(args: &MutationArgs, changes: Vec<Change>) -> Input
         changes,
         ..Input::default()
     }
+}
+
+fn single_append(
+    name: &str,
+    op: &str,
+    args: &AppendMutationArgs,
+    fields: Map<String, Value>,
+) -> (String, Input) {
+    (
+        name.into(),
+        Input {
+            workspace: args.workspace.clone().unwrap_or_default(),
+            if_revision: args.if_revision,
+            request_id: args.request_id.clone(),
+            preview: args.preview,
+            preview_digest: args.preview_digest.clone(),
+            inspect: args.inspect.clone(),
+            offset: args.offset,
+            changes: vec![Change {
+                op: op.into(),
+                fields: Value::Object(fields),
+                key: None,
+            }],
+            ..Input::default()
+        },
+    )
 }
 
 fn single(
@@ -589,7 +640,7 @@ fn task(command: &TaskCommand) -> Result<(String, Input)> {
                 result.1.all = *all;
                 result
             }
-            StepCommand::Add { mutation, fields } => single(
+            StepCommand::Add { mutation, fields } => single_append(
                 "task_step_add",
                 "step_add",
                 mutation,
@@ -628,7 +679,7 @@ fn task(command: &TaskCommand) -> Result<(String, Input)> {
                 if let Some(step) = step {
                     fields.insert("scope".into(), json!({"kind":"step","step_id":step}));
                 }
-                single("task_check_add", "check_add", mutation, fields)
+                single_append("task_check_add", "check_add", mutation, fields)
             }
             CheckCommand::Update {
                 check,
@@ -669,7 +720,7 @@ fn task(command: &TaskCommand) -> Result<(String, Input)> {
                     &mut map,
                     &[("related", fields.related.as_ref().map(|v| json!(v)))],
                 );
-                single("task_note_add", "note_add", mutation, map)
+                single_append("task_note_add", "note_add", mutation, map)
             }
             NoteCommand::Update {
                 note,

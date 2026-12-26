@@ -34,11 +34,13 @@ does not replace edits made later.
 
 ## Edit at the revision you read
 
-Every read returns the task's `revision`. Each change requires `--if-revision`
-with the revision you read. Use the returned revision for your next edit.
-If a concurrent change causes `task_conflict`, read again, reconcile your
-edit with the new task, and retry at that revision. The examples below use
-illustrative revisions.
+Every read returns the task's `revision`. Edits, removals and imports require
+`--if-revision` with the revision you read; if a concurrent change causes
+`task_conflict`, read again, reconcile your edit with the new task, and retry
+at that revision. Append-only additions (`task note add`, `task check add` and
+`task step add`) accept `--if-revision` optionally: omit it to append without
+checking the revision, or pass it to keep the conflict check. The examples
+below use illustrative revisions.
 
 ```sh
 hub task update -w 'acme#api' --if-revision 1 --priority high
@@ -133,10 +135,12 @@ checkout.
 ## Notes
 
 ```sh
-hub task note add -w 'acme#api' --if-revision 5 --text 'Health endpoint responds. Next, check startup under load.' --related STEP
+hub task note add -w 'acme#api' --text 'Health endpoint responds. Next, check startup under load.' --related STEP
 ```
 
-A note is plain text up to 16 KiB, with optional related step and check IDs.
+Pass `--if-revision` when you want the addition to refuse if the task changed;
+omit it to append directly. A note is plain text up to 16 KiB, with optional
+related step and check IDs.
 When a verified workspace agent execution adds a note, Hub stamps it with
 that `execution_id` (read-only on input and dropped on import) so `hub agent
 watch` and `agent_wait` can omit notes written by other agents in the same
@@ -192,6 +196,9 @@ Keep the same input and `--if-revision` when inspecting or applying.
 `--preview-digest DIGEST` binds the next call to the reviewed proposal. Give a change
 that may be retried a fresh 32-character lowercase hexadecimal `--request-id`:
 an identical retry returns the original outcome, and a changed one refuses.
+When you omit `--request-id` on a task mutation, Hub generates one so an
+uncertain reply can reconcile against committed retries or return the request
+ID for a safe retry without duplicating the change.
 Retry records are bounded; an expired request refuses with
 `task_request_expired`, so read and reconcile before a new change. MCP clients
 use `task_update_preview`, `task_import_preview` and the other `*_preview` tools for the same review.
@@ -202,8 +209,8 @@ use `task_update_preview`, `task_import_preview` and the other `*_preview` tools
 is outstanding and obstructed work. It distinguishes a task with no steps, steps
 that are all finished (task-level checks may still be pending) and obstructed
 work. `hub task step next --all` covers every workspace in the project, ordered
-by priority. `hub workspace list` accepts `--priority`, `--label`, `--obstructed`
-and `--runtime-state` filters.
+by priority. `hub workspace list` accepts `--priority`, `--label`, `--obstructed`,
+`--runtime-state` and `--branch` filters.
 
 `hub task show --section` accepts `summary`, `steps`, `checks` or `notes`.
 Without a section, it shows the task's own fields. The summary reports the

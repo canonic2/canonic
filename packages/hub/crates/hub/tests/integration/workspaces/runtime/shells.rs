@@ -683,17 +683,19 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
     format!("{}:/usr/bin:/bin", tools.display())
 }
 
-/// The schema bounds the length; the refusal explains the digits.
+/// The schema bounds both length and pattern and explains the expected hex format.
 fn assert_malformed_agent_request_id_is_explained(client: &mut Client) {
     let malformed = client.call(
         "agent_start",
         json!({"kind":"claude","request_id":"0123456789abcdefx123456789abcdef"}),
     );
-    assert_eq!(malformed["error"]["code"], "request_id", "{malformed}");
+    assert_eq!(
+        malformed["error"]["code"], "invalid_arguments",
+        "{malformed}"
+    );
+    let message = malformed.to_string();
     assert!(
-        malformed
-            .to_string()
-            .contains("request IDs must be 32 lowercase hex digits"),
+        message.contains("^[0-9a-f]{32}$") && message.contains("32 lowercase hexadecimal digits"),
         "{malformed}"
     );
 }

@@ -1584,7 +1584,100 @@ pub(super) fn cli() -> Cli {
                 page: crate::features::pagination::Arguments::default(),
                 removed: false,
                 filters: crate::features::task::filter::Filters::default(),
+                details: false,
             },
         },
     }
+}
+
+#[test]
+fn schema_errors_report_expected_format_for_patterns_lengths_and_bounds() {
+    let catalog = catalog::catalog().expect("valid catalog");
+    for (tool, arguments, expected) in [
+        (
+            "process_exec",
+            json!({"command": ["/bin/pwd"], "request_id": "z".repeat(32)}),
+            &[
+                "arguments.request_id",
+                "^[0-9a-f]{32}$",
+                "32 lowercase hex digits",
+            ][..],
+        ),
+        (
+            "process_run",
+            json!({"targets": ["web"], "request_id": "z".repeat(32)}),
+            &[
+                "arguments.request_id",
+                "^[0-9a-f]{32}$",
+                "32 lowercase hex digits",
+            ][..],
+        ),
+        (
+            "process_exec",
+            json!({"command": ["/bin/pwd"], "request_id": "abc"}),
+            &["arguments.request_id", "32 lowercase hex digits"][..],
+        ),
+        (
+            "task_note_add",
+            json!({"text": "note", "request_id": "z".repeat(32)}),
+            &[
+                "arguments.request_id",
+                "^[0-9a-f]{32}$",
+                "32 lowercase hexadecimal digits",
+            ][..],
+        ),
+        (
+            "task_step_add",
+            json!({"title": "Step", "if_revision": -1}),
+            &["arguments.if_revision", "at least 0"][..],
+        ),
+    ] {
+        let entry = catalog
+            .tools()
+            .iter()
+            .find(|entry| entry.name == tool)
+            .unwrap_or_else(|| panic!("missing tool {tool}"));
+        let error = schema::validate(&entry.input_schema, &arguments).unwrap_err();
+        for needle in expected {
+            assert!(
+                error.message.contains(needle),
+                "{tool}: expected {needle:?} in {:?}",
+                error.message
+            );
+        }
+    }
+
+    // Pure-append task tools do not require if_revision; edits/removals still do.
+    for optional in ["task_note_add", "task_check_add", "task_step_add"] {
+        let entry = catalog.tools().iter().find(|t| t.name == optional).unwrap();
+        let required = entry.input_schema["required"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(!required.contains(&json!("if_revision")), "{optional}");
+    }
+    for required_tool in ["task_note_update", "task_note_remove", "task_update"] {
+        let entry = catalog
+            .tools()
+            .iter()
+            .find(|t| t.name == required_tool)
+            .unwrap();
+        let required = entry.input_schema["required"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(required.contains(&json!("if_revision")), "{required_tool}");
+    }
+
+    // workspace_list exposes details and branch filters.
+    let list = catalog
+        .tools()
+        .iter()
+        .find(|t| t.name == "workspace_list")
+        .unwrap();
+    assert_eq!(
+        list.input_schema["properties"]["details"]["type"],
+        "boolean"
+    );
+    assert_eq!(list.input_schema["properties"]["branch"]["type"], "string");
 }

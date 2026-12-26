@@ -1269,6 +1269,8 @@ pub(crate) enum Action {
         page: crate::features::pagination::Arguments,
         filters: crate::features::task::filter::Filters,
         removed: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        details: bool,
     },
     /// Select from committed paths without repository observations or full reports.
     SelectWorkspace {

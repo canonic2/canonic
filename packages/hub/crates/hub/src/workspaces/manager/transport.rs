@@ -44,14 +44,26 @@ const EXACT_WORKSPACE: &str = "hub-exact-workspace-v1";
 const REMOVAL_INVENTORY: &str = "hub-removal-inventory-v1";
 /// The manager approves a checkout's Codex hooks at launch, in any workspace.
 const CODEX_HOOK_APPROVAL: &str = "hub-codex-hook-approval-v1";
+/// The manager accepts append-only task additions without `if_revision`.
+const TASK_OPTIONAL_REVISION: &str = "hub-task-optional-revision-v1";
+/// The manager supports compact/detailed `workspace_list` rows and `--branch` filtering.
+const WORKSPACE_LIST_OPTIONS: &str = "hub-workspace-list-options-v1";
 
 fn removal_inventory_upgrade_error(identity: &Identity) -> Error {
-    let mut error = upgrade_required(
+    upgrade_refusal(
         identity,
         "this manager uses an earlier cleanup inventory format; run hub manager drain or let its work finish, then retry with the updated Hub",
-    );
+    )
+}
+
+fn upgrade_refusal(identity: &Identity, message: &str) -> Error {
+    let mut error = upgrade_required(identity, message);
     error.context.insert("request_sent".into(), json!(false));
     error
+}
+
+fn is_task_mutation(name: &str, input: &crate::features::task::model::Input) -> bool {
+    !crate::features::task::api::read_only(name) && !input.preview && name != "agent_report"
 }
 
 /// An earlier manager refuses Codex hooks this build approves, and names a
@@ -887,6 +899,12 @@ fn send_request(
         crate::workspaces::model::creation_arguments(name, request_id)?;
     }
     absolute_targets(&mut action)?;
+    if let Action::Planning { name, input, .. } = &mut action
+        && is_task_mutation(name, input)
+        && input.request_id.is_none()
+    {
+        input.request_id = Some(crate::workspaces::model::id()?);
+    }
     // A continuation carries its own position and works with the original LogPage shape.
     if let Action::LogPage {
         cursor: Some(_),
@@ -979,6 +997,19 @@ fn send_request(
         } => Some(REMOVAL_INVENTORY),
         Action::Collection { name, .. } if name == "process_list_running" => {
             Some(PROCESS_LIST_RUNNING)
+        }
+        Action::Collection {
+            name,
+            filters,
+            details,
+            ..
+        } if name == "workspace_list" && (*details || filters.branch.is_some()) => {
+            Some(WORKSPACE_LIST_OPTIONS)
+        }
+        Action::Planning { name, input, .. }
+            if input.if_revision.is_none() && is_task_mutation(name, input) =>
+        {
+            Some(TASK_OPTIONAL_REVISION)
         }
         _ => None,
     };
@@ -1079,7 +1110,10 @@ fn send_request(
             || (identity.capabilities.contains(&envelope.requires[0])
                 && !identity.capabilities.iter().any(|cap| cap == capability)))
     {
-        if capability == PROCESS_RESTART {
+        if matches!(
+            capability,
+            PROCESS_RESTART | REMOVAL_INVENTORY | TASK_OPTIONAL_REVISION | WORKSPACE_LIST_OPTIONS
+        ) {
             if identity.protocol != VERSION {
                 return Err(bound_error(
                     &RuntimeError::Incompatible,
@@ -1088,23 +1122,25 @@ fn send_request(
                     &envelope.requires[0],
                 ));
             }
-            let mut error = Error::new(
-                "manager_upgrade_required",
-                "this manager cannot restart a process service in place; stop its execution from the current workspace and run the targets with the updated Hub",
-            );
-            error.context.insert("request_sent".into(), json!(false));
-            return Err(error);
-        }
-        if capability == REMOVAL_INVENTORY {
-            if identity.protocol != VERSION {
-                return Err(bound_error(
-                    &RuntimeError::Incompatible,
-                    &root,
-                    &runtime,
-                    &envelope.requires[0],
-                ));
-            }
-            return Err(removal_inventory_upgrade_error(&identity));
+            return Err(match capability {
+                PROCESS_RESTART => {
+                    let mut error = Error::new(
+                        "manager_upgrade_required",
+                        "this manager cannot restart a process service in place; stop its execution from the current workspace and run the targets with the updated Hub",
+                    );
+                    error.context.insert("request_sent".into(), json!(false));
+                    error
+                }
+                REMOVAL_INVENTORY => removal_inventory_upgrade_error(&identity),
+                TASK_OPTIONAL_REVISION => upgrade_refusal(
+                    &identity,
+                    "this manager requires if_revision on task additions; pass if_revision, or run hub manager drain or let its work finish and retry with the updated Hub",
+                ),
+                _ => upgrade_refusal(
+                    &identity,
+                    "this manager does not support workspace list --details or --branch; omit those options, or run hub manager drain or let its work finish and retry with the updated Hub",
+                ),
+            });
         }
         if capability == SAVED_LOG_TAIL && identity.protocol == VERSION && !draining {
             // The retained manager verified this state and still serves it.
@@ -1152,12 +1188,7 @@ fn send_request(
                 bound_error(&error, &root, &runtime, &envelope.requires[0]),
                 operation_id.as_deref(),
             );
-            Err(delivery_failure(
-                &root,
-                &error,
-                failure,
-                request_id.as_deref(),
-            ))
+            delivery_result(&root, &action, &error, failure, request_id.as_deref())
         }
     }
 }
@@ -1289,10 +1320,13 @@ impl RunSelection<'_> {
         else {
             return crate::workspaces::inspection::inspect(self.root, action);
         };
-        product_reply(reply.map_err(|error| {
-            let failure = bound_error(&error, self.root, self.runtime, &request.requires[0]);
-            delivery_failure(self.root, &error, failure, request_id.as_deref())
-        })?)
+        match reply {
+            Ok(reply) => product_reply(reply),
+            Err(error) => {
+                let failure = bound_error(&error, self.root, self.runtime, &request.requires[0]);
+                delivery_result(self.root, action, &error, failure, request_id.as_deref())
+            }
+        }
     }
 }
 
@@ -1309,10 +1343,30 @@ fn delivery_failure(
             RuntimeError::OutcomeUnknown(_) | RuntimeError::Envelope
         )
     {
-        upgrade::reconcile(root, failure, id)
-    } else {
-        failure
+        return upgrade::reconcile(root, failure, id);
     }
+    failure
+}
+
+/// Like [`delivery_failure`], returning the saved outcome when a task mutation
+/// already committed before its reply was lost.
+fn delivery_result(
+    root: &Path,
+    action: &Action,
+    error: &RuntimeError,
+    failure: Error,
+    request_id: Option<&str>,
+) -> Result<Value> {
+    if let Some(id) = request_id
+        && matches!(
+            error,
+            RuntimeError::OutcomeUnknown(_) | RuntimeError::Envelope
+        )
+        && let Action::Planning { input, .. } = action
+    {
+        return upgrade::reconcile_task(root, input, failure, id);
+    }
+    Err(delivery_failure(root, error, failure, request_id))
 }
 
 /// An ordinary request envelope, keyed by the action's stable request ID or
@@ -1417,6 +1471,11 @@ fn reply_deadline(action: &Action) -> Duration {
         }
         | Action::Cleanup { .. } => Duration::from_secs(90),
         Action::Agent { .. } => Duration::from_mins(1),
+        Action::Planning { name, input, .. }
+            if !crate::features::task::api::read_only(name) && !input.preview =>
+        {
+            PROVIDER_ADMISSION
+        }
         Action::ComposeRead { .. } | Action::CheckReplacement { .. } => PROVIDER_ADMISSION,
         Action::Create { .. } | Action::Prepare { .. } => BASE_ADMISSION,
         _ if provider_admission(action) => PROVIDER_ADMISSION,
@@ -1436,6 +1495,9 @@ fn request_identity(action: &Action) -> Option<&str> {
         | Action::RestartTarget { request_id, .. }
         | Action::StopWorkspace { request_id, .. } => Some(request_id),
         Action::AdHoc { input } => Some(&input.request_id),
+        Action::Planning { name, input, .. } if is_task_mutation(name, input) => {
+            input.request_id.as_deref()
+        }
         _ => None,
     }
 }
@@ -2136,12 +2198,10 @@ fn require_exec_cwd(envelope: &mut Request, manager: &Identity) -> Result<()> {
         return Ok(());
     }
     if !manager.capabilities.iter().any(|cap| cap == EXEC_CWD) {
-        let mut error = upgrade_required(
+        return Err(upgrade_refusal(
             manager,
             "this manager is from an earlier Hub that can't run a command in a chosen folder; run hub manager drain or let its work finish, then retry",
-        );
-        error.context.insert("request_sent".into(), json!(false));
-        return Err(error);
+        ));
     }
     envelope.requires.push(EXEC_CWD.into());
     Ok(())

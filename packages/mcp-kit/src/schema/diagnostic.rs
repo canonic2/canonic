@@ -14,7 +14,18 @@ pub(super) fn argument(
     error: &ValidationError<'_>,
     root: &str,
 ) -> ArgumentError {
-    let (mut path, cursor) = location(instance, &error.instance_path().to_string(), root);
+    let (path, cursor) = location(instance, &error.instance_path().to_string(), root);
+    argument_at(schema, instance, error, root, path, cursor)
+}
+
+fn argument_at(
+    schema: &Value,
+    instance: &Value,
+    error: &ValidationError<'_>,
+    root: &str,
+    mut path: String,
+    cursor: &Value,
+) -> ArgumentError {
     let mismatch = || ArgumentError::new(&path, format!("{path} does not match its schema"));
     let message = match error.kind() {
         ValidationErrorKind::Required { property } => format!(
@@ -39,7 +50,20 @@ pub(super) fn argument(
                     .join(" or ")
             ),
         },
-        ValidationErrorKind::Format { format } => format!("{path} must match format {format}"),
+        ValidationErrorKind::Format { format } => with_description(
+            format!("{path} must match format {format}"),
+            subschema(schema, error),
+        ),
+        ValidationErrorKind::Pattern { pattern } => with_description(
+            format!("{path} must match pattern {pattern}"),
+            subschema(schema, error),
+        ),
+        ValidationErrorKind::MinLength { limit } => {
+            length_message(&path, cursor, subschema(schema, error), Some(*limit), None)
+        }
+        ValidationErrorKind::MaxLength { limit } => {
+            length_message(&path, cursor, subschema(schema, error), None, Some(*limit))
+        }
         ValidationErrorKind::Enum { options } => format!("{path} must match one of {options}"),
         ValidationErrorKind::Constant { expected_value } => {
             format!("{path} must match one of {expected_value}")
@@ -58,40 +82,60 @@ pub(super) fn argument(
         ValidationErrorKind::MaxProperties { limit } => {
             format!("{path} must contain at most {limit} fields")
         }
-        ValidationErrorKind::Minimum { .. } | ValidationErrorKind::Maximum { .. } => {
-            let parent = error
-                .schema_path()
-                .to_string()
-                .rsplit_once('/')
-                .map_or_default(|(parent, _)| parent.to_owned());
-            let schema = schema.pointer(&parent).unwrap_or(schema);
-            if let (Some(min), Some(max)) = (schema.get("minimum"), schema.get("maximum")) {
-                format!("{path} must be between {min} and {max}; received {cursor}")
-            } else {
-                return mismatch();
-            }
+        ValidationErrorKind::Minimum { limit } => {
+            range_message(&path, cursor, subschema(schema, error), Some(limit), None)
+        }
+        ValidationErrorKind::Maximum { limit } => {
+            range_message(&path, cursor, subschema(schema, error), None, Some(limit))
+        }
+        ValidationErrorKind::ExclusiveMinimum { limit } => {
+            format!("{path} must be greater than {limit}; received {cursor}")
+        }
+        ValidationErrorKind::ExclusiveMaximum { limit } => {
+            format!("{path} must be less than {limit}; received {cursor}")
+        }
+        ValidationErrorKind::PropertyNames { error: inner } => {
+            let mut key = argument_at(
+                schema,
+                inner.instance(),
+                inner,
+                root,
+                format!("{path} key"),
+                inner.instance(),
+            );
+            key.path = path;
+            return key;
         }
         ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
-            let union = error.instance_path().to_string();
-            if let Some(variant) = selected_variant(context, &union) {
-                return union_argument(schema, instance, &[variant], root)
-                    .unwrap_or_else(|| argument(schema, instance, &variant[0], root));
-            }
-            let fitting: Vec<_> = fitting_variants(context, &union)
-                .into_iter()
-                .map(|(variant, _)| variant)
-                .collect();
-            if let Some(error) = union_argument(schema, instance, &fitting, root) {
-                return error;
-            }
-            if let Some(error) = missing_fields(&fitting, &union, &path) {
-                return error;
-            }
-            return mismatch();
+            return union_mismatch(schema, instance, error, context, &path, root)
+                .unwrap_or_else(mismatch);
         }
         _ => return mismatch(),
     };
     ArgumentError::new(&path, message)
+}
+
+fn union_mismatch(
+    schema: &Value,
+    instance: &Value,
+    error: &ValidationError<'_>,
+    context: &[Vec<ValidationError<'_>>],
+    path: &str,
+    root: &str,
+) -> Option<ArgumentError> {
+    let union = error.instance_path().to_string();
+    if let Some(variant) = selected_variant(context, &union) {
+        return Some(
+            union_argument(schema, instance, &[variant], root)
+                .unwrap_or_else(|| argument(schema, instance, &variant[0], root)),
+        );
+    }
+    let fitting: Vec<_> = fitting_variants(context, &union)
+        .into_iter()
+        .map(|(variant, _)| variant)
+        .collect();
+    union_argument(schema, instance, &fitting, root)
+        .or_else(|| missing_fields(&fitting, &union, path))
 }
 
 /// The errors of the one variant whose constant fields, such as `action`,
@@ -365,4 +409,96 @@ pub(super) fn is_uuid(text: &str) -> bool {
     text.split('-').zip([8, 4, 4, 4, 12]).all(|(group, size)| {
         group.len() == size && group.bytes().all(|byte| byte.is_ascii_hexdigit())
     }) && text.len() == 36
+}
+
+fn subschema<'a>(schema: &'a Value, error: &ValidationError<'_>) -> Option<&'a Value> {
+    let pointer = error.schema_path().to_string();
+    let parent = pointer.rsplit_once('/').map_or("", |(parent, _)| parent);
+    schema.pointer(parent)
+}
+
+fn with_description(mut message: String, sub: Option<&Value>) -> String {
+    if let Some(description) = sub
+        .and_then(|node| node.get("description"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        message.push_str(": ");
+        message.push_str(description);
+    }
+    message
+}
+
+fn characters(count: u64) -> &'static str {
+    if count == 1 {
+        "character"
+    } else {
+        "characters"
+    }
+}
+
+fn length_message(
+    path: &str,
+    cursor: &Value,
+    sub: Option<&Value>,
+    min_limit: Option<u64>,
+    max_limit: Option<u64>,
+) -> String {
+    let received = cursor.as_str().map_or(0, |text| text.chars().count());
+    let min = sub
+        .and_then(|node| node.get("minLength"))
+        .and_then(Value::as_u64)
+        .or(min_limit);
+    let max = sub
+        .and_then(|node| node.get("maxLength"))
+        .and_then(Value::as_u64)
+        .or(max_limit);
+    let base = match (min, max) {
+        (Some(min), Some(max)) if min == max => {
+            format!(
+                "{path} must be {min} {}; received {received}",
+                characters(min)
+            )
+        }
+        (Some(min), Some(max)) => {
+            format!("{path} must be between {min} and {max} characters; received {received}")
+        }
+        (Some(min), None) => {
+            format!(
+                "{path} must be at least {min} {}; received {received}",
+                characters(min)
+            )
+        }
+        (None, Some(max)) => {
+            format!(
+                "{path} must be at most {max} {}; received {received}",
+                characters(max)
+            )
+        }
+        (None, None) => format!("{path} does not match its schema"),
+    };
+    with_description(base, sub)
+}
+
+fn range_message(
+    path: &str,
+    cursor: &Value,
+    sub: Option<&Value>,
+    min_limit: Option<&Value>,
+    max_limit: Option<&Value>,
+) -> String {
+    if let (Some(min), Some(max)) = (
+        sub.and_then(|node| node.get("minimum")),
+        sub.and_then(|node| node.get("maximum")),
+    ) {
+        return format!("{path} must be between {min} and {max}; received {cursor}");
+    }
+    if let Some(min) = min_limit {
+        return format!("{path} must be at least {min}; received {cursor}");
+    }
+    if let Some(max) = max_limit {
+        return format!("{path} must be at most {max}; received {cursor}");
+    }
+    format!("{path} does not match its schema")
 }

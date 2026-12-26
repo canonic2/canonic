@@ -68,16 +68,21 @@ fn workspace() -> Property {
     )
 }
 
-fn common() -> Vec<Property> {
+fn common(optional_revision: bool) -> Vec<Property> {
+    let revision_description = if optional_revision {
+        "Optional task revision guard; a changed task refuses. Omit to append without checking the revision."
+    } else {
+        "The task revision you read; a changed task refuses."
+    };
     vec![
         workspace(),
         (
             "if_revision",
-            json!({"type":"integer","minimum":0,"description":"The task revision you read; a changed task refuses."}),
+            json!({"type":"integer","minimum":0,"description":revision_description}),
         ),
         (
             "request_id",
-            json!({"type":"string","minLength":32,"maxLength":32,"description":"32 lowercase hexadecimal digits identifying a retry."}),
+            json!({"type":"string","minLength":32,"maxLength":32,"pattern":"^[0-9a-f]{32}$","description":"32 lowercase hexadecimal digits identifying a retry."}),
         ),
         (
             "dry_run",
@@ -148,8 +153,14 @@ pub(super) fn tools() -> Vec<Tool> {
         ),
     ];
     for (name, description) in CHANGES {
-        let mut properties = common();
-        let mut required = vec!["if_revision"];
+        let optional_revision =
+            matches!(*name, "task_note_add" | "task_check_add" | "task_step_add");
+        let mut properties = common(optional_revision);
+        let mut required = if optional_revision {
+            Vec::new()
+        } else {
+            vec!["if_revision"]
+        };
         if *name == "task_import" {
             properties.extend([
                 ("changes",json!({"type":"array","minItems":1,"maxItems":128,"description":"A change list applied together or not at all; give this or document. op names a task mutation (update, step_add, step_update, step_remove, check_add, check_update, check_remove, note_add, note_update, note_remove), fields holds the arguments of its task_* tool, and an addition's key lets later changes refer to it as @key.","items":{"type":"object","properties":{"op":{"type":"string","minLength":1},"fields":{"type":"object"},"key":{"type":"string"}},"required":["op","fields"],"additionalProperties":false}})),

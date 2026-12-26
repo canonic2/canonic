@@ -442,6 +442,9 @@ pub enum WorkspaceCommand {
         /// Include removed workspaces and their retained cleanup details.
         #[arg(long)]
         removed: bool,
+        /// Return full workspace records instead of compact summaries.
+        #[arg(long)]
+        details: bool,
     },
     /// Show one or more workspaces: checkout, provider, operations, processes, agents and task summary.
     Show {

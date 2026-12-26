@@ -404,6 +404,7 @@ fn automatic_upgrade_uses_release_precedence_and_inspection_never_selects() {
             page: crate::features::pagination::Arguments::default(),
             filters: crate::features::task::filter::Filters::default(),
             removed: false,
+            details: false,
         },
         Action::LogPage {
             workspace: "acme".into(),

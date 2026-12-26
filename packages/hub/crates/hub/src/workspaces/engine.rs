@@ -774,7 +774,7 @@ impl Engine {
                 },cursor.as_deref(),limit,tail,false)
             },
             Action::List { removed } => self.list(removed),
-            Action::Collection {name,workspace,page,filters,removed} => {
+            Action::Collection {name,workspace,page,filters,removed,details} => {
                 if name=="process_url" {return self.urls_page(workspace.as_deref().unwrap_or_default(),&page);}
                 let store=self.version();
                 let list_view=|workspace:&Workspace| {
@@ -784,11 +784,13 @@ impl Engine {
                     super::removal::show_unfinished(&mut view,workspace,unfinished_removal(&store,workspace));
                     view["address"]=json!(store.state.address(workspace));
                     view["work"]=crate::features::task::storage::summary(&store.state,&workspace.id);
-                    self.runtime_view(&mut view,workspace.runtime_id.as_ref().and_then(|id|store.state.runs.get(id)));
-                    merge_target_summary(&mut view,target_summary(&store.state,workspace,&self.manager_id));
+                    if details {
+                        self.runtime_view(&mut view,workspace.runtime_id.as_ref().and_then(|id|store.state.runs.get(id)));
+                        merge_target_summary(&mut view,target_summary(&store.state,workspace,&self.manager_id));
+                    }
                     Ok(view)
                 };
-                super::pagination::read_with(&store.root,&store.state,super::pagination::Query{name:&name,workspace:workspace.as_deref(),page:&page,filters:&filters,removed},Some(&self.manager_id),Some(&list_view))
+                super::pagination::read_with(&store.root,&store.state,super::pagination::Query{name:&name,workspace:workspace.as_deref(),page:&page,filters:&filters,removed,details},Some(&self.manager_id),Some(&list_view))
             },
             Action::SelectWorkspace { directory, routing } => {
                 let store = lock(&self.store)?;
@@ -2524,35 +2526,50 @@ fn workspace_view(
             observations == Observations::Full,
         );
     }
-    if observations == Observations::Full
+    if observations != Observations::Progress
         && operation.phase == Phase::Succeeded
-        && root.ends_with(super::project::STATE)
         && checkout.is_ok()
-        && workspace.checkout.path != super::project::root_of(root)
     {
-        let link = super::project::link_owner(&workspace.checkout.path).and_then(|owner| {
-            let expected = (storage::root_id(root)?, workspace.id.clone());
-            if owner.as_ref() != Some(&expected)
-                || super::project::locate(&workspace.checkout.path, false)?.state != root
-            {
-                return Err(Error::new("workspace_link", "checkout workspace link is missing or names another workspace/project; inspect hub doctor and repair before relying on readiness"));
-            }
-            Ok(())
-        });
-        if let Err(error) = link {
-            value["checkout_problem"] = json!({"code":error.code,"message":error.message});
-            value["state"] = json!("recovery_required");
-        }
+        verify_workspace_link(&mut value, root, workspace);
     }
+    let fresh = observations == Observations::Full
+        || (observations == Observations::List
+            && gate.is_none_or(|_| {
+                workspace
+                    .gate_receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.report["ready"] == true)
+            }));
     crate::checkout::preparation::view::decorate(
         &mut value,
         root,
         workspace,
         operation,
         !orphan && !poisoned,
-        observations == Observations::Full,
+        fresh,
     );
     Ok(value)
+}
+
+fn verify_workspace_link(value: &mut Value, root: &Path, workspace: &Workspace) {
+    if !root.ends_with(super::project::STATE)
+        || workspace.checkout.path == super::project::root_of(root)
+    {
+        return;
+    }
+    let link = super::project::link_owner(&workspace.checkout.path).and_then(|owner| {
+        let expected = (storage::root_id(root)?, workspace.id.clone());
+        if owner.as_ref() != Some(&expected)
+            || super::project::locate(&workspace.checkout.path, false)?.state != root
+        {
+            return Err(Error::new("workspace_link", "checkout workspace link is missing or names another workspace/project; inspect hub doctor and repair before relying on readiness"));
+        }
+        Ok(())
+    });
+    if let Err(error) = link {
+        value["checkout_problem"] = json!({"code":error.code,"message":error.message});
+        value["state"] = json!("recovery_required");
+    }
 }
 
 #[derive(Serialize, Deserialize)]

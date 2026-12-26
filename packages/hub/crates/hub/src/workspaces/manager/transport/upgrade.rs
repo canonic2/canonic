@@ -664,5 +664,43 @@ pub(super) fn reconcile(root: &Path, mut error: Error, request: &str) -> Error {
     error
 }
 
+/// Reconciles an uncertain task mutation against committed task retries.
+/// When the mutation already committed with a matching digest, returns its
+/// saved outcome; otherwise preserves the error with `request_id` so retrying
+/// with that ID retrieves the saved result without duplicating the write.
+pub(super) fn reconcile_task(
+    root: &Path,
+    input: &crate::features::task::model::Input,
+    mut error: Error,
+    request: &str,
+) -> Result<Value> {
+    error.context.insert("request_id".into(), json!(request));
+    error.context.insert("replayed".into(), json!(false));
+    let saved = (|| -> Result<Option<Value>> {
+        let state = storage::Store::snapshot(root)?;
+        let workspace = crate::features::task::storage::selected(&state, &input.workspace)?;
+        let doc = crate::features::task::storage::load(root, &state, workspace)?;
+        let expected = crate::features::task::request_digest(&doc.workspace_id, input)?;
+        Ok(doc
+            .retries
+            .iter()
+            .find(|retry| retry.request_id == request && retry.digest == expected)
+            .map(|retry| retry.outcome.clone()))
+    })();
+    if let Ok(Some(outcome)) = saved {
+        return Ok(outcome);
+    }
+    write!(
+        error.message,
+        ". Request {request} may have been saved. Retry the same call with request_id {request} to retrieve the saved result without duplicating the change, or inspect with task show."
+    )
+    .expect("writing to a string");
+    error.context.insert("admission".into(), json!("unknown"));
+    error
+        .context
+        .insert("reconciliation".into(), json!("unavailable"));
+    Err(error)
+}
+
 #[cfg(test)]
 mod tests;

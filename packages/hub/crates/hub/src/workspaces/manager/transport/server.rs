@@ -971,6 +971,12 @@ fn serve_engine(
     identity
         .capabilities
         .push(super::CODEX_HOOK_APPROVAL.into());
+    identity
+        .capabilities
+        .push(super::TASK_OPTIONAL_REVISION.into());
+    identity
+        .capabilities
+        .push(super::WORKSPACE_LIST_OPTIONS.into());
     #[cfg(debug_assertions)]
     if fixture.is_some() && fixture_owner::legacy_process_list() {
         identity

@@ -482,6 +482,7 @@ pub(crate) fn inspect_state(root: &Path, state: &Registry, action: &Action) -> R
             page,
             filters,
             removed,
+            details,
         } => super::pagination::read(
             root,
             state,
@@ -491,6 +492,7 @@ pub(crate) fn inspect_state(root: &Path, state: &Registry, action: &Action) -> R
                 page,
                 filters,
                 removed: *removed,
+                details: *details,
             },
             None,
         ),

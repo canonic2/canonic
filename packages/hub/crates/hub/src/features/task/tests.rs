@@ -1298,3 +1298,115 @@ fn mcp_task_tools_map_to_the_same_change_operations() {
         assert!(super::api::tool(removed, &json!({})).is_none(), "{removed}");
     }
 }
+
+#[test]
+fn append_only_additions_allow_omitting_if_revision_and_dedupe_retries() {
+    let mut doc = document();
+    let request_id = "1234567890abcdef1234567890abcdef";
+    let note_add = Input {
+        workspace: doc.workspace_id.clone(),
+        if_revision: None,
+        request_id: Some(request_id.into()),
+        changes: vec![change("note_add", json!({"text":"First note"}), None)],
+        ..Input::default()
+    };
+    let (next, first_outcome) = apply(&doc, &note_add, "mcp").unwrap();
+    assert_eq!(next.revision, 1);
+    assert_eq!(next.notes.len(), 1);
+    doc = next;
+
+    // A step and a check can also append without if_revision.
+    let (next, _) = apply(
+        &doc,
+        &Input {
+            workspace: doc.workspace_id.clone(),
+            if_revision: None,
+            changes: vec![change("step_add", json!({"title":"Step one"}), None)],
+            ..Input::default()
+        },
+        "mcp",
+    )
+    .unwrap();
+    assert_eq!(next.revision, 2);
+    doc = next;
+    let (next, _) = apply(
+        &doc,
+        &Input {
+            workspace: doc.workspace_id.clone(),
+            if_revision: None,
+            changes: vec![change("check_add", json!({"text":"Checks pass"}), None)],
+            ..Input::default()
+        },
+        "mcp",
+    )
+    .unwrap();
+    assert_eq!(next.revision, 3);
+    doc = next;
+
+    // Retrying the omitted-revision note_add with the same request_id replays
+    // the original outcome even after later revisions exist.
+    let (replayed_doc, replayed) = apply(&doc, &note_add, "mcp").unwrap();
+    assert_eq!(replayed_doc.revision, 3);
+    assert_eq!(replayed_doc.notes.len(), 1);
+    assert_eq!(replayed, first_outcome);
+
+    // Passing a stale if_revision on note_add still refuses with task_conflict.
+    let stale = apply(
+        &doc,
+        &Input {
+            workspace: doc.workspace_id.clone(),
+            if_revision: Some(0),
+            changes: vec![change("note_add", json!({"text":"Stale"}), None)],
+            ..Input::default()
+        },
+        "mcp",
+    )
+    .unwrap_err();
+    assert_eq!(stale.code, "task_conflict");
+
+    // Edits, removals and multi-change lists still require if_revision.
+    let note_id = doc.notes[0].id.clone();
+    for changes in [
+        vec![change(
+            "note_update",
+            json!({"id":note_id,"text":"Edited"}),
+            None,
+        )],
+        vec![change("note_remove", json!({"id":note_id}), None)],
+        vec![change("update", json!({"goal":"Goal"}), None)],
+        vec![
+            change("note_add", json!({"text":"A"}), None),
+            change("note_add", json!({"text":"B"}), None),
+        ],
+    ] {
+        let refused = apply(
+            &doc,
+            &Input {
+                workspace: doc.workspace_id.clone(),
+                if_revision: None,
+                changes,
+                ..Input::default()
+            },
+            "mcp",
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "task_invalid");
+    }
+
+    // CLI append commands parse without --if-revision, while updates/removals require it.
+    let parse = |args: &[&str]| <crate::interface::cli::Cli as clap::Parser>::try_parse_from(args);
+    for ok_args in [
+        &["hub", "task", "note", "add", "--text", "Milestone"][..],
+        &["hub", "task", "check", "add", "--text", "Done when green"][..],
+        &["hub", "task", "step", "add", "--title", "Implement"][..],
+    ] {
+        assert!(parse(ok_args).is_ok(), "{ok_args:?}");
+    }
+    for err_args in [
+        &["hub", "task", "note", "update", "n1", "--text", "Edited"][..],
+        &["hub", "task", "note", "remove", "n1"][..],
+        &["hub", "task", "update", "--goal", "Goal"][..],
+    ] {
+        assert!(parse(err_args).is_err(), "{err_args:?}");
+    }
+}

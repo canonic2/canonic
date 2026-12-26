@@ -587,6 +587,7 @@ pub(crate) fn command_waiting(
             page,
             filters: crate::features::task::filter::Filters::default(),
             removed: false,
+            details: false,
         })
     };
     let action = match &cli.command {
@@ -601,6 +602,7 @@ pub(crate) fn command_waiting(
             page: page.clone(),
             filters: crate::features::task::filter::Filters::default(),
             removed: false,
+            details: false,
         },
         Command::Agent {
             command:
@@ -938,6 +940,7 @@ pub(crate) fn command_waiting(
                     removed,
                     filters,
                     page,
+                    details,
                 },
         } => Action::Collection {
             name: "workspace_list".into(),
@@ -945,6 +948,7 @@ pub(crate) fn command_waiting(
             page: page.clone(),
             filters: filters.clone(),
             removed: *removed,
+            details: *details,
         },
         Command::Process {
             command:

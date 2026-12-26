@@ -15,6 +15,10 @@ pub struct Filters {
     pub(crate) obstructed: Option<bool>,
     #[arg(long)]
     pub(crate) runtime_state: Option<String>,
+    /// Select workspaces checked out on this branch (any repository for Gate checkouts).
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) branch: Option<String>,
 }
 
 impl Filters {
@@ -30,6 +34,7 @@ impl Filters {
                 .collect(),
             obstructed: value["obstructed"].as_bool(),
             runtime_state: value["runtime_state"].as_str().map(str::to_owned),
+            branch: value["branch"].as_str().map(str::to_owned),
         }
     }
     pub(crate) fn matches(&self, workspace: &Value) -> bool {

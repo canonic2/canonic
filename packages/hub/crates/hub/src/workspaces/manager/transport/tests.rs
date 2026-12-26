@@ -1237,6 +1237,7 @@ fn compatible_manager_receives_the_process_list_default_and_explicit_limits() {
                 },
                 filters: Filters::default(),
                 removed: false,
+                details: false,
             },
             false,
         )
@@ -1257,6 +1258,7 @@ fn running_process_list_refuses_when_a_live_manager_cannot_answer() {
                 page: Arguments::default(),
                 filters: Filters::default(),
                 removed: false,
+                details: false,
             },
             false,
         )
@@ -1736,4 +1738,114 @@ fn confirmed_cleanup_and_reset_refuse_an_older_manager_without_removal_inventory
         Ok(Value::Null)
     });
     require_removal_inventory(&root).unwrap();
+}
+
+#[test]
+fn task_mutations_get_extended_deadline_and_reconcile_lost_replies() {
+    use crate::features::task::model::{Change, Input};
+
+    let note_action = |workspace: &str, request_id: Option<&str>| Action::Planning {
+        name: "task_note_add".into(),
+        input: Input {
+            workspace: workspace.into(),
+            if_revision: None,
+            request_id: request_id.map(str::to_owned),
+            changes: vec![Change {
+                op: "note_add".into(),
+                fields: json!({"text": "Saved before disconnect"}),
+                key: None,
+            }],
+            ..Input::default()
+        },
+        origin: crate::workspaces::model::Origin::Mcp,
+    };
+    assert_eq!(reply_deadline(&note_action("w", None)), PROVIDER_ADMISSION);
+    assert_eq!(
+        reply_deadline(&Action::Planning {
+            name: "task_show".into(),
+            input: Input::default(),
+            origin: crate::workspaces::model::Origin::Mcp,
+        }),
+        IO_TIMEOUT
+    );
+
+    let (temp, root) = profile();
+    let checkout = temp.path().join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    let engine = Engine::open(&root).unwrap();
+    let (operation, _) = engine
+        .reserve("acme".into(), &checkout, &checkout, &id().unwrap())
+        .unwrap();
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    let workspace = operation.workspace_id.clone();
+    drop(engine);
+
+    // 1. Disconnecting before the note is saved returns manager_timeout with
+    // an auto-generated request_id so retrying cannot duplicate the write.
+    let identity = Identity::new(
+        env!("CARGO_PKG_VERSION").into(),
+        VERSION,
+        vec![
+            state_requirement(&root).unwrap(),
+            TASK_OPTIONAL_REVISION.to_owned(),
+        ],
+    )
+    .unwrap();
+    let disconnected = FakeManager::serve(
+        &root,
+        identity.clone(),
+        Admission::new(),
+        Value::Null,
+        disconnect,
+    );
+    let error = request(&root, note_action(&workspace, None), false).unwrap_err();
+    assert_eq!(error.code, "manager_timeout", "{error:?}");
+    assert_eq!(error.context["request_sent"], true);
+    let generated = error.context["request_id"].as_str().unwrap();
+    assert!(crate::workspaces::model::valid_id(generated), "{generated}");
+    assert!(error.message.contains(generated), "{}", error.message);
+    drop(disconnected);
+
+    // 2. If the manager committed the note before dropping the reply,
+    // reconciliation recovers the saved outcome directly instead of failing.
+    let saved_request = id().unwrap();
+    let engine = Engine::open(&root).unwrap();
+    let saved_outcome = engine
+        .planning(
+            "task_note_add",
+            &Input {
+                workspace: workspace.clone(),
+                if_revision: None,
+                request_id: Some(saved_request.clone()),
+                changes: vec![Change {
+                    op: "note_add".into(),
+                    fields: json!({"text": "Saved before disconnect"}),
+                    key: None,
+                }],
+                ..Input::default()
+            },
+        )
+        .unwrap();
+    drop(engine);
+
+    let refreshed_identity = Identity::new(
+        env!("CARGO_PKG_VERSION").into(),
+        VERSION,
+        vec![
+            state_requirement(&root).unwrap(),
+            TASK_OPTIONAL_REVISION.to_owned(),
+        ],
+    )
+    .unwrap();
+    let _committed_then_lost = FakeManager::serve(
+        &root,
+        refreshed_identity,
+        Admission::new(),
+        Value::Null,
+        disconnect,
+    );
+    let recovered = request(&root, note_action(&workspace, Some(&saved_request)), false).unwrap();
+    assert_eq!(recovered, saved_outcome);
 }

@@ -242,8 +242,10 @@ fn schema(tool: &str, field: &str) -> Value {
         ),
         "request_id" if tool == AGENT_RUN => json!({"type":"string","pattern":"^[0-9a-f]{32}$",
             "description":"Optional secret, randomly generated 32 lowercase hex digits. Task ID is agent- followed by this value. Use it to recover a lost reply with tasks/get."}),
-        "request_id" => json!({"type":"string","minLength":32,"maxLength":32,
-            "description":"32 lowercase hexadecimal digits; a retry with the same input returns the same request."}),
+        "request_id" => {
+            json!({"type":"string","minLength":32,"maxLength":32,"pattern":"^[0-9a-f]{32}$",
+            "description":"32 lowercase hexadecimal digits; a retry with the same input returns the same request."})
+        }
         "if_operation_sequence" => json!({"type":"integer","minimum":0,
             "description":"Refuse unless the agent's operation sequence still has this value from agent_show or agent_list."}),
         "refresh" => {
