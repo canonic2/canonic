@@ -732,7 +732,8 @@ fn run_directly(name: Option<&str>) -> String {
 fn wildcard_reason(pattern: &str, files_changed: bool, denied: bool) -> (u8, String, Vec<String>) {
     let (cause, alternative) = if files_changed {
         (
-            "whose files an earlier part of this request may change",
+            // In a pipeline, the command's own stage can be the cause.
+            "whose files this request may change before or while the command runs",
             "Run the command with the wildcard on its own, or name the files.",
         )
     } else {
@@ -993,11 +994,19 @@ fn trust_gap_reason(
             check.applied && check.status == "unknown" && check.predicate_path == path
         })
     };
+    // The form execution trust needs, and how to reach it.
     let form = match gap {
-        Some(TrustGap::Form) => Some(
+        Some(TrustGap::Form) => Some((
             "a command that stands alone, joins a `;` or `&&` list, or is a stage of a plain `|` pipeline",
-        ),
-        Some(TrustGap::Redirected) => Some("a command without a redirection of its own"),
+            RUN_SEPARATELY,
+        )),
+        Some(TrustGap::Redirected) => {
+            Some(("a command without a redirection of its own", RUN_SEPARATELY))
+        }
+        Some(TrustGap::Expanded) => Some((
+            "a command whose words use no expansion except file wildcards",
+            "Write the expanded words out in full.",
+        )),
         _ => None,
     };
     let changed_alternative =
@@ -1015,9 +1024,9 @@ fn trust_gap_reason(
                 format!(" ({} unset or empty)", names.join(", "))
             });
         let (cause, alternative) = match (form, gap) {
-            (Some(form), _) => (
+            (Some((form, alternative)), _) => (
                 format!("Shield uses the reported environment only for {form}"),
-                RUN_SEPARATELY,
+                alternative,
             ),
             (None, Some(TrustGap::EnvironmentChanged)) => (
                 "an earlier command in this request may change the environment".into(),
@@ -1052,9 +1061,9 @@ fn trust_gap_reason(
         return None;
     }
     let (cause, alternative) = match (form, gap) {
-        (Some(form), _) => (
+        (Some((form, alternative)), _) => (
             format!("Shield applies execution trust only to {form}"),
-            RUN_SEPARATELY,
+            alternative,
         ),
         (None, Some(TrustGap::EnvironmentChanged)) => (
             "an earlier command in this request may change the environment, so execution trust does not apply".into(),

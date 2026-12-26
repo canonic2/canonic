@@ -6979,14 +6979,44 @@ fn access_path_exclusions_keep_agents_out_of_project_agent_settings() {
     fs::create_dir_all(root.join(".codex")).unwrap();
     fs::write(root.join(".codex/hooks.json"), "{}").unwrap();
     fs::write(root.join("acme.txt"), "example").unwrap();
+    // The person reads which list refused the request, not a failed check.
+    let names_list = |value: &Value, list: &str, file: &str| {
+        let user = value["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        for expected in [
+            format!("`{list}` list").as_str(),
+            format!("`access_paths.{list}`").as_str(),
+            file,
+        ] {
+            assert!(user.contains(expected), "{expected}: {user}");
+        }
+        for wrong in ["could not be verified", "doctor"] {
+            assert!(!user.contains(wrong), "{wrong}: {user}");
+        }
+    };
     for agent in ["claude", "codex"] {
-        for source in [
-            "cat .mcp.json",
-            "rg --no-config . .mcp.json",
-            "cat acme.txt > .codex/hooks.json",
+        for (source, list, file) in [
+            ("cat .mcp.json", "deny_read", ".mcp.json"),
+            ("rg --no-config . .mcp.json", "deny_read", ".mcp.json"),
+            // Shield can't tell what a search with an unknown option reads.
+            (
+                "rg --no-config --acme-mode example acme.txt",
+                "deny_read",
+                "may reach `.mcp.json`",
+            ),
+            (
+                "cat acme.txt > .codex/hooks.json",
+                "deny_write",
+                "hooks.json",
+            ),
         ] {
             let value = call(&root, agent, source);
             assert_eq!(denial_decision(&value), "deny", "{agent} {source}: {value}");
+            // Codex runs no POSIX shell on Windows, which refuses these first.
+            if !(cfg!(windows) && agent == "codex") {
+                names_list(&value, list, file);
+            }
         }
         let write = if agent == "codex" {
             tool(
@@ -7004,6 +7034,7 @@ fn access_path_exclusions_keep_agents_out_of_project_agent_settings() {
             )
         };
         assert_eq!(denial_decision(&write), "deny", "{agent}: {write}");
+        names_list(&write, "deny_write", "hooks.json");
         // Neither exclusion reaches the other's access.
         let value = call(&root, agent, "rg --no-config . .codex/hooks.json");
         assert_ne!(denial_decision(&value), "deny", "{agent}: {value}");
@@ -7680,6 +7711,62 @@ fn trusted_pipeline_stage_and_environment_preview_match_native_hooks() {
         assert!(message.contains(fragment), "{unreported}");
     }
     assert!(!message.contains("cannot inspect"), "{unreported}");
+}
+
+#[cfg(unix)]
+#[test]
+fn trusted_wildcards_in_a_list_pass_native_hooks_as_the_files_they_list() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let project = root.path().canonicalize().unwrap();
+    fs::create_dir(project.join("tests")).unwrap();
+    for file in ["tests/first.test.mjs", "tests/second.test.mjs"] {
+        fs::write(project.join(file), "").unwrap();
+    }
+    let grammar = json!({"kind":"options","prefix":["--test"],"flags":[],"values":[],
+        "operands":{"match":{"regex":r"^[a-z/]+[.]test[.]mjs$"},"min":1,"max":8}});
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"project-tests","decision":"allow","trust_execution":true,
+            "conditions":{"domain":"argv","executable":"node","arguments":grammar,
+                "cwd":{"within":{"root":"project"}}},
+            "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]},
+                "argument_paths":{"grammar":grammar,
+                    "operands":{"kind":"file","path":{"within":{"root":"project"}}}}},
+            "on_unmet":{"decision":"ask"}}),
+        json!({"id":"fixture-status","decision":"allow","conditions":{"domain":"argv",
+            "executable":"git","arguments":{"kind":"exact","values":["status","--short"]}}}),
+        json!({"id":"fixture-add","decision":"allow","conditions":{"domain":"argv",
+            "executable":"touch","arguments":{"kind":"exact","values":["tests/third.test.mjs"]}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(&project, &bundle);
+    let wildcard = "node --test tests/*.test.mjs";
+    for agent in ["claude", "codex"] {
+        for source in [
+            format!("cd {} && {wildcard}", project.display()),
+            format!("git status --short; {wildcard}"),
+        ] {
+            assert_permitted(&call(&project, agent, &source), agent);
+        }
+        let changed = call(
+            &project,
+            agent,
+            &format!("touch tests/third.test.mjs && {wildcard}"),
+        );
+        let shown = changed.to_string();
+        for fragment in [
+            "`tests/*.test.mjs`",
+            "this request may change before or while the command runs",
+        ] {
+            assert!(shown.contains(fragment), "{agent}: {changed}");
+        }
+    }
 }
 
 #[test]

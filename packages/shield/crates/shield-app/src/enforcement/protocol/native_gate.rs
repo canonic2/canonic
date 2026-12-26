@@ -278,6 +278,11 @@ pub(super) fn resolve(
                 || fixed(value, owner, cwd, guard, native.session_mode)
         );
         value["deny_rules"] = deny_rules(value);
+        if value["code"] == "approval-required" {
+            let mut reason = json!(crate::agent_message::ask_reason(explanation(value)));
+            crate::evidence::redact(&mut reason);
+            value["ask_reason"] = reason;
+        }
         if value["code"] == "policy-deny"
             && let Some(access_paths) = access_paths
             && let Some(found) =

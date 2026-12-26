@@ -260,19 +260,30 @@ fn unmet_requirement(check: &Value) -> String {
         || format!("{requirement} of the matching rule is unmet."),
         |rule| {
             format!(
-                "{requirement} of rule `{rule}` is unmet. Call rule_list with query `{rule}` to see what it accepts."
+                "{requirement} of rule `{rule}` is unmet.{INSPECT_RULE} with query `{rule}` to see what it accepts."
             )
         },
     )
 }
 
-pub(crate) const LOCATION_PATH_BYTES: usize = 512;
+/// Starts the agent's next step in [`unmet_requirement`].
+const INSPECT_RULE: &str = " Call rule_list";
+
+/// Whether `c` is a control character or can reorder the text around it.
+#[must_use]
+pub fn disguises_text(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+pub const LOCATION_PATH_BYTES: usize = 512;
 pub(crate) const LOCATION_ROOT_BYTES: usize = 192;
 
-pub(crate) fn display_location_path(path: &str, limit: usize) -> Option<&str> {
-    if path.is_empty() || path.len() > limit || path.chars().any(|c| {
-        c.is_control() || matches!(c, '`' | '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }) {
+/// `path` when it is at most `limit` bytes and safe to show in a message.
+#[must_use]
+pub fn display_location_path(path: &str, limit: usize) -> Option<&str> {
+    if path.is_empty() || path.len() > limit || path.chars().any(|c| c == '`' || disguises_text(c))
+    {
         return None;
     }
     // Test individual components too: a path prefix can hide a secret key
@@ -402,7 +413,7 @@ pub fn cwd_failure(explanation: &Value) -> Option<String> {
 
 fn describe_unavailable_resource(resource: &Value) -> Option<String> {
     let path = resource["path"].as_str()?;
-    if path.is_empty() || path.len() > 512 || path.chars().any(|c| c.is_control() || c == '`') {
+    if path.is_empty() || path.len() > 512 || path.chars().any(|c| c == '`' || disguises_text(c)) {
         return None;
     }
     if resource["kind"] == "file" {
@@ -498,31 +509,57 @@ fn closest<'a>(
         .max_by_key(|alternative| shared(alternative))
 }
 
+/// The applied rule that produced the decision.
+fn deciding_match(explanation: &Value) -> Option<&Value> {
+    let decision = explanation["decision"].as_str()?;
+    explanation["matches"]
+        .as_array()?
+        .iter()
+        .find(|m| m["applied"] == true && m["decision"] == decision)
+}
+
+/// The most bytes of a rule's own reason one message quotes.
+const RULE_REASON_BYTES: usize = 512;
+
+/// The rule's own reason on one line, ending in a full stop or a marked cut.
+fn rule_reason(rule: &Value) -> Option<String> {
+    let words: Vec<_> = rule["reason"].as_str()?.split_whitespace().collect();
+    let mut reason = words.join(" ").trim_end_matches('.').to_owned();
+    if reason.is_empty() {
+        return None;
+    }
+    reason.push('.');
+    bound(&mut reason, RULE_REASON_BYTES);
+    Some(reason)
+}
+
+/// Why policy asks, for the person who decides: the unmet requirement or the
+/// matching rule's own reason. A rule's authored guidance comes before both.
+#[must_use]
+pub fn ask_reason(explanation: &Value) -> Option<String> {
+    let Some(mut unmet) = failure(explanation) else {
+        return rule_reason(deciding_match(explanation)?);
+    };
+    // Inspecting the rule is the agent's step, not the person's.
+    if let Some(step) = unmet.find(INSPECT_RULE) {
+        unmet.truncate(step);
+    }
+    Some(unmet)
+}
+
 /// Explain a matched Ask or Deny when the rule supplies no tailored guidance.
 fn deciding_rule(explanation: &Value) -> Option<String> {
-    let decision = explanation["decision"].as_str()?;
-    let outcome = match decision {
+    let outcome = match explanation["decision"].as_str()? {
         "deny" => "denies this request",
         "ask" => "requires approval for this request",
         _ => return None,
     };
-    let rule = explanation["matches"]
-        .as_array()?
-        .iter()
-        .find(|m| m["applied"] == true && m["decision"] == decision)?;
+    let rule = deciding_match(explanation)?;
     let id = rule["rule_id"].as_str()?;
-    let reason: String = rule["reason"]
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .take(300)
-        .collect();
-    let reason = reason.trim().trim_end_matches('.');
-    Some(if reason.is_empty() {
-        format!("Rule `{id}` {outcome}.")
-    } else {
-        format!("Rule `{id}` {outcome}: {reason}.")
-    })
+    Some(rule_reason(rule).map_or_else(
+        || format!("Rule `{id}` {outcome}."),
+        |reason| format!("Rule `{id}` {outcome}: {reason}"),
+    ))
 }
 
 /// Rule guidance or a failed requirement, without the deciding rule fallback.
@@ -882,6 +919,53 @@ mod tests {
             "Rule `npm-config` requires approval for this request: Configuration changes require explicit operator control. Revised requests receive a new policy evaluation."
         );
         assert_eq!(guidance_detail(&explanation), None);
+    }
+
+    #[test]
+    fn an_ask_reason_is_the_unmet_requirement_or_the_rules_own_reason() {
+        let mut explanation = json!({"decision":"ask","guidance":[],"requirement_checks":[],
+            "matches":[{"rule_id":"acme-connect","decision":"ask","applied":true,
+                "reason":"Review the program\nand the services it starts.\n"}]});
+        assert_eq!(
+            ask_reason(&explanation).as_deref(),
+            Some("Review the program and the services it starts.")
+        );
+        explanation["requirement_checks"] = json!([{"code":"required_option_missing",
+            "status":"failed","applied":true,"evidence":{"missing_options":["--read-only"]}}]);
+        assert_eq!(
+            ask_reason(&explanation).as_deref(),
+            Some("Missing required option: --read-only.")
+        );
+        // The agent's next step stays in the agent's message.
+        explanation["requirement_checks"] = json!([{"code":"predicate_mismatch",
+            "status":"failed","applied":true,"predicate_path":"/requirements/arguments",
+            "rule_ref":{"rule_id":"acme-connect"}}]);
+        assert!(
+            failure(&explanation)
+                .unwrap()
+                .contains("Call rule_list with query `acme-connect`")
+        );
+        assert_eq!(
+            ask_reason(&explanation).as_deref(),
+            Some("The `arguments` requirement of rule `acme-connect` is unmet.")
+        );
+        // A long reason shows where it was cut.
+        let long = format!("Review {} only in staging.", "é".repeat(400));
+        let shown = ask_reason(&json!({"decision":"ask",
+            "matches":[{"decision":"ask","applied":true,"reason":long}]}))
+        .unwrap();
+        assert!(shown.len() <= RULE_REASON_BYTES, "{shown}");
+        assert!(shown.ends_with("é..."), "{shown}");
+        for matches in [
+            json!([]),
+            json!([{"rule_id":"acme-connect","decision":"ask","applied":true,"reason":""}]),
+            json!([{"rule_id":"acme-read","decision":"ask","applied":false,"reason":"Yielded."}]),
+        ] {
+            assert_eq!(
+                ask_reason(&json!({"decision":"ask","matches":matches})),
+                None
+            );
+        }
     }
 
     #[test]

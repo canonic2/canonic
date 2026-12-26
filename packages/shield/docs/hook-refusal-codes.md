@@ -207,7 +207,20 @@ operator inspect it directly.
 
 The request can read content covered by the project's
 [read exclusions](project-review.md#additional-access-paths). Use a request
-whose scope leaves that content out.
+whose scope leaves that content out. When Shield can't tell what a command
+reads, it refuses it and names one excluded path the command may reach; name the
+files to read instead. To let agents read excluded content, change
+`access_paths.deny_read` in the project's
+[configuration](policy-files.md#where-the-configuration-lives), in `config.yml`
+or `config.local.yml`.
+
+### `project-write-denied`
+
+The request would change or remove a file covered by the project's
+[write exclusions](project-review.md#additional-access-paths). Make the change
+yourself. To let agents make it, change `access_paths.deny_write` in the
+project's [configuration](policy-files.md#where-the-configuration-lives), in
+`config.yml` or `config.local.yml`.
 
 ### `policy-file-unknown`
 

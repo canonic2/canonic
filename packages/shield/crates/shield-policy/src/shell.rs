@@ -234,8 +234,10 @@ pub(crate) fn analyze_versioned_report_with_working_files(
             && direct_command_list(&tree)
         {
             Some(RootArgv::DirectList)
+        } else if let Some(span) = direct_execution {
+            Some(RootArgv::StandaloneLiteral(span))
         } else {
-            direct_execution.map(RootArgv::StandaloneLiteral)
+            matches!(tree, Node::Command { .. }).then_some(RootArgv::Standalone)
         },
         trusted_launch_script: false,
         container: false,
@@ -422,6 +424,8 @@ pub fn literal_command_assignments<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RootArgv {
     StandaloneLiteral(structure::Span),
+    /// One command whose own form is outside execution trust.
+    Standalone,
     DirectList,
 }
 
@@ -869,16 +873,26 @@ impl Analysis<'_> {
         words: &[structure::Word],
         redirections: &[structure::Redirection],
     ) -> (bool, Option<TrustGap>) {
+        let expanded = !literal_or_wildcards(words);
         // Piped input reaches a trusted stage as data for the code its rule
         // trusts; a rule must not trust a command that reads code from it.
         let direct_list_command = self.root_argv == Some(RootArgv::DirectList)
             && self.source_unit == 0
             && redirections.is_empty()
-            && words.iter().all(|word| word.literal.is_some());
+            && !expanded;
         let form_gap = if !redirections.is_empty() {
             Some(TrustGap::Redirected)
         } else if direct_list_command || self.root_argv == Some(RootArgv::StandaloneLiteral(span)) {
             None
+        } else if expanded
+            && self.source_unit == 0
+            && matches!(
+                self.root_argv,
+                Some(RootArgv::Standalone | RootArgv::DirectList)
+            )
+        {
+            // In any other position, writing the words out would still ask.
+            Some(TrustGap::Expanded)
         } else {
             Some(TrustGap::Form)
         };
@@ -3062,7 +3076,7 @@ fn positional_words(
 
 /// Only descend through sequential, success-gated and plain `|` pipeline parts
 /// of the source list; `|&` adds a redirection to its left stage. Individual
-/// commands still need literal words and a direct launch.
+/// commands still need literal words or wildcards and a direct launch.
 fn direct_command_list(tree: &Node) -> bool {
     match tree {
         Node::Command { .. } => true,
@@ -3078,6 +3092,14 @@ fn direct_command_list(tree: &Node) -> bool {
     }
 }
 
+/// Whether every word is literal or a pathname pattern, which runs nothing and
+/// only becomes file names.
+fn literal_or_wildcards(words: &[structure::Word]) -> bool {
+    words
+        .iter()
+        .all(|word| word.literal.is_some() || glob::pattern(word).is_some())
+}
+
 fn literal_command_span(tree: &Node) -> Option<structure::Span> {
     match tree {
         Node::Command {
@@ -3085,10 +3107,7 @@ fn literal_command_span(tree: &Node) -> Option<structure::Span> {
             words,
             redirections,
         } if redirections.is_empty()
-            // A pathname pattern runs nothing; it only becomes file names.
-            && (words
-                .iter()
-                .all(|word| word.literal.is_some() || glob::pattern(word).is_some())
+            && (literal_or_wildcards(words)
                 || words
                     .first()
                     .and_then(|word| word.literal.as_deref())

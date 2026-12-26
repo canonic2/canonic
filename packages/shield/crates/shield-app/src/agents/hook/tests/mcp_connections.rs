@@ -357,6 +357,58 @@ fn mcp_sql_arguments_are_redacted_from_preview_and_retained_evaluation() {
 }
 
 #[test]
+fn mcp_connections_asks_show_the_person_why_the_rule_asks() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let config = json!({"schema_version":1,"packs":[],"rules":"rules.json","mcp":{"project-cloud":{
+        "transport":{"type":"http","url":"https://cloud.example.com/mcp"},"agents":{"claude":"alias"}}}}).to_string();
+    let tool_rule = |name: &str, decision: &str| {
+        json!({"id":name,"decision":decision,
+            "conditions":{"domain":"mcp","server":"project-cloud","tool":name}})
+    };
+    let mut connect = tool_rule("connect", "ask");
+    connect["reason"] = json!("Review the endpoint this tool contacts.");
+    let mut guided = tool_rule("guided", "ask");
+    guided["reason"] = json!("Acme reason.");
+    guided["guidance"] = json!({"message":"Acme guidance."});
+    let mut inspect = tool_rule("inspect", "allow");
+    inspect["reason"] = json!("Inspection reads one named record.");
+    inspect["requirements"] = json!({"fields":{"/name":{"text":"acme"}}});
+    inspect["on_unmet"] = json!({"decision":"ask"});
+    let rules =
+        crate::policy::rules::document(&[connect, guided, inspect, tool_rule("bare", "ask")])
+            .unwrap()
+            .to_string();
+    let bundle = Bundle::capture(&config, &[], Some(&rules)).unwrap();
+    let context = review::mcp::initialize_fixture(root.path(), &bundle);
+    review::operator::integrations::configure_fixture(
+        root.path(),
+        crate::cli::public::IntegrationChoice::all(),
+        review::integrations::DefaultMode::DenyAsks,
+    );
+    let project = Path::new(&context.project_root);
+    for (name, why) in [
+        ("connect", "Review the endpoint this tool contacts. "),
+        ("guided", "Acme guidance. "),
+        ("inspect", "Missing required field: /name. "),
+        ("bare", ""),
+    ] {
+        let value = tool(
+            project,
+            "claude",
+            &format!("mcp__alias__{name}"),
+            &json!({}),
+        );
+        let output = &value["hookSpecificOutput"];
+        assert_eq!(output["permissionDecision"], "ask", "{name}: {value}");
+        assert_eq!(
+            output["permissionDecisionReason"],
+            format!("Shield: approval required. {why}Allow this request?"),
+            "{name}: {value}"
+        );
+    }
+}
+
+#[test]
 fn mcp_connections_native_calls_use_stable_identity_full_arguments_and_drift_checks() {
     let root = assert_fs::TempDir::new().unwrap();
     let config=json!({"schema_version":1,"packs":[],"rules":"rules.json","mcp":{"project-cloud":{

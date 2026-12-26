@@ -1138,9 +1138,17 @@ stage: it can allow `node tools/check.mjs | head` when another rule allows
 `head`.
 
 Trust applies to a literal invocation without redirections, assignments,
-wrappers or substitutions of its own. `|&` pipelines, `||` lists, groups,
-subshells and background jobs keep their usual review. When Shield still asks,
-its message says why: for example, the command's form, its own redirection, or
+wrappers or substitutions of its own. A file wildcard counts as the files it
+matches, so `cd app && node --test tests/*.test.mjs` is checked like the same
+files written out. Shield asks when the request may change which files match: an
+earlier command may add one, or the command is a pipeline stage, where an
+interpreter runs while the shell lists them. Name the files or run the command
+on its own. Your shell may also sort the matches differently from Shield, so a
+rule that checks only the first operand shouldn't trust a wildcard with several
+matches. Write out other expansions, such as `$FILE` or `{a,b}.mjs`.
+
+`|&` pipelines, `||` lists, groups, subshells and background jobs keep their
+usual review. When Shield still asks, its message says why: for example, the command's form, its own redirection, or
 an environment requirement it couldn't check. `policy_evaluate` checks an
 environment requirement only when you pass the agent's environment in
 `context.environment`; Claude Code and Codex hooks report it. For Codex access outside
