@@ -456,6 +456,16 @@ See [policy decisions](policy-decisions.md#what-happens-after-ask) and
 [requirements with an unmet branch](policy-rules.md#match-commands-and-enforce-requirements).
 The [integration guide](claude-project.md) covers exceptions and saved default modes.
 
+## Antigravity asks about a command that policy allows
+
+If `shield history show ENTRY` records the request as allowed, the prompt comes
+from Antigravity, not from Shield. Look in
+`~/.gemini/antigravity-cli/settings.json` for a `permissions.ask` rule that
+matches the command. Without one, Antigravity's auto mode is the likely cause:
+it reviews commands that leave Antigravity's own sandbox, such as a push. See
+[when auto mode still asks](google-agents.md#when-antigravitys-auto-mode-still-asks)
+for the setting that allows one.
+
 ## I edited a rule, but behavior did not change
 
 Shield reads the policy files on every request, so a saved edit applies to the

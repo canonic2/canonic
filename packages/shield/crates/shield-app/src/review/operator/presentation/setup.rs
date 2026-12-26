@@ -496,7 +496,7 @@ fn tool_permissions(output: &mut String, value: &Value) {
         };
         let _ = writeln!(
             output,
-            "  Agents can read/write their skill folders and system temporary folders.{}{} Session files use each agent's supported mappings.",
+            "  Agents can read/write their skill folders and system temporary folders.{}{}{} Session files use each agent's supported mappings.",
             if selected("claude") {
                 " Claude can also read/write its memory folder for this project."
             } else {
@@ -504,6 +504,11 @@ fn tool_permissions(output: &mut String, value: &Value) {
             },
             if selected("codex") {
                 " Codex can also read its installed plugin files."
+            } else {
+                ""
+            },
+            if selected("agy") {
+                " Antigravity can also read its MCP tool schemas and read/write its session scratch folder."
             } else {
                 ""
             },

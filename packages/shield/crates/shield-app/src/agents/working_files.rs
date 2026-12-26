@@ -9,8 +9,9 @@ pub(super) fn configuration(override_name: &str, default: &str) -> Option<PathBu
         .or_else(|| std::env::home_dir().map(|home| home.join(default)))
 }
 
-/// Skill and memory roots may be created by the agent. Verify each existing
-/// component below the trusted base; a project marker or link cannot redirect it.
+/// Skill, memory and scratch roots may be created by the agent. Verify each
+/// existing component below the trusted base; a project marker or link cannot
+/// redirect it.
 pub(super) fn skill_directories<S: AsRef<Path>>(
     candidates: impl IntoIterator<Item = (PathBuf, S)>,
 ) -> Vec<PathBuf> {
@@ -35,6 +36,14 @@ pub(super) fn skill_directories<S: AsRef<Path>>(
     roots.sort();
     roots.dedup();
     roots
+}
+
+/// A folder the host maintains and the agent only reads, verified like
+/// [`skill_directories`]. The agent never creates it, so a missing one is no root.
+pub(super) fn existing_directory(base: PathBuf, suffix: &str) -> Option<PathBuf> {
+    skill_directories([(base, suffix)])
+        .pop()
+        .filter(|path| path.is_dir())
 }
 
 /// The native temporary folders, as the platform names them.

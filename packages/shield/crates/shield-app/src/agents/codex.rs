@@ -105,11 +105,10 @@ impl AgentAdapter for Codex {
         if let Some(config) = config {
             candidates.push((config.clone(), "skills"));
             // Installed plugins' skills and files are readable, never writable.
-            scope.read.extend(
-                super::working_files::skill_directories([(config, "plugins/cache")])
-                    .into_iter()
-                    .filter(|path| path.is_dir()),
-            );
+            scope.read.extend(super::working_files::existing_directory(
+                config,
+                "plugins/cache",
+            ));
         }
         candidates.extend(
             scope

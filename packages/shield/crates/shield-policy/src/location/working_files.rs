@@ -28,8 +28,8 @@ pub enum FileSearch {
 pub struct WorkingFiles {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
-    /// Adapter-selected skill libraries and agent memory folders, editable
-    /// without opening the configuration folder around them.
+    /// Adapter-selected skill libraries, agent memory and session scratch
+    /// folders, editable without opening the configuration folder around them.
     pub skills: Vec<PathBuf>,
     /// Adapter-selected configuration folders; temporary access never opens them.
     pub protected: Vec<PathBuf>,

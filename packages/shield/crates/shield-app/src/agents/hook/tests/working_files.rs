@@ -1679,6 +1679,7 @@ fn default_temporary_access_fixture() {
     check_codex_plugin_and_memory_access(root);
     check_google_skill_access(root);
     check_google_session_access(root);
+    check_antigravity_runtime_access(root);
 }
 
 fn check_temporary_and_protected_shield_writes(
@@ -1941,6 +1942,182 @@ fn check_google_session_access(project: &Path) {
             std::os::unix::fs::symlink(&foreign, &link).unwrap();
             assert_ne!(read(&link, false, false)["decision"], allowed, "{agent}");
         }
+    }
+}
+
+/// Antigravity's agent keeps scratch files in its conversation folder and reads
+/// the MCP tool schemas the host writes. Neither opens the files beside it.
+fn check_antigravity_runtime_access(project: &Path) {
+    let cli = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".gemini/antigravity-cli");
+    let session = "acme-scratch-session";
+    let own = cli.join("brain").join(session);
+    let other = cli.join("brain/acme-other-session/scratch");
+    let schemas = cli.join("mcp/acme");
+    let transcript = own.join(".system_generated/logs/transcript_full.jsonl");
+    for folder in [&own.join(".system_generated/logs"), &other] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let host = |project: &Path, conversation: &str, tool: &str, args: Value| json!({"conversationId":conversation,"workspacePaths":[project],"stepIdx":2,"artifactDirectoryPath":own,"transcriptPath":transcript,"toolCall":{"name":tool,"args":args}});
+    let decide_in = |project: &Path, conversation: &str, tool: &str, args: Value| {
+        translate_for(
+            project,
+            "agy",
+            Event::Before,
+            &serde_json::to_vec(&host(project, conversation, tool, args)).unwrap(),
+        )
+    };
+    let decide = |tool: &str, args: Value| decide_in(project, session, tool, args);
+    let read = |path: &Path| decide("read_file", json!({"Path":path}));
+    let write = |path: &Path| decide("write_file", json!({"Path":path,"Content":"Acme"}));
+    let shell = |source: &str| decide("run_command", json!({"CommandLine":source}));
+    let approved = |value: Value| assert_eq!(value["decision"], "auto_approve", "{value}");
+    let denied = |value: Value| assert_eq!(value["decision"], "deny", "{value}");
+
+    // Neither folder may exist before the first request.
+    let scratch = own.join("scratch");
+    let note = scratch.join("note.md");
+    let schema = schemas.join("acme_search.json");
+    approved(write(&note));
+    denied(read(&schema));
+    fs::create_dir(&scratch).unwrap();
+    fs::create_dir_all(&schemas).unwrap();
+    for file in [&note, &own.join("plan.md"), &other.join("note.md")] {
+        fs::write(file, "Acme note").unwrap();
+    }
+    approved(read(&note));
+    approved(write(&note));
+    approved(write(&scratch.join("build/check.sh")));
+    for path in [
+        own.join("plan.md"),
+        transcript.clone(),
+        other.join("note.md"),
+        cli.join("settings.json"),
+    ] {
+        denied(write(&path));
+    }
+    denied(read(&other.join("note.md")));
+    // A conversation that doesn't match its artifact folder has no scratch.
+    denied(decide_in(
+        project,
+        "acme-other-session",
+        "write_file",
+        json!({"Path":note,"Content":"Acme"}),
+    ));
+
+    let settings = cli.parent().unwrap().join("config/mcp_config.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    for file in [&schema, &settings] {
+        fs::write(file, "{}").unwrap();
+    }
+    approved(read(&schema));
+    approved(decide("list_dir", json!({"DirectoryPath":schemas})));
+    denied(write(&schema));
+    denied(write(&schemas.join("acme_new.json")));
+    denied(read(&settings));
+
+    // Only Antigravity's adapter supplies either folder.
+    let request = host(project, session, "read_file", json!({"Path":schema}));
+    for agent in ["claude", "codex", "gemini"] {
+        let scope = find(agent).unwrap().working_files(&request, project);
+        assert!(
+            !scope
+                .roots(true)
+                .any(|root| note.starts_with(root) || schema.starts_with(root)),
+            "{agent}: {scope:?}"
+        );
+    }
+    check_antigravity_folder_access(&schema, &note, &decide_in, session);
+
+    if !cfg!(windows) {
+        check_antigravity_shell_access(&schema, &note, &shell);
+    }
+    #[cfg(unix)]
+    {
+        // A link in place of either folder gives no access to its target.
+        fs::remove_dir_all(&scratch).unwrap();
+        std::os::unix::fs::symlink(&other, &scratch).unwrap();
+        denied(write(&note));
+        let moved = cli.join("moved-mcp");
+        fs::rename(cli.join("mcp"), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, cli.join("mcp")).unwrap();
+        denied(read(&schema));
+    }
+}
+
+/// Shell commands reach the same folders as the file tools.
+fn check_antigravity_shell_access(schema: &Path, note: &Path, shell: &dyn Fn(&str) -> Value) {
+    let scratch = note.parent().unwrap();
+    let conversation = scratch.parent().unwrap();
+    let output = scratch.join("out.txt");
+    for (source, decision) in [
+        (format!("cat '{}'", schema.display()), "auto_approve"),
+        (
+            format!("printf Acme > '{}'", output.display()),
+            "auto_approve",
+        ),
+        // The fixture has no `rm` rule, so removing a scratch file asks. The
+        // folder itself and the conversation around it are refused.
+        (format!("rm '{}'", note.display()), "force_ask"),
+        (format!("rm -r '{}'", scratch.display()), "deny"),
+        (format!("rm -r '{}'", conversation.display()), "deny"),
+    ] {
+        let value = shell(&source);
+        assert_eq!(value["decision"], decision, "{source}: {value}");
+    }
+    // Naming the folder itself says to use the files inside it.
+    let root = shell(&format!("mkdir '{}'", scratch.display()));
+    assert_eq!(root["decision"], "deny", "{root}");
+    assert!(
+        root["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Use files and subdirectories inside it"),
+        "{root}"
+    );
+}
+
+/// With access lists deciding, changes inside scratch need no rule, and a
+/// policy preview reads the same tool schemas as the hook.
+fn check_antigravity_folder_access(
+    schema: &Path,
+    note: &Path,
+    decide_in: &dyn Fn(&Path, &str, &str, Value) -> Value,
+    session: &str,
+) {
+    let project = assert_fs::TempDir::new().unwrap();
+    let mut context = scoped_project_with_config(
+        project.path(),
+        "schema_version: 2\npacks: []\nrules: rules.yml\n",
+    );
+    context.surface = "mcp".into();
+    context.agent = Some("agy".into());
+    let root = PathBuf::from(&context.project_root);
+    let mut requests = vec![
+        ("read_file", json!({"Path":schema})),
+        ("write_file", json!({"Path":note,"Content":"Acme"})),
+    ];
+    if !cfg!(windows) {
+        let source = format!("rm '{}'", note.display());
+        requests.push(("run_command", json!({"CommandLine":source})));
+    }
+    for (tool, args) in requests {
+        let value = decide_in(&root, session, tool, args);
+        assert_eq!(value["decision"], "auto_approve", "{tool}: {value}");
+    }
+
+    let connection = review::mcp::Connection::new("antigravity-schema-acme".into());
+    // A preview knows no conversation, so it has no scratch folder.
+    for (path, decision) in [(schema, "allow"), (note, "deny")] {
+        let preview = review::mcp::call(
+            &context,
+            &connection,
+            "policy_evaluate",
+            &json!({"input":{"kind":"file","action":"read","sources":[path],"recursive":false,
+                    "destination":null,"original_input":{}},
+                "context":{"cwd":root,"environment":{}}}),
+            &|| Ok(()),
+        );
+        assert_eq!(preview["data"]["decision"], decision, "{path:?}: {preview}");
     }
 }
 

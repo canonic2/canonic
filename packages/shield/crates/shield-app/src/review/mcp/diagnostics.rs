@@ -375,8 +375,8 @@ pub(in crate::review) fn request(
         // session files, skill libraries, or other environment observations.
         let project = Path::new(&context.project_root);
         let scope = adapter.working_files(&Value::Null, project);
-        // Session output the request names is readable, as the hook allows it
-        // for that session.
+        // Read roots the adapter verifies without an envelope stay readable, as
+        // the hook allows them.
         let read = serde_json::to_string(&input).map_or_else(
             |_| Vec::new(),
             |text| adapter.preview_read_roots(project, &text),

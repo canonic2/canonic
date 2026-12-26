@@ -56,11 +56,11 @@ are refused because the host's fetch modes select different fields.
 
 Antigravity supports fresh shell commands in a single workspace and explicit
 absolute `Cwd`. When a command omits `Cwd`, Shield uses the host's reported
-default command directory when available. Reused terminals, requests to leave
-the sandbox, and ambiguous workspace defaults retain host permissions after
-Shield checks the modeled command. Relative file paths use workspace context.
-Use an absolute file path when several workspaces are open. Malformed mapped
-arguments receive recovery guidance.
+default command directory when available. Reused terminals and ambiguous
+workspace defaults retain host permissions after Shield checks the modeled
+command. Relative file paths use workspace context. Use an absolute file path
+when several workspaces are open. Malformed mapped arguments receive recovery
+guidance.
 Antigravity's `view_file_outline` and `view_code_item` receive file-read checks.
 Input to an existing terminal through `send_command_input` is blocked; start a
 fresh mapped command instead. Gemini's legacy `save_memory` is blocked; current
@@ -73,15 +73,17 @@ Gemini and older Antigravity payloads leave the tool-call ID absent.
 Gemini returns native `ask` decisions; a headless run waits for confirmation
 without returning the requested content.
 
-When policy allows a call, Shield approves it for Antigravity, which then runs
-it without its own prompt. With `schema_version: 2`, that covers calls a rule
-allows, and reads and changes in approved folders, including shell commands
-that write files there. In a command that also writes a file, such as
-`cat a.txt > b.txt`, the reading program needs a rule, which the Baseline pack
-has for common tools. A command that runs another program, such as
-`docker exec`, is approved when a rule with
-`trust_execution: true` covers it. Antigravity keeps its own prompt for other
-such commands, and for a call no rule or approved folder covers.
+When policy allows a call, Shield approves it for Antigravity, which then
+normally runs it without its own prompt. Antigravity can still ask because of
+its [auto mode](#when-antigravitys-auto-mode-still-asks) or a
+`permissions.ask` rule in its settings. With `schema_version: 2`, Shield
+approves calls a rule allows, and reads and changes in approved folders,
+including shell commands that write files there. In a command that also writes a
+file, such as `cat a.txt > b.txt`, the reading program needs a rule, which the
+Baseline pack has for common tools. A command that runs another program, such as
+`docker exec`, is approved when a rule with `trust_execution: true` covers it.
+Antigravity keeps its own prompt for other such commands, and for a call no rule
+or approved folder covers.
 
 In its own auto mode, Antigravity can run those calls without asking. It starts
 in that mode where your account and platform support it. To start in the
@@ -137,6 +139,31 @@ Antigravity doctor reports a disabled Shield hook as a diagnostic. Removing its
 integration deletes an empty owned MCP configuration file and preserves unrelated
 server entries and settings.
 
+### When Antigravity's auto mode still asks
+
+Auto mode can still ask about a command that Shield approved. Antigravity
+reviews each command that needs to run outside its own terminal sandbox, and
+asks when it judges the command risky or irreversible, such as `gate push` or
+`git push`. To run such a command without that prompt, allow it in
+`~/.gemini/antigravity-cli/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": ["command(gate push)"]
+  }
+}
+```
+
+On macOS and Linux, the rule covers commands that start with those words, inside
+and outside the sandbox. In Windows shells a rule must match the whole command
+line, so use a pattern such as `command(regex:gate push( .*)?)`. A
+`permissions.ask` rule that matches the command takes precedence.
+
+The rule applies to every project on your machine, including projects without
+Shield. Where Shield is set up, its Ask and Deny decisions still apply.
+[Google permissions reference](https://antigravity.google/docs/permissions/)
+
 ## Compare the two agents
 
 | Capability | Gemini CLI | Antigravity CLI |
@@ -144,7 +171,7 @@ server entries and settings.
 | Shared policy, setup/repair/removal, explicit MCP identity | Supported | Supported |
 | Native Allow/Ask/Deny | Verified on 0.67.0 and 0.73.0, including interactive Ask | Verified on 1.5.1, 1.5.27 (headless only) and 1.5.28, including interactive Ask and `force_ask` overriding native `permissions.allow` on 1.5.28 |
 | Policy confirmation | Native 0.67.0 and 0.73.0 omit MCP form capability | Native 1.5.1 and 1.5.28 (`v1.0.0`) lack usable MCP forms; Shield reports `approval_unavailable` immediately |
-| Skills and current-session outputs | Editable skills; read-only session outputs | Editable skills; read-only session outputs |
+| Skills and current-session files | Editable skills; read-only session outputs | Editable skills and session scratch folder; read-only session outputs and MCP tool schemas |
 | Session grants | Supported; untested in a live session | Supported; untested in a live session |
 | Hub-managed publication | Hook interception and MCP server load verified on macOS 0.73.0 | Headless hook interception verified on macOS 1.5.27 |
 | Linux and Windows | Untested | Untested |
@@ -168,9 +195,25 @@ file and command policy, but does not inspect skill content for executable hooks
 or permission directives. Host-internal execution may occur outside intercepted
 tool calls, and changes to user skill libraries can affect other projects.
 
-Gemini also receives read-only access to its current session's output directory
+## Session files and MCP tool schemas
+
+Gemini receives read-only access to its current session's output directory
 under `.gemini/tmp`, after matching the transcript layout, session ID and
 `.project_root` marker to the enrolled project. Its chats directory is not granted.
-Antigravity receives its current conversation's brain directory only after
-matching the workspace, conversation ID, artifact directory and transcript layout.
-Sibling sessions, substituted symlinks and writes receive no automatic access.
+
+Antigravity keeps each conversation's files in
+`~/.gemini/antigravity-cli/brain/<conversation-id>/`. Shield matches the
+workspace, conversation ID, artifact directory and transcript layout, then lets
+the agent read its current conversation's folder. In the `scratch/` folder
+inside it, the agent can also create, edit and remove files, for example to
+prepare a commit message. Ordinary command and file policy still applies there.
+The rest of the conversation folder stays read-only. Commands still run from the
+project or another approved folder, so they name scratch files by absolute path.
+
+Antigravity can also read the MCP tool schemas under
+`~/.gemini/antigravity-cli/mcp/`, which it looks up before calling a tool. It
+can't change them, and Antigravity's MCP settings files stay protected.
+
+Other sessions and symlinked folders receive no automatic access. A
+`policy_evaluate` preview doesn't know the current conversation, so it reports
+scratch files as refused even though the agent can use them.

@@ -79,8 +79,8 @@ adds `state/` to `.shield/.gitignore`.
 ## Declare project access
 
 New projects use `schema_version: 2`. The project folder, the Hub-managed
-worktrees Shield verifies for it and the agent's writable working files (its
-temporary folders and skill libraries) are always readable and writable. The
+worktrees Shield verifies for it and the agent's writable working files (such as
+its temporary folders and skill libraries) are always readable and writable. The
 agent's read-only working files, such as session output and installed plugin
 assets, are always readable. Shield verifies the worktrees Hub creates, not
 folders registered with `hub workspace attach`. A folder inside the project with
