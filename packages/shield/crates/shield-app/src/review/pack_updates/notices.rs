@@ -243,14 +243,36 @@ fn fresh_message(updates: &Value) -> Option<String> {
     ))
 }
 
-pub(crate) fn summary(updates: &Value) -> String {
-    let text = fresh_message(updates).unwrap_or_else(|| {
-        match updates["availability"].as_str() {
-            Some("none") if updates["direct_total"] == 0 => "No direct pack selections to check.",
-            Some("none") => "No newer pack releases observed in the checked scope.",
-            _ => "Pack update availability is unknown; refresh registry metadata to check.",
+fn cached_none_summary(updates: &Value) -> String {
+    if updates["truncated"] == true {
+        return "No newer pack releases in cached metadata.".to_owned();
+    }
+    let mut times: Vec<_> = updates["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|source| source["observed_at"].as_str())
+        .map(safe)
+        .filter(|time| !time.is_empty())
+        .collect();
+    times.sort();
+    times.dedup();
+    match times.as_slice() {
+        [single] => format!("No newer pack releases in cached metadata (checked {single})."),
+        [oldest, ..] => {
+            format!("No newer pack releases in cached metadata (oldest check {oldest}).")
         }
-        .to_owned()
+        [] => "No newer pack releases in cached metadata.".to_owned(),
+    }
+}
+
+pub(crate) fn summary(updates: &Value) -> String {
+    let text = fresh_message(updates).unwrap_or_else(|| match updates["availability"].as_str() {
+        Some("none") if updates["direct_total"] == 0 => {
+            "No direct pack selections to check.".to_owned()
+        }
+        Some("none") => cached_none_summary(updates),
+        _ => "Pack update availability is unknown; refresh registry metadata to check.".to_owned(),
     });
     if updates["availability"] == "partial" {
         format!("{text} Some sources have no fresh metadata.")
