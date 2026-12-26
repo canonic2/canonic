@@ -47,16 +47,15 @@ pub(super) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
     if args.get("session_ref").is_some() {
         return Err(Error::Invalid("session_ref must be a string"));
     }
-    let agent = context.agent.as_deref().ok_or(Error::Invalid(
-        "session_unavailable: pass a native session_ref",
-    ))?;
+    let agent = context
+        .agent
+        .as_deref()
+        .ok_or(Error::Invalid(grants::UNIDENTIFIED))?;
     let session = context
         .session_id
         .as_deref()
         .filter(|session| !session.is_empty())
-        .ok_or(Error::Invalid(
-            "session_unavailable: pass a native session_ref",
-        ))?;
+        .ok_or(Error::Invalid(grants::UNIDENTIFIED))?;
     grants::registration(&state, agent)?;
     let key = grants::session_key(agent, session);
     let entry = grants::mode_record(&state, &authority, &key, now);

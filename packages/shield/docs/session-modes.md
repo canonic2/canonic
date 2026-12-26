@@ -8,8 +8,9 @@ Shield evaluates the policy first, then applies the conversation's mode.
 In an [explicit-access project](policy-files.md#migrate-a-legacy-project),
 use `session_mode_show` to inspect the conversation's mode and
 `session_mode_set` to request `default`, `deny-asks`, `allow-asks`, or `allow-all`.
-Pass the reference from a Shield hook as `session_ref` when the host cannot
-identify the conversation. Tightening takes effect immediately. Loosening,
+Pass the [reference Shield's hook reports](#see-and-change-a-sessions-mode) as
+`session_ref` when the host cannot identify the conversation. Tightening takes
+effect immediately. Loosening,
 including returning to `default` from `deny-asks`, asks the user to confirm
 the conversation and the decisions it would permit.
 
@@ -87,8 +88,23 @@ an enabled legacy checkout.
 
 ## See and change a session's mode
 
-Shield hooks report a session reference, such as `session-3f…`, to the agent
-in their feedback. The agent uses it with Shield's MCP tools:
+Most hosts, Claude Code and Codex among them, don't tell Shield's MCP server
+which conversation a call comes from. Shield's hook does know, so it reports a
+reference to the agent beside each call to a tool that accepts `session_ref`:
+
+```text
+Shield conversation reference: session-3f….
+```
+
+The agent passes that value as `session_ref`. A call without it can return
+`session_unavailable`; the reference reported beside that same call works for
+the retry, so `session_mode_set` can be an unattended agent's first request. If
+no reference is reported, run `doctor` to check the hooks and whether
+enforcement is enabled. Antigravity CLI identifies the conversation itself.
+Gemini CLI and OpenCode pass hook feedback to their agents only for refused
+requests; in an explicit-access project, a policy refusal carries the reference.
+
+The agent uses the reference with these MCP tools:
 
 - `session_mode_show` returns the session's mode and what it does.
 - `session_mode_set` with `mode` changes it. A switch to a stricter mode

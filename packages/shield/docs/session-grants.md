@@ -10,8 +10,9 @@ files unchanged.
 Call `session_grant_propose` with one `change` or up to 16 `changes`, using
 the same change objects as `policy_propose`. A batch can change access roots,
 custom rules in any supported domain, or selected packs, their settings and
-rule overrides. Use the `session_ref` from the Shield hook when the host does
-not identify the conversation in MCP.
+rule overrides. When the host does not identify the conversation in MCP, pass the
+[reference Shield's hook reports](session-modes.md#see-and-change-a-sessions-mode)
+beside the call as `session_ref`.
 
 For example, request read-only access to a folder for a design comparison:
 
@@ -110,8 +111,9 @@ during the task. Prefer the fixed set when the batch is already known.
 ### Agent workflow
 
 Before a known batch of privileged commands, inspect `session_grant_show`.
-Shield's native hook supplies a `session_ref` after an ordinary shell request;
-this reference selects a recorded conversation, and grants no permission.
+Shield's native hook reports a `session_ref` beside that call, and after an
+ordinary shell request; this reference selects a recorded conversation, and
+grants no permission.
 An ordinary batch grant covers eligible Ask decisions. For a Deny, follow the
 recovery shown with the refusal. A temporary override of a supported policy
 Deny needs its own explicit review and must identify every applied Deny rule.
@@ -287,6 +289,11 @@ host's conversation or its hook-issued `session_ref` scopes the results. An agen
 can call `session_grant_revoke` for the user to confirm ending an issued policy
 grant. If the host cannot show the form, the user can use the terminal command
 above. History is optional and does not own live permission.
+
+A list's `session_binding` says how Shield knows the conversation:
+`host-reported`, `session_ref`, or `unavailable`. An explicit-access project lists
+no grants to an agent whose conversation is `unavailable`, and `next_action` says
+how to get the reference. An unknown or expired `session_ref` gets the same help.
 
 List inspection accepts `session_ref`, `cursor` and `limit` (1–64, default 16).
 Selecting a `proposal_id` or `grant_id` returns one record. Include `session_ref`

@@ -5459,25 +5459,38 @@ fn allow_modes_run_asks_and_allow_all_runs_denies_but_never_protected_state() {
 fn a_refused_token_notice_reaches_a_session_whose_first_call_is_a_shield_tool() {
     use review::session_modes::Mode;
     let (root, _) = fixture();
+    crate::review::operator::integrations::configure_fixture(
+        root.path(),
+        crate::cli::public::IntegrationChoice::agent("claude"),
+        crate::review::integrations::DefaultMode::default(),
+    );
     let token = launch_token(Mode::AllowAsks);
     // Another session claims the token first.
     claude_session_call(root.path(), "head README.md", "acme-first", Some(&token));
     // The claim is recorded on this session's first hook, so a Shield tool
-    // reply is the only place its notice can appear.
-    let host = json!({"hook_event_name":"PreToolUse","tool_name":"mcp__shield__status","tool_use_id":"acme-tool","session_id":"acme-tool-first","cwd":root.path(),"tool_input":{}});
-    let reply = super::translate_hook(
-        root.path(),
-        crate::agents::find("claude").unwrap(),
-        &serde_json::to_vec(&host).unwrap(),
-        Event::Before,
-        &|name| (name == review::session_modes::TOKEN_ENV).then(|| token.clone().into()),
-        &crate::diagnostics::Log::disabled(),
-    );
-    assert_permitted(&reply, "claude");
-    let context = reply["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(context.contains("SHIELD_LAUNCH_TOKEN"), "{reply}");
+    // reply is the only place its notice can appear. A tool that takes the
+    // conversation's reference gets both.
+    for (tool, takes_reference) in [("status", false), ("session_mode_set", true)] {
+        let host = json!({"hook_event_name":"PreToolUse","tool_name":format!("mcp__shield__{tool}"),"tool_use_id":"acme-tool","session_id":format!("acme-{tool}-first"),"cwd":root.path(),"tool_input":{}});
+        let reply = super::translate_hook(
+            root.path(),
+            crate::agents::find("claude").unwrap(),
+            &serde_json::to_vec(&host).unwrap(),
+            Event::Before,
+            &|name| (name == review::session_modes::TOKEN_ENV).then(|| token.clone().into()),
+            &crate::diagnostics::Log::disabled(),
+        );
+        assert_permitted(&reply, "claude");
+        let context = reply["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(context.contains("SHIELD_LAUNCH_TOKEN"), "{reply}");
+        assert_eq!(
+            context.contains("Shield conversation reference: session-"),
+            takes_reference,
+            "{reply}"
+        );
+    }
 }
 
 #[test]

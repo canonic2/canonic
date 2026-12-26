@@ -334,8 +334,28 @@ fn explicit_grant_inspection_requires_a_conversation_binding() {
 
     for caller in [&unbound, &other] {
         assert_eq!(show(caller, &json!({})).unwrap()["total"], 0);
-        assert!(matches!(show(caller, &by_id), Err(Error::Missing)));
     }
+    assert!(matches!(show(&other, &by_id), Err(Error::Missing)));
+    // A caller without a conversation learns that, not that the grant is gone.
+    assert!(matches!(
+        show(&unbound, &by_id),
+        Err(Error::Invalid(UNIDENTIFIED))
+    ));
+    let by_reference = json!({"session_ref":reference});
+    for (caller, selection, binding) in [
+        (&unbound, &json!({}), "unavailable"),
+        (&unbound, &by_reference, "session_ref"),
+        (&context, &json!({}), "host-reported"),
+    ] {
+        let shown = show(caller, selection).unwrap();
+        assert_eq!(shown["session_binding"], binding, "{shown}");
+        assert_eq!(
+            shown["next_action"].is_null(),
+            binding != "unavailable",
+            "{shown}"
+        );
+    }
+    assert!(show(&operator, &json!({})).unwrap()["next_action"].is_null());
     assert_eq!(
         show(&operator, &by_id).unwrap()["grant_id"],
         issued["grant_id"]
@@ -352,6 +372,78 @@ fn explicit_grant_inspection_requires_a_conversation_binding() {
     assert!(matches!(
         show(&other, &known_reference),
         Err(Error::Missing)
+    ));
+}
+
+#[test]
+fn grant_inspection_tells_an_unknown_conversation_from_one_without_grants() {
+    let (root, context, reference) = fixture();
+    let unbound = Context {
+        session_id: None,
+        ..context.clone()
+    };
+    let known = json!({"session_ref":reference});
+    let unknown = json!({"session_ref":"session-acme-unknown"});
+    let assert_unknown = |selection: &Value| {
+        let shown = show(&unbound, selection).unwrap();
+        assert_eq!(shown["session_binding"], "unavailable", "{shown}");
+        assert!(UNKNOWN_REFERENCE.ends_with(shown["next_action"].as_str().unwrap()));
+    };
+    for (version, lists_every_grant) in [(1, true), (2, false)] {
+        std::fs::write(
+            crate::layout::config_file(root.path()),
+            format!("schema_version: {version}\npacks: []\n"),
+        )
+        .unwrap();
+        // Legacy grants are listed to every caller, so nothing is missing.
+        let listed = show(&unbound, &json!({})).unwrap();
+        assert_eq!(
+            listed["next_action"].is_null(),
+            lists_every_grant,
+            "{listed}"
+        );
+        let shown = show(&unbound, &known).unwrap();
+        assert_eq!(shown["session_binding"], "session_ref", "{shown}");
+        assert!(shown["next_action"].is_null(), "{shown}");
+        assert_unknown(&unknown);
+        assert!(matches!(
+            show(
+                &unbound,
+                &json!({"session_ref":"session-acme-unknown","grant_id":"acme-grant"})
+            ),
+            Err(Error::Invalid(UNKNOWN_REFERENCE))
+        ));
+    }
+    store(&context)
+        .unwrap()
+        .update_checkpoint(&context, &|| Ok(()), |state| {
+            for session in state.session_grants.contexts.values_mut() {
+                session.created = 0;
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+    assert_unknown(&known);
+}
+
+#[test]
+fn an_identified_conversation_without_an_enrolled_agent_is_not_called_unidentified() {
+    let (_root, context, _) = fixture();
+    let unenrolled = Context {
+        agent: Some("gemini".into()),
+        ..context.clone()
+    };
+    assert!(matches!(
+        policy_reference(&unenrolled, &json!({})),
+        Err(Error::Invalid(UNRECORDED))
+    ));
+    let unidentified = Context {
+        session_id: None,
+        ..context
+    };
+    assert!(matches!(
+        policy_reference(&unidentified, &json!({})),
+        Err(Error::Invalid(UNIDENTIFIED))
     ));
 }
 

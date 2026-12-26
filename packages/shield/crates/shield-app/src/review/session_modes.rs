@@ -564,9 +564,7 @@ fn target(context: &Context, args: &Value) -> Result<(String, String, Option<Str
             (Some(agent), Some(session)) if crate::agents::find(agent).is_some() => {
                 Ok((agent.into(), session.into(), None))
             }
-            _ => Err(Error::Invalid(
-                "session_unavailable: pass the session_ref a Shield hook reported for this session",
-            )),
+            _ => Err(Error::Invalid(super::session_grants::UNIDENTIFIED)),
         },
     }
 }

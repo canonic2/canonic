@@ -108,7 +108,11 @@ pub(in crate::review) fn reference(context: &Context, args: &Value) -> Result<St
         Some(Value::String(reference)) => Ok(reference.clone()),
         Some(_) => Err(Error::Invalid("session_ref must be a string")),
         None => super::capture_reference(context)?.ok_or(Error::Invalid(
-            "session_unavailable: pass the session_ref reported by a native hook",
+            if context.session_id.is_some() {
+                super::UNRECORDED
+            } else {
+                super::UNIDENTIFIED
+            },
         )),
     }
 }
@@ -127,9 +131,7 @@ pub(in crate::review) fn target(
         .find(|(_, session)| {
             session.reference == reference && now < session.created.saturating_add(super::RETAIN)
         })
-        .ok_or(Error::Invalid(
-            "session_unavailable: obtain a current session_ref from a native hook",
-        ))?;
+        .ok_or(Error::Invalid(super::UNKNOWN_REFERENCE))?;
     super::check_binding(authority, context, key, session)?;
     Ok((key.clone(), session.clone()))
 }
