@@ -2,13 +2,13 @@
 //! durable Hub write receives, the project writer locks, and the configured
 //! project view app provisioning uses.
 
-pub(crate) use crate::workspaces::storage::sync;
+pub(crate) use crate::workspaces::storage::{sync, sync_directory};
 #[cfg(unix)]
 use anyhow::Context;
 use anyhow::{Result, bail, ensure};
 use fs2::FileExt;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
@@ -124,10 +124,10 @@ pub(crate) fn try_lease(root: &Path, relative: &Path) -> Result<Option<Lease>> {
         .read(true)
         .write(true)
         .open(path)?;
-    match file.try_lock_exclusive() {
+    match file.try_lock() {
         Ok(()) => Ok(Some(Lease(file))),
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
 

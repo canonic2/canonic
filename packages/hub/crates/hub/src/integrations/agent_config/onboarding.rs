@@ -38,7 +38,21 @@ fn inputs(cli: &Cli, root: &Root) -> Result<Vec<(String, String)>> {
     )
 }
 
+/// Workspaces need a Unix host. Elsewhere setup still creates the project
+/// configuration and publishes, without registering this directory.
+const REGISTERS: bool = cfg!(unix);
+
+/// The registration once setup is applied, for results.
+const OUTCOME: &str = if REGISTERS {
+    "registered"
+} else {
+    "unsupported"
+};
+
 fn registered(root: &Root, project: &workspaces::project::Location) -> Result<Option<String>> {
+    if !REGISTERS {
+        return Ok(None);
+    }
     match workspaces::select_directory(&project.state, root.path.clone()) {
         Ok(id) => Ok(Some(id)),
         Err(error) if error.code == "workspace_selection" && project.linked_checkout.is_none() => {
@@ -87,8 +101,10 @@ impl Plan {
         }))
     }
 
-    pub(super) fn is_project_root(&self) -> bool {
-        self.project_root
+    /// Whether this setup's review covers future managed workspaces: at the
+    /// project root, on a host that has workspaces.
+    pub(super) fn covers_workspaces(&self) -> bool {
+        REGISTERS && self.project_root
     }
 
     /// The folder this setup prepares.
@@ -107,13 +123,18 @@ impl Plan {
     }
 
     pub(crate) fn changes(&self) -> bool {
-        self.create || self.workspace.is_none()
+        self.create || self.registers()
+    }
+
+    /// Whether applying this plan registers the directory as a workspace.
+    fn registers(&self) -> bool {
+        REGISTERS && self.workspace.is_none()
     }
 
     pub(crate) fn review(&self) -> Value {
         json!({"configuration": if self.create { "create" } else { "present" },
             "provider": self.provider,
-            "workspace": if self.workspace.is_some() { "registered" } else { "register" }})
+            "workspace": if self.registers() { "register" } else { OUTCOME }})
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -141,7 +162,7 @@ impl Plan {
         // unchanged project needs no effects and no second registry read.
         if !self.changes() {
             return Ok(
-                json!({"configuration":"present", "workspace":"registered", "workspace_id":self.workspace}),
+                json!({"configuration":"present", "workspace":OUTCOME, "workspace_id":self.workspace}),
             );
         }
         self.validate()?;
@@ -162,7 +183,7 @@ impl Plan {
                 "Workspace registration changed during setup; run setup again".into(),
             ));
         }
-        if selected.is_none() {
+        if REGISTERS && selected.is_none() {
             let mut cli = self.cli.clone();
             cli.root.clone_from(&self.root.path);
             cli.root_explicit = true;
@@ -186,6 +207,6 @@ impl Plan {
             }
             selected = self.workspace()?;
         }
-        Ok(json!({"configuration":"present", "workspace":"registered", "workspace_id": selected}))
+        Ok(json!({"configuration":"present", "workspace":OUTCOME, "workspace_id": selected}))
     }
 }

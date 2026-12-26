@@ -796,7 +796,7 @@ fn approve_workspaces(
     plan: &mut publication::Plan,
     onboarding: Option<&onboarding::Plan>,
 ) -> Result<()> {
-    if onboarding.is_some_and(onboarding::Plan::is_project_root) {
+    if onboarding.is_some_and(onboarding::Plan::covers_workspaces) {
         plan.approve_workspaces()?;
     }
     Ok(())

@@ -9,6 +9,13 @@ use std::fs;
 
 mod shield_decisions;
 
+/// An installation folder; an absolute Windows path names its drive.
+const INSTALLED: &str = if cfg!(windows) {
+    "C:/opt/acme"
+} else {
+    "/opt/acme"
+};
+
 thread_local! {
     static INTERRUPT_AFTER_SOURCE_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static AFTER_NATIVE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -158,7 +165,7 @@ impl Project {
             lock_dir: self.locks.path().canonicalize().unwrap(),
             agent_homes: self.agent_homes.clone(),
             auth_settings: None,
-            installed_hub: Some("/opt/acme/bin/hub".into()),
+            installed_hub: Some(format!("{INSTALLED}/bin/hub").into()),
         }
     }
 
@@ -1245,7 +1252,7 @@ fn inherited_hook_repair_requires_one_template_to_match_event_matcher_and_metada
                 .clone();
             // The second template's command with the first template's event,
             // matcher and metadata is not a configured callback.
-            unrelated["hooks"][0]["command"] = json!("'/opt/acme/acme-guard' audit");
+            unrelated["hooks"][0]["command"] = json!(format!("'{INSTALLED}/acme-guard' audit"));
             groups.push(unrelated);
             p.edit(file, &document.to_string());
         }
@@ -1286,7 +1293,7 @@ fn inherited_hooks_project(foreign: &Value) -> Project {
         let mut document = p.json(file);
         let mut inherited = document["hooks"]["PreToolUse"][0].clone();
         inherited["hooks"][0]["command"] = json!(format!(
-            "'/opt/acme/acme-guard' check --agent {host} --event PreToolUse || exit 2"
+            "'{INSTALLED}/acme-guard' check --agent {host} --event PreToolUse || exit 2"
         ));
         inherited["hooks"]
             .as_array_mut()
@@ -1348,12 +1355,10 @@ fn check_inherited_hook_repair(recover: bool) {
     assert_eq!(full_repair["hook_reconciliation_required"], false);
     let compact = crate::integrations::agent_config::summary::compact(&full_repair);
     assert!(!compact.to_string().contains("acme-private-value"));
-    assert!(p.read(".codex/hooks.json").contains("/opt/acme/acme-guard"));
+    let native = p.read(".codex/hooks.json");
+    assert!(native.contains(&format!("{INSTALLED}/acme-guard")));
     let stale = repair();
-    p.edit(
-        ".codex/hooks.json",
-        &format!("{}\n", p.read(".codex/hooks.json")),
-    );
+    p.edit(".codex/hooks.json", &format!("{native}\n"));
     assert_eq!(
         stale.apply(&p.environment()).unwrap_err().code(),
         "candidate_stale"
@@ -4236,7 +4241,7 @@ fn copilot_hook_repair_removes_inherited_flat_handlers_and_recovers_in_order() {
     let p = copilot_project(COPILOT_SOURCE);
     let before = json!({"hooks":{"preToolUse":[
         {"type":"command","command":"acme-first"},
-        {"type":"command","command":"'/opt/acme/acme-guard' check --agent copilot-cli --event preToolUse","timeoutSec":10},
+        {"type":"command","command":format!("'{INSTALLED}/acme-guard' check --agent copilot-cli --event preToolUse"),"timeoutSec":10},
         {"type":"command","command":"acme-last"}
     ]}});
     p.edit(COPILOT_HOOKS, &before.to_string());
@@ -5521,10 +5526,12 @@ fn skipped_servers_are_excluded_from_inherited_claude_rules_and_withdrawn_when_c
     // A server skipped on Claude (StdioCwd in a local connection) must not
     // trigger inherited Claude permission rule refusals even when
     // .claude/settings.json has a manual allow rule.
-    let cwd_server = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\n  cwd: /opt/acme\n";
+    let cwd_server = format!(
+        "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\n  cwd: {INSTALLED}\n"
+    );
     let project = Project::new(&[
         CONFIG,
-        (".hub/local/mcp/acme.yml", cwd_server),
+        (".hub/local/mcp/acme.yml", &cwd_server),
         (
             ".claude/settings.json",
             &json!({"permissions":{"allow":["mcp__acme"]}}).to_string(),
@@ -5688,6 +5695,10 @@ fn local_overrides_go_straight_into_the_agent_files() {
 }
 
 #[test]
+#[cfg_attr(
+    not(unix),
+    ignore = "the project entry lock is a directory lock, which needs a Unix host"
+)]
 fn another_writer_holding_the_project_refuses_without_changes() {
     let project = Project::new(&[CONFIG, NATIVE]);
     let plan = project.plan(&Selection::default(), false).unwrap();
@@ -6197,15 +6208,15 @@ fn user_scope_login_entries_run_the_installed_hub() {
     home.sync().unwrap();
     assert_eq!(
         home.json(".claude.json")["mcpServers"]["acme"]["headersHelper"],
-        "/opt/acme/bin/hub mcp auth headers"
+        format!("{INSTALLED}/bin/hub mcp auth headers")
     );
     let codex: toml_edit::DocumentMut = home.read(".codex/config.toml").parse().unwrap();
     assert_eq!(
         codex["mcp_servers"]["acme"]["http_headers_helper"].as_str(),
-        Some("/opt/acme/bin/hub mcp auth headers")
+        Some(format!("{INSTALLED}/bin/hub mcp auth headers").as_str())
     );
     let relay = &home.json(".gemini/settings.json")["mcpServers"]["acme"];
-    assert_eq!(relay["command"], "/opt/acme/bin/hub");
+    assert_eq!(relay["command"], format!("{INSTALLED}/bin/hub"));
     assert!(BridgeArgs::is_relay_entry(relay));
 }
 

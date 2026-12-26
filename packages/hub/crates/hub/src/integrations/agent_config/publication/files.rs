@@ -227,7 +227,7 @@ pub(crate) fn write(
         if observed.is_some() {
             std::fs::remove_file(path)?;
             if let Some(parent) = path.parent() {
-                crate::workspaces::storage::sync(&std::fs::File::open(parent)?)?;
+                crate::workspaces::storage::sync_directory(parent)?;
             }
         }
         Ok(())
@@ -283,7 +283,7 @@ pub(super) fn prune(root: &super::Root, effects: &[super::Effect]) -> Result<()>
             match std::fs::remove_dir(path) {
                 Ok(()) => {
                     if let Some(parent) = path.parent() {
-                        crate::workspaces::storage::sync(&std::fs::File::open(parent)?)?;
+                        crate::workspaces::storage::sync_directory(parent)?;
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

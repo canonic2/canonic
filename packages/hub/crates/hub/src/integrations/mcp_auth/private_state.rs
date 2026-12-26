@@ -99,8 +99,7 @@ pub(super) fn write_observed<T: Serialize>(
         fs::rename(&temporary, path)?;
         checkpoint("publication_renamed")?;
         checkpoint("publication_directory_syncing")?;
-        #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
+        crate::integrations::mcp_project::sync_directory(parent)?;
         checkpoint("publication_directory_synced")?;
         Ok(())
     })();

@@ -14,7 +14,7 @@
 //! rewritten. A torn final line, from a crash during an append, is ignored.
 
 use super::portability::{self, Stored};
-use super::{Error, Result, atomic, directory, options, regular, sync};
+use super::{Error, Result, atomic, directory, options, regular, sync, sync_directory};
 use crate::execution::graph::{Execution, Instance};
 use crate::execution::process::model::{Plan, Run};
 use crate::workspaces::manager::control::{Action, Record};
@@ -24,7 +24,7 @@ use crate::workspaces::model::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -281,7 +281,7 @@ pub(crate) fn append(
         Ok(_) => false,
     };
     let mut options = options();
-    options.read(true).append(true).create(true);
+    options.read(true).write(true).create(true).truncate(false);
     // Never follow a link put where the segment goes.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NOFOLLOW);
@@ -293,11 +293,12 @@ pub(crate) fn append(
     if whole < file.metadata()?.len() {
         file.set_len(whole)?;
     }
+    file.seek(SeekFrom::Start(whole))?;
     file.write_all(&bytes)?;
     sync(&file)?;
     // A new segment's name is durable before the registry refers to it.
     if created {
-        sync(&std::fs::File::open(&folder)?)?;
+        sync_directory(&folder)?;
     }
     Ok(())
 }
@@ -320,7 +321,6 @@ fn private_file(metadata: &std::fs::Metadata) -> Result<()> {
 /// The length of `file` up to the end of its last complete line, read from
 /// the end so a segment of any size costs only its torn tail.
 fn whole_lines(file: &mut std::fs::File) -> Result<u64> {
-    use std::io::{Read, Seek, SeekFrom};
     let mut end = file.metadata()?.len();
     let mut chunk = vec![0; 64 * 1024];
     while end > 0 {

@@ -293,7 +293,7 @@ impl Engine {
             git::absent(&intent.destination)?;
             std::fs::create_dir(&intent.destination)?;
             let directory = storage::binding(&intent.destination)?;
-            storage::sync(&std::fs::File::open(&intent.parent.path)?)?;
+            storage::sync_directory(&intent.parent.path)?;
             // A crash before this commit leaves an ambiguous existing path and refuses adoption.
             self.git_checkpoint(operation, |saved| {
                 saved.checkout = directory.clone();

@@ -314,8 +314,7 @@ fn save(root: &Path, ledger: &Ledger) -> Result<(), RpcError> {
     let bytes = serde_json::to_vec(ledger).map_err(|_| unavailable())?;
     mcp_project::publish_bounded(root, Path::new(FILE), &bytes, true, BYTES)
         .map_err(|_| unavailable())?;
-    mcp_project::sync(&std::fs::File::open(root.join(".hub/local")).map_err(|_| unavailable())?)
-        .map_err(|_| unavailable())
+    mcp_project::sync_directory(&root.join(".hub/local")).map_err(|_| unavailable())
 }
 
 impl Record {

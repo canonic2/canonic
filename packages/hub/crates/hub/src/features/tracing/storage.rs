@@ -4,11 +4,10 @@ use super::settings;
 use super::{Coverage, Tags, Tokens, derived_id, model_id};
 use super::{Kind, Outcome, Source, Span, VERSION};
 use crate::workspaces::{Error, Result, model, storage};
-use fs2::FileExt as _;
 #[cfg(any(target_os = "macos", test))]
 use std::time::Instant;
 use std::{
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
@@ -348,11 +347,10 @@ impl Store {
             Self::lock_before(&lock, deadline)?;
         } else if wait {
             fs2::FileExt::lock_exclusive(&lock)?;
-        } else if let Err(error) = lock.try_lock_exclusive() {
-            return Err(if error.kind() == ErrorKind::WouldBlock {
-                busy()
-            } else {
-                error.into()
+        } else if let Err(error) = lock.try_lock() {
+            return Err(match error {
+                TryLockError::WouldBlock => busy(),
+                TryLockError::Error(error) => error.into(),
             });
         }
         Ok(Some(Self { path, _lock: lock }))
@@ -362,10 +360,10 @@ impl Store {
     fn lock_before(lock: &File, deadline: std::time::Instant) -> Result<()> {
         let mut pause = std::time::Duration::from_millis(1);
         loop {
-            match lock.try_lock_exclusive() {
+            match lock.try_lock() {
                 Ok(()) => return Ok(()),
-                Err(error) if error.kind() != ErrorKind::WouldBlock => return Err(error.into()),
-                Err(_) => {}
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(error.into()),
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
@@ -458,7 +456,7 @@ impl Store {
     #[cfg(any(unix, test))]
     pub(super) fn lease(&self, id: &str) -> Result<File> {
         let file = lock_file(&self.path.join(format!("{id}.lease")), true)?;
-        file.try_lock_exclusive()
+        file.try_lock()
             .map_err(|_| Error::new("trace_busy", "This trace span is active"))?;
         Ok(file)
     }
@@ -472,15 +470,15 @@ impl Store {
             return Ok(false);
         }
         let lease = lock_file(&path, false)?;
-        match lease.try_lock_exclusive() {
+        match lease.try_lock() {
             Ok(()) => {
                 #[cfg(target_os = "macos")]
                 return super::native_sessions::active(self, id);
                 #[cfg(not(target_os = "macos"))]
                 Ok(false)
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(true),
-            Err(error) => Err(error.into()),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error.into()),
         }
     }
 
@@ -551,7 +549,7 @@ impl Store {
         }
         if apply {
             self.prune_indexes(retained, unknown)?;
-            storage::sync(&File::open(&self.path)?)?;
+            storage::sync_directory(&self.path)?;
         }
         Ok(count)
     }

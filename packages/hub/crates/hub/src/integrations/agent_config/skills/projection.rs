@@ -258,21 +258,11 @@ fn instance(
                     "selected native files exceed 128 MiB",
                 ));
             }
-            let destination = base.join(&path);
-            let destination = destination
-                .strip_prefix(&root.path)
-                .unwrap_or(&destination)
-                .to_string_lossy()
-                .into_owned();
+            let destination = root.destination(&base.join(&path));
             Ok(Desired {
                 catalog_agent: None,
                 hook_template: None,
-                bundle_root: Some(
-                    base.strip_prefix(&root.path)
-                        .unwrap_or(&base)
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
+                bundle_root: Some(root.destination(&base)),
                 entry: EntryKey {
                     destination,
                     key: Vec::new(),

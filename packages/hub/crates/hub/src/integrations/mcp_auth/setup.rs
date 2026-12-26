@@ -981,8 +981,7 @@ fn agents(args: &AuthSetup, location: &Location, mode: &Mode) -> Result<(Vec<Cli
 }
 
 fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| executable(&dir.join(name))))
+    canonic_agent_kit::on_path(name, &canonic_agent_kit::search_path())
 }
 
 fn valid_key(key: &str) -> bool {

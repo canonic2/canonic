@@ -7,7 +7,7 @@ use super::{
     Error, Result,
     discovery::{self, State},
     layout::{self, Root, Scope},
-    model,
+    model, sources,
 };
 use crate::integrations::mcp_project;
 use serde_json::{Value, json};
@@ -112,9 +112,9 @@ impl Plan {
 
     /// The files creation writes, for the setup review.
     pub(crate) fn review(&self) -> Value {
-        let mut files = vec![self.root.config()];
+        let mut files = vec![sources::name(&self.root.config())];
         if self.ignore.is_some() {
-            files.push(self.root.ignore());
+            files.push(sources::name(&self.root.ignore()));
         }
         json!({"root": self.root.path, "files": files})
     }

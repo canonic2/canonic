@@ -698,13 +698,19 @@ fn unsafe_path_catches_reserved_skill_folder_name_and_output_escapes_controls() 
 
 #[test]
 fn relative_project_root_reports_broken_link_not_escape() {
-    let temp = TempDir::new().unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    // No relative path connects two Windows drives, so stay on this one.
+    let temp = if cfg!(windows) {
+        TempDir::new_in(&cwd)
+    } else {
+        TempDir::new()
+    }
+    .unwrap();
     write(
         temp.path(),
         "AGENTS.md",
         "# Guide\n\n[missing](missing.md)\n",
     );
-    let cwd = std::env::current_dir().unwrap();
     let rel_temp = temp.path().strip_prefix(&cwd).map_or_else(
         |_| {
             // Build a relative path from cwd to temp via `..` components.

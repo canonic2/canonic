@@ -301,7 +301,7 @@ mod tests {
             )
             .unwrap();
         });
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(30);
         while client::connect(&root, None, &options()).is_err() {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(10));

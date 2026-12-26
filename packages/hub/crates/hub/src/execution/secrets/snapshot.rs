@@ -313,7 +313,7 @@ fn stage_key(directory: &Path) -> Result<ring::hmac::Key> {
         pending.write_all(&*key)?;
         storage::sync(pending.as_file())?;
         match pending.persist_noclobber(&path) {
-            Ok(_) => storage::sync(&fs::File::open(path.parent().ok_or_else(unavailable)?)?)?,
+            Ok(_) => storage::sync_directory(path.parent().ok_or_else(unavailable)?)?,
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(_) => return Err(unavailable()),
         }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, BinaryHeap},
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
     time::SystemTime,
@@ -312,14 +312,14 @@ impl Store {
                 }
             }
         }
-        storage::sync(&File::open(&self.path)?)?;
+        storage::sync_directory(&self.path)?;
         fs::remove_file(self.record(id))?;
-        storage::sync(&File::open(self.records())?)?;
+        storage::sync_directory(&self.records())?;
         // An unusable sidecar cannot make a committed deletion fail. It is
         // invisible to discovery once the authoritative filename is gone.
         let _ = remove_if_present(&self.index(id));
         remove_if_present(&self.lease_path(id))?;
-        storage::sync(&File::open(&self.path)?)?;
+        storage::sync_directory(&self.path)?;
         Ok(())
     }
 }
@@ -667,10 +667,10 @@ impl Unavailable {
 }
 
 fn exclusive(file: &File) -> Result<bool> {
-    match fs2::FileExt::try_lock_exclusive(file) {
+    match file.try_lock() {
         Ok(()) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(false),
-        Err(error) => Err(error.into()),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
 

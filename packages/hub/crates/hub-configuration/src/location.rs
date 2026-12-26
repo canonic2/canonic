@@ -60,11 +60,15 @@ impl Location {
     }
 }
 
-fn label(checkout: &Path, path: &Path) -> String {
-    path.strip_prefix(checkout)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
+/// `path` as diagnostics and records name it: relative to `checkout` with `/`
+/// between folders on every host when it is inside, otherwise as given.
+#[must_use]
+pub fn label(checkout: &Path, path: &Path) -> String {
+    match path.strip_prefix(checkout) {
+        Ok(relative) if cfg!(windows) => relative.to_string_lossy().replace('\\', "/"),
+        Ok(relative) => relative.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
 }
 
 /// The configuration of `checkout`: the explicit file when given, which must

@@ -348,7 +348,7 @@ fn release_markers(leases: &BTreeMap<String, PortLease>, confirmed: bool) -> Vec
                 ));
             }
             fs::remove_file(file)?;
-            storage::sync(&File::open(&directory.path)?)?;
+            storage::sync_directory(&directory.path)?;
             Ok(())
         })();
         if let Err(error) = outcome {

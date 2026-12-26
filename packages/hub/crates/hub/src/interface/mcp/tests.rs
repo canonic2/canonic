@@ -1007,7 +1007,8 @@ fn configuration_paths_must_be_absolute_and_reach_the_command() {
             commands::conflict(tool, &relative).is_some_and(|message| message.contains("absolute")),
             "{tool}"
         );
-        assert!(commands::conflict(tool, &json!({field: "/acme/hub.yml"})).is_none());
+        let absolute = std::env::temp_dir().join("hub.yml");
+        assert!(commands::conflict(tool, &json!({field: absolute})).is_none());
     }
     let catalog = catalog::catalog().unwrap();
     for tool in [
@@ -1149,8 +1150,18 @@ fn declined_and_unavailable_confirmations_change_nothing_and_name_the_terminal_c
         root: PathBuf::from("/tmp/acme-server"),
         ..cli()
     });
-    let confirmed = server.cli(&json!({"project":"/tmp/Acme's workspace/$(project)"}));
-    let prefix = "hub --project '/tmp/Acme'\\''s workspace/$(project)'";
+    let (project, prefix) = if cfg!(windows) {
+        (
+            r"C:\tmp\Acme's workspace\$(project)",
+            r"hub --project 'C:\tmp\Acme'\''s workspace\$(project)'",
+        )
+    } else {
+        (
+            "/tmp/Acme's workspace/$(project)",
+            r"hub --project '/tmp/Acme'\''s workspace/$(project)'",
+        )
+    };
+    let confirmed = server.cli(&json!({"project":project}));
     let declined = confirmation::decide(
         "workspace_data_reset",
         &json!({"workspace":"acme"}),

@@ -16,6 +16,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
+mod windows;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_mins(1);
 
@@ -41,6 +44,8 @@ impl Connections {
         let open = std::mem::take(&mut *self.open.lock().unwrap_or_else(PoisonError::into_inner));
         for stream in open.values() {
             let _ = stream.shutdown(Shutdown::Both);
+            #[cfg(windows)]
+            windows::cancel(stream);
         }
     }
 
@@ -53,10 +58,7 @@ impl Connections {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         // Checked under the lock so `close` cannot miss a connection.
         if self.is_closed() {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "bridge closed",
-            ));
+            return Err(closed());
         }
         open.insert(id, stream.try_clone()?);
         Ok(Registration {
@@ -66,9 +68,25 @@ impl Connections {
     }
 }
 
+fn closed() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "bridge closed")
+}
+
 pub(super) struct Registration {
     owner: Arc<Connections>,
     id: u64,
+}
+
+impl Registration {
+    /// The cause of a failed read. Windows reports the read that closing the
+    /// bridge cancelled as a timeout.
+    fn cause(&self, error: io::Error) -> io::Error {
+        if error.kind() == io::ErrorKind::TimedOut && self.owner.is_closed() {
+            closed()
+        } else {
+            error
+        }
+    }
 }
 
 impl Drop for Registration {
@@ -166,13 +184,14 @@ impl Client {
             stream.write_all(body)?;
         }
         stream.flush()?;
-        let response = http1::read(BufReader::new(stream), method)?;
+        let response = http1::read(BufReader::new(stream), method)
+            .map_err(|error| registration.cause(error))?;
         Ok(Response {
             status: response.status,
             headers: response.headers,
             body: Body {
                 decoded: response.body,
-                _registration: registration,
+                registration,
             },
         })
     }
@@ -237,12 +256,14 @@ impl Response {
 
 pub(crate) struct Body {
     decoded: http1::Body<BufReader<Box<dyn Stream>>>,
-    _registration: Registration,
+    registration: Registration,
 }
 
 impl Read for Body {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.decoded.read(buffer)
+        self.decoded
+            .read(buffer)
+            .map_err(|error| self.registration.cause(error))
     }
 }
 
@@ -251,6 +272,8 @@ mod tests {
     use super::*;
     use std::{io::BufRead, net::TcpListener, thread};
 
+    /// Answers one request with the body `{}`, once it has all arrived: Windows
+    /// resets a connection closed with unread data.
     fn serve_once(response: &'static [u8]) -> (url::Url, thread::JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = url::Url::parse(&format!(
@@ -262,8 +285,9 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = Vec::new();
             let mut buffer = [0; 4096];
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            while !request.ends_with(b"\r\n\r\n{}") {
                 let read = stream.read(&mut buffer).unwrap();
+                assert_ne!(read, 0);
                 request.extend_from_slice(&buffer[..read]);
             }
             stream.write_all(response).unwrap();

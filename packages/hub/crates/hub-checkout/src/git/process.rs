@@ -14,8 +14,9 @@ pub struct Git {
 
 impl Git {
     pub fn installed() -> Result<Self> {
+        let name = format!("git{}", std::env::consts::EXE_SUFFIX);
         let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|path| path.join("git"))
+            .map(|path| path.join(&name))
             .find(|path| path.is_file())
             .ok_or_else(|| {
                 Error::new(

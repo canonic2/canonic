@@ -60,7 +60,7 @@ jobs:
     with:
       package: hub
       test-target: integration
-      tests: test(/^cli::(windows_cli_|explicit_target_usage_and_legacy_launch_refusals_are_discoverable|help_lists_available_commands)/)
+      tests: kind(lib) | test(/^cli::(windows_cli_|explicit_target_usage_and_legacy_launch_refusals_are_discoverable|help_lists_available_commands)/)
 
   # macOS runners are scarce and billed per minute. The macOS job is CI's only
   # macOS build of Hub and its path dependencies, so a pull request skips it

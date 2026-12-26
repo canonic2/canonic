@@ -13,6 +13,12 @@ priority = 50
 filter = 'test(=workspaces::runtime::compose::compose_startup_timeout_allows_slow_health_dependencies)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# These encode payloads near the state limits, which takes minutes of CPU in an
+# unoptimized build on a slow host.
+[[profile.default.overrides]]
+filter = 'test(=integrations::agent_config::publication::tests::publication_state_larger_than_a_source_remains_readable_and_repairable) | test(=integrations::agent_config::publication::tests::skill_state_keeps_digest_receipts_and_refuses_oversized_recovery_before_review) | test(=integrations::agent_setup::tests::publication_failure_reports_completed_and_pending_agents)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 # This opt-in fixture crosses the former five-minute prompt expiry.
 [[profile.default.overrides]]
 filter = 'test(=workspaces::mcp::human_input::human_input_lifetime_hub_answers_after_the_former_five_minute_limit)'

@@ -245,7 +245,7 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-struct Request {
+pub(crate) struct Request {
     method: String,
     path: String,
     query: HashMap<String, String>,
@@ -253,7 +253,7 @@ struct Request {
     body: Vec<u8>,
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Request> {
+pub(crate) fn read_request(stream: &mut TcpStream) -> Option<Request> {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .ok()?;

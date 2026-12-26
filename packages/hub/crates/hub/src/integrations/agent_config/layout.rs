@@ -130,6 +130,22 @@ impl Root {
         self.mcp(layer).join(format!("{id}.yml"))
     }
 
+    /// The name receipts, journals and reviews give the native file at `path`:
+    /// relative inside the root, otherwise absolute. Project names use `/` on
+    /// every host, as the host catalog's project files do, so one file never
+    /// has two names. User names keep the host's spelling, which existing
+    /// receipts hold.
+    pub(crate) fn destination(&self, path: &Path) -> String {
+        match self.scope {
+            Scope::Project => crate::features::configuration::location::label(&self.path, path),
+            Scope::User => path
+                .strip_prefix(&self.path)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+
     /// What reviews report: the selected marker and default markers that
     /// exist but were not selected.
     pub(crate) fn sources_view(&self) -> serde_json::Value {
@@ -142,7 +158,7 @@ impl Root {
                     && self.path.join(default).symlink_metadata().is_ok()
             })
             .collect();
-        serde_json::json!({"marker": marker, "shadowed": shadowed})
+        serde_json::json!({"marker": super::sources::name(&marker), "shadowed": shadowed})
     }
 }
 

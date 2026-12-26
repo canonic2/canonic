@@ -165,7 +165,12 @@ fn codex_launches_trust_a_workspace_checkout_the_user_or_hubs_record_vouches_for
     };
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("acme");
-    let checkout = folder.path().join(r#"acme "api" 'b'"#);
+    // Windows forbids double quotes in file names.
+    let checkout = folder.path().join(if cfg!(windows) {
+        "acme api 'b'"
+    } else {
+        r#"acme "api" 'b'"#
+    });
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&checkout).unwrap();
     let home = folder.path().join("codex-home");

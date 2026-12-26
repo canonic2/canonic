@@ -602,7 +602,17 @@ fn record_repairs(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    /// Whether `candidate`, written with Unix paths, matches as this host
+    /// spells it. An absolute Windows path names its drive.
+    fn matches(template: &str, candidate: &str, executable: &str) -> bool {
+        let candidate = if cfg!(windows) {
+            candidate.replace("'/", "'C:/")
+        } else {
+            candidate.to_owned()
+        };
+        super::matches(template, &candidate, executable)
+    }
+
     #[test]
     fn inherited_template_matching_preserves_neighboring_commands_and_flags() {
         let template = "{command} hook --project {project} --agent codex || exit 2";

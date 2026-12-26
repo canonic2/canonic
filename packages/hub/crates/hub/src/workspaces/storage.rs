@@ -38,9 +38,9 @@ pub(crate) use canonic_hub_foundation::filesystem::{
     binding, entry_identity, identity, matches_identity, verify,
 };
 
-/// Flushes a file, or a directory opened as one, through the filesystem to the
-/// drive before a later rename or commit depends on it. Every durable write in
-/// Hub goes through this function. On macOS this is `fsync`, not
+/// Flushes a file through the filesystem to the drive before a later rename or
+/// commit depends on it. Every durable write in Hub goes through this function;
+/// [`sync_directory`] flushes a directory. On macOS this is `fsync`, not
 /// the `F_FULLFSYNC` that `File::sync_all` issues: that also empties the
 /// drive's write cache and waits behind every other process's flush.
 pub(crate) fn sync(file: &File) -> std::io::Result<()> {
@@ -54,6 +54,21 @@ pub(crate) fn sync(file: &File) -> std::io::Result<()> {
     }
 }
 
+/// Makes the entries of the directory at `path` durable after one was created,
+/// renamed or removed. Windows refuses to open a directory as a file and has no
+/// equivalent flush, so there this does nothing.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only Unix syncs the directory")
+)]
+pub(crate) fn sync_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    sync(&File::open(path)?)?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 pub(crate) fn directory(path: &Path) -> Result<()> {
     let builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -64,22 +79,20 @@ pub(crate) fn directory(path: &Path) -> Result<()> {
     };
     match builder.create(path) {
         Ok(()) => {
-            sync(&File::open(path.parent().ok_or_else(|| {
-                Error::new("data_root", "directory has no parent")
-            })?)?)?;
+            sync_directory(
+                path.parent()
+                    .ok_or_else(|| Error::new("data_root", "directory has no parent"))?,
+            )?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(Error::io("create", path, &error)),
     }
-    identity(path)?;
+    // Refuses a macOS volume without a persistent ID. Windows has no native
+    // directory identity to read.
     #[cfg(unix)]
-    if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
-        return Err(Error::new(
-            "private_permissions",
-            "Hub-owned directories must have mode 0700",
-        ));
-    }
-    sync(&File::open(path)?)?;
+    identity(path)?;
+    private_directory(path)?;
+    sync_directory(path)?;
     Ok(())
 }
 
@@ -173,10 +186,10 @@ pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         Err(error) => return Err(error.into()),
     }
     fs::rename(&next, path)?;
-    #[cfg(unix)]
-    sync(&File::open(path.parent().ok_or_else(|| {
-        Error::new("state_path", "missing parent")
-    })?)?)?;
+    sync_directory(
+        path.parent()
+            .ok_or_else(|| Error::new("state_path", "missing parent"))?,
+    )?;
     Ok(())
 }
 

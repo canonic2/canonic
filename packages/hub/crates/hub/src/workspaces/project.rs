@@ -294,8 +294,7 @@ pub(crate) fn link(
         }
         Err(error) => return Err(error.into()),
     }
-    #[cfg(unix)]
-    storage::sync(&std::fs::File::open(checkout.join(".hub/local"))?)?;
+    storage::sync_directory(&checkout.join(".hub/local"))?;
     Ok(())
 }
 

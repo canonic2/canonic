@@ -1668,9 +1668,10 @@ mod tests {
             "/acme/.config/hub/config.yml",
             "setup",
         ]);
+        // Windows resolves a path without a drive against the folder's drive.
         assert_eq!(
-            cli.agent_config.as_deref(),
-            Some(std::path::Path::new("/acme/.config/hub/config.yml"))
+            cli.agent_config,
+            Some(std::path::absolute("/acme/.config/hub/config.yml").unwrap())
         );
         // The shell shortcut keeps them as global options.
         let cli = parse(&["hub", "--config", "ci/hub.yml", "-w", "acme", "--", "make"]);

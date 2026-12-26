@@ -1565,7 +1565,7 @@ fn creation_settings(
     Ok((settings.unwrap_or_default(), uses_gate))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn default_checkout(
     root: &Path,
     config: Option<&Path>,
