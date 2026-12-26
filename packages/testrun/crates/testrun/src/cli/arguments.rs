@@ -403,8 +403,10 @@ pub enum Action {
     ///
     /// A program --target takes exactly one condition as a JSON object, such
     /// as '{"text":"Ready"}', '{"idleMs":500}', '{"exit":0}' or
-    /// '{"message":"notifications/progress"}', and waits up to 600000 ms. Add
-    /// "cursor" with an earlier nextCursor to get only the output after it.
+    /// '{"message":"notifications/progress"}', and waits up to 600000 ms. It
+    /// returns the newest output that no earlier result returned. Add "cursor"
+    /// with an earlier nextCursor to get the output after it, "limit" to
+    /// return fewer bytes, or "compact":true to leave out repeated output.
     Wait {
         conditions: String,
         #[arg(long, default_value = "10000", value_parser = clap::value_parser!(u64).range(0..=600000))]

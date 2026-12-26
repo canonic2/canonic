@@ -1432,7 +1432,12 @@ impl Runner<'_> {
         };
         let timeout = within.unwrap_or(WAIT_TIMEOUT).min(self.remaining());
         let observation = session
-            .wait(&wait, timeout, None)
+            .wait(
+                &wait,
+                timeout,
+                None,
+                crate::program::transcript::READ_DEFAULT,
+            )
             .await
             .map_err(|error| self.failure(line, error.message))?;
         if observation["outcome"] != "settled" {

@@ -163,8 +163,20 @@ pub(crate) struct Shared {
 
 pub(crate) struct State {
     pub(crate) transcript: Transcript,
+    /// The position after the newest output any result returned. It belongs
+    /// to the program, not to a client, because each CLI call is a new client.
+    returned: u64,
     pub(crate) exit: Option<Exit>,
     pub(crate) last_output: Instant,
+}
+
+impl State {
+    /// Reads output that a result returns.
+    fn read_for_result(&mut self, after: u64, limit: usize) -> transcript::Read {
+        let read = self.transcript.read(after, limit);
+        self.returned = self.returned.max(read.next);
+        read
+    }
 }
 
 impl Shared {
@@ -172,6 +184,7 @@ impl Shared {
         Arc::new(Self {
             state: Mutex::new(State {
                 transcript: Transcript::default(),
+                returned: 1,
                 exit: None,
                 last_output: Instant::now(),
             }),
@@ -689,19 +702,23 @@ impl Session {
         }
     }
 
-    /// A fresh observation, reading output after `cursor`.
-    pub(crate) fn observe(&self, cursor: Option<&str>, limit: usize) -> Result<Value> {
+    /// A fresh observation with at most `limit` bytes of output.
+    fn observe(&self, output: Output<'_>, limit: usize) -> Result<Value> {
         self.touch();
-        let state = self.shared.lock();
-        let after = match cursor {
-            Some(cursor) => state.transcript.position(&self.id, cursor)?,
-            // Without a cursor, return the most recent output.
-            None => state.transcript.tail_start(limit),
+        let mut state = self.shared.lock();
+        let newest_since = |since: u64| {
+            let newest = state.transcript.tail_start(limit);
+            (newest.max(since), newest > since)
         };
-        let read = state.transcript.read(after, limit);
+        let (after, left_out) = match output {
+            Output::After(cursor) => (state.transcript.position(&self.id, cursor)?, false),
+            Output::Newest => newest_since(1),
+            Output::Unreturned => newest_since(state.returned),
+        };
+        let read = state.read_for_result(after, limit);
         let mut observation = json!({
             "targetId":self.id,"kind":self.kind,"state":self.state_of(&state),
-            "output":{"text":read.text,"entries":read.entries,"truncatedBefore":read.skipped,"more":read.more},
+            "output":{"text":read.text,"entries":read.entries,"truncatedBefore":read.skipped || left_out,"more":read.more},
             "nextCursor":state.transcript.cursor(&self.id, read.next),
             "noOutput":read.entries.is_empty(),
             "exit":state.exit,
@@ -725,12 +742,14 @@ impl Session {
     }
 
     /// Waits inside the server for a condition and returns the matching
-    /// observation.
+    /// observation. Its output starts after `cursor`, or without one where
+    /// earlier results ended.
     pub(crate) async fn wait(
         &self,
         condition: &WaitFor,
         timeout: Duration,
         cursor: Option<&str>,
+        limit: usize,
     ) -> Result<Value> {
         self.touch();
         let deadline = Instant::now() + timeout;
@@ -790,8 +809,8 @@ impl Session {
                 met.then_some(Value::Null)
             }
         };
-        // With a cursor, the output is incremental, as observe returns it.
-        let mut observation = self.observe(cursor, transcript::READ_DEFAULT)?;
+        let output = cursor.map_or(Output::Unreturned, Output::After);
+        let mut observation = self.observe(output, limit)?;
         let (outcome, exit) = {
             let state = self.shared.lock();
             let outcome = match (&matched, &state.exit) {
@@ -874,6 +893,30 @@ impl Session {
     }
 }
 
+/// Which output an observation returns.
+enum Output<'a> {
+    /// Output after an earlier `nextCursor`.
+    After(&'a str),
+    /// The newest output, whether or not a result already returned it.
+    Newest,
+    /// The newest output that no result has returned.
+    Unreturned,
+}
+
+/// Leaves out the output a wait result repeats. A terminal's screen already
+/// shows its output, whose raw bytes grow with every redraw.
+fn compact(observation: &mut Value) {
+    let Some(result) = observation.as_object_mut() else {
+        return;
+    };
+    if let Some(screen) = result.get_mut("screen").and_then(Value::as_object_mut) {
+        screen.remove("styles");
+        result.remove("output");
+    } else if let Some(output) = result.get_mut("output").and_then(Value::as_object_mut) {
+        output.remove("entries");
+    }
+}
+
 fn text_matches(condition: &WaitFor, text: &str) -> bool {
     match condition {
         WaitFor::Text(needle) => text.contains(needle.as_str()),
@@ -914,6 +957,12 @@ fn dimension(value: &Value) -> Result<u16> {
 
 fn signal(action: &Value) -> Result<i32> {
     signal_number(action["signal"].as_str().unwrap_or_default()).map_err(Error::invalid)
+}
+
+fn read_limit(args: &Value) -> usize {
+    args["limit"]
+        .as_u64()
+        .map_or(transcript::READ_DEFAULT, |limit| limit as usize)
 }
 
 fn timeout(action: &Value) -> Duration {
@@ -1059,18 +1108,27 @@ impl Owners {
             }
             "program_observe" => {
                 let session = self.get(&args)?;
-                let limit = args["limit"]
-                    .as_u64()
-                    .map_or(transcript::READ_DEFAULT, |l| l as usize);
-                session.observe(args["cursor"].as_str(), limit)
+                let output = args["cursor"]
+                    .as_str()
+                    .map_or(Output::Newest, Output::After);
+                session.observe(output, read_limit(&args))
             }
             "program_wait" => {
                 let session = self.get(&args)?;
                 let condition = WaitFor::from_args(&args)?;
                 let timeout = Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(10_000));
-                session
-                    .wait(&condition, timeout, args["cursor"].as_str())
-                    .await
+                let mut observation = session
+                    .wait(
+                        &condition,
+                        timeout,
+                        args["cursor"].as_str(),
+                        read_limit(&args),
+                    )
+                    .await?;
+                if args["compact"] == true {
+                    compact(&mut observation);
+                }
+                Ok(observation)
             }
             "program_status" => Ok(self.get(&args)?.status()),
             "program_disconnect" => {
@@ -1221,11 +1279,11 @@ impl Session {
         };
         if self.kind == Kind::Command {
             // Read exit and both streams under the same lock, after the pipe pumps settle.
-            let state = self.shared.lock();
+            let mut state = self.shared.lock();
             result["state"] = json!(self.state_of(&state));
-            if let Some(exit) = &state.exit {
-                let read = state.transcript.read(1, 4096);
-                result["exit"] = json!(exit);
+            if state.exit.is_some() {
+                let read = state.read_for_result(1, 4096);
+                result["exit"] = json!(state.exit);
                 result["output"] =
                     json!({"entries":read.entries,"truncatedBefore":read.skipped,"more":read.more});
                 if read.more {

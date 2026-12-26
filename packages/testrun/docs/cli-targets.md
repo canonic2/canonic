@@ -275,6 +275,10 @@ and `Ctrl-`, `Alt-` or `Shift-` prefixes. `type` sends text, `paste` pastes
 (bracketed when the program turned bracketed paste on), `resize 120x40`
 resizes, `signal INT` signals the program
 and `click 'Save'` clicks the first place that text appears on screen.
+On Windows, Testrun leaves a short pause around each pressed key, because
+programs there can take keys that arrive together for a paste. `resize` and
+`signal` don't wait for those keys, so wait for the screen to show their
+effect first.
 
 Failed terminal goals keep an asciinema recording of the session with the
 evidence.
@@ -581,8 +585,26 @@ with `HOME` set elsewhere. `observe`
 returns output since a cursor, or the terminal screen. `wait` waits inside
 Testrun for exactly one of `text`, `regex`, `idleMs`, `exit` or an MCP
 `message` and says whether the program `settled`, is `still_running` or was
-`killed`. It returns the newest output, or with `cursor` set to an earlier
-`nextCursor`, only the output after it.
+`killed`.
+
+A `wait` returns the newest output that no earlier `connect`, `observe` or
+`wait` result returned. Everyone using the target shares that position. To
+read output again, call `observe`, which returns the newest output, or set
+`cursor` to an earlier `nextCursor` to get what follows it. In both tools,
+`truncatedBefore` says older output was left out. Two more fields keep a
+`wait` result small:
+
+- `limit` caps the bytes of output, up to 65536.
+- `compact: true` returns a terminal's screen without styles or raw output,
+  and another program's output text without the separate `entries`.
+
+```console
+$ testrun --target "$TARGET" wait '{"text":"Projects","compact":true}'
+```
+
+A program that was already running when you updated Testrun keeps the `wait`
+behavior of the version that started it. Connect it again to use these
+fields.
 
 When an `act` action is refused, the error names the failed action's `index`,
 the results of the actions before it in `completed`, and whether the failed

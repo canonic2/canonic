@@ -14,6 +14,10 @@ const LOG_LIMIT: usize = 4 * 1024 * 1024;
 /// Default and maximum bytes one observation returns.
 pub(crate) const READ_DEFAULT: usize = 16 * 1024;
 pub(crate) const READ_MAX: usize = 256 * 1024;
+/// Maximum bytes one wait returns. A wait can't be repeated for output it
+/// already returned, so its largest result has to fit one manager reply:
+/// JSON can write a byte as six, and the result holds the output twice.
+pub(crate) const WAIT_MAX: usize = 64 * 1024;
 
 /// Which stream a chunk came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -240,18 +244,21 @@ impl Transcript {
             more,
         }
     }
-    /// The position from which the newest chunks fit in `limit` bytes.
+    /// The position from which the newest output fits in `limit` bytes, at
+    /// most the start of its last character.
     pub(crate) fn tail_start(&self, limit: usize) -> u64 {
-        let mut size = 0;
-        let mut start = self.next;
-        for chunk in self.chunks.iter().rev() {
-            if size + chunk.text.len() > limit && start != self.next {
-                break;
-            }
-            size += chunk.text.len();
-            start = chunk.start;
-        }
-        start
+        let Some(newest) = self.chunks.back() else {
+            return self.next;
+        };
+        let last = newest.start + newest.text.floor_char_boundary(newest.text.len() - 1) as u64;
+        let from = self.next.saturating_sub(limit as u64);
+        let Some(chunk) = self.chunks.get(self.chunk_at(from)) else {
+            return last;
+        };
+        // Only the oldest retained chunk can start after `from`.
+        let offset = usize::try_from(from.saturating_sub(chunk.start)).unwrap_or(usize::MAX);
+        let start = chunk.start + chunk.text.ceil_char_boundary(offset) as u64;
+        start.min(last)
     }
     /// The last `limit` bytes of combined output.
     pub(crate) fn tail(&self, limit: usize) -> String {
@@ -354,6 +361,30 @@ mod tests {
         assert_eq!(read.text.len(), 20);
         assert!(read.more);
         assert_eq!(transcript.tail(15), "567890123456789");
+    }
+
+    /// A read from the tail returns the newest output that fits the limit,
+    /// wherever its chunks begin.
+    #[test]
+    fn a_tail_read_ends_with_the_newest_output() {
+        let mut transcript = Transcript::default();
+        assert_eq!(transcript.tail_start(10), 1);
+        transcript.push(Source::Stdout, b"first");
+        transcript.push(Source::Stdout, "second é".as_bytes());
+        for (limit, expected) in [
+            (100, "firstsecond é"),
+            (11, "stsecond é"),
+            (9, "second é"),
+            (4, "d é"),
+            (3, " é"),
+            // Limits that cut or cannot hold the last character.
+            (2, "é"),
+            (1, "é"),
+        ] {
+            let read = transcript.read(transcript.tail_start(limit), limit);
+            assert_eq!(read.text, expected, "limit {limit}");
+            assert!(!read.more, "limit {limit}");
+        }
     }
 
     /// A chunk larger than the read limit continues at the next cursor

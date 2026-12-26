@@ -38,35 +38,80 @@ fn pty_error(action: &str, error: impl std::fmt::Display) -> Error {
     Error::new("TERMINAL_START", format!("Cannot {action}: {error}"))
 }
 
+/// The least time between a pressed key and the input before and after it.
+///
+/// The Windows console removes paste markers, so a program there takes keys
+/// that arrive together for pasted text, in which Enter confirms nothing.
+/// Programs built on `canonic-tui-kit` join keys up to 30 ms apart.
+const KEY_PAUSE: Option<Duration> = if cfg!(windows) {
+    Some(Duration::from_millis(50))
+} else {
+    None
+};
+
+/// One queued piece of input.
+enum Input {
+    /// Text, a paste, a click or a query reply.
+    Bytes(Vec<u8>),
+    /// The encoded keys of one `press`.
+    Keys(Vec<Vec<u8>>),
+}
+
 /// Input for the PTY, written in order by a dedicated thread.
 ///
-/// A write to the PTY blocks while the program does not read its input.
-/// Callers (async act paths) and the reader thread (query replies) only
-/// queue bytes here, so neither blocks: a blocked caller would hold a Tokio
-/// worker, and a blocked reader would stop draining output, which stalls a
-/// program that writes before it reads and deadlocks it with the writer.
+/// A write to the PTY blocks while the program does not read its input, and
+/// pressed keys can need pauses between them. Callers (async act paths) and
+/// the reader thread (query replies) only queue input here, so neither
+/// blocks: a blocked caller would hold a Tokio worker, and a blocked reader
+/// would stop draining output, which stalls a program that writes before it
+/// reads and deadlocks it with the writer.
 #[derive(Clone)]
-struct Writer(std::sync::mpsc::Sender<Vec<u8>>);
+struct Writer(std::sync::mpsc::Sender<Input>);
 
 impl Writer {
-    fn start(mut pty: Box<dyn Write + Send>) -> std::io::Result<Self> {
-        let (sender, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
+    fn start(pty: Box<dyn Write + Send>) -> std::io::Result<Self> {
+        let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("testrun-terminal-writer".into())
-            .spawn(move || {
-                // Ends when every sender is gone or the terminal closed; dropping
-                // the receiver then makes later sends fail.
-                while let Ok(bytes) = receiver.recv() {
-                    if pty.write_all(&bytes).and_then(|()| pty.flush()).is_err() {
-                        break;
-                    }
-                }
-            })?;
+            .spawn(move || write_loop(pty, receiver, KEY_PAUSE))?;
         Ok(Self(sender))
     }
-    /// Queues `bytes`; fails once the terminal no longer accepts input.
-    fn send(&self, bytes: Vec<u8>) -> bool {
-        self.0.send(bytes).is_ok()
+    /// Queues `input`; fails once the terminal no longer accepts input.
+    fn send(&self, input: Input) -> bool {
+        self.0.send(input).is_ok()
+    }
+}
+
+/// Writes queued input until every sender is gone or the terminal closed;
+/// dropping the receiver in `inputs` then makes later sends fail.
+///
+/// With `key_pause`, each pressed key is its own write, at least that long
+/// after the input before it and before the input after it. Without it, the
+/// keys of one `press` are one write.
+fn write_loop(
+    mut pty: impl Write,
+    inputs: impl IntoIterator<Item = Input>,
+    key_pause: Option<Duration>,
+) {
+    // When the last write ended, and whether it was a pressed key.
+    let mut last: Option<(Instant, bool)> = None;
+    for input in inputs {
+        let (writes, pressed) = match input {
+            Input::Bytes(bytes) => (vec![bytes], false),
+            Input::Keys(keys) if key_pause.is_some() => (keys, true),
+            Input::Keys(keys) => (vec![keys.concat()], true),
+        };
+        for bytes in writes {
+            if let (Some(pause), Some((ended, after_key))) = (key_pause, last)
+                && (pressed || after_key)
+            {
+                std::thread::sleep(pause.saturating_sub(ended.elapsed()));
+            }
+            if pty.write_all(&bytes).and_then(|()| pty.flush()).is_err() {
+                return;
+            }
+            last = Some((Instant::now(), pressed));
+        }
     }
 }
 
@@ -174,29 +219,34 @@ impl Terminal {
     }
 
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<Value> {
+        self.send(Input::Bytes(bytes.to_vec()))?;
+        Ok(json!({"written":bytes.len()}))
+    }
+
+    /// Queues input, never written inline: see `Writer`.
+    fn send(&self, input: Input) -> Result<()> {
         if *self.done.borrow() {
             return Err(Error::new(
                 "PROGRAM_EXITED",
                 "The terminal program has exited",
             ));
         }
-        // Queued, never written inline: see `Writer`.
-        if !self.writer.send(bytes.to_vec()) {
+        if !self.writer.send(input) {
             return Err(Error::new(
                 "PROGRAM_EXITED",
                 "The terminal no longer accepts input",
             ));
         }
-        Ok(json!({"written":bytes.len()}))
+        Ok(())
     }
 
     pub(crate) fn press(&self, keys: &[String]) -> Result<Value> {
         let application = self.lock_parser().screen().application_cursor();
-        let mut bytes = Vec::new();
-        for key in keys {
-            bytes.extend(super::keys::encode(key, application).map_err(Error::invalid)?);
-        }
-        self.write(&bytes)?;
+        let encoded = keys
+            .iter()
+            .map(|key| super::keys::encode(key, application).map_err(Error::invalid))
+            .collect::<Result<_>>()?;
+        self.send(Input::Keys(encoded))?;
         Ok(json!({"keys":keys}))
     }
 
@@ -448,7 +498,7 @@ fn read_loop(
         if !replies.is_empty() {
             // Queued so the reader keeps draining output while input is
             // blocked; see `Writer`.
-            writer.send(replies.concat());
+            writer.send(Input::Bytes(replies.concat()));
         }
         shared.output(Source::Terminal, bytes);
     }
@@ -752,15 +802,131 @@ mod tests {
         assert!(answer(&sgr, screen).is_none());
     }
 
-    #[cfg(unix)]
+    /// Records each write and when it happened.
+    #[derive(Default)]
+    struct Writes(Vec<(Instant, Vec<u8>)>);
+
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push((Instant::now(), bytes.to_vec()));
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Two keys of one press, a paste and a key, as the terminal gets them.
+    fn written(key_pause: Option<Duration>) -> Vec<(Instant, Vec<u8>)> {
+        let inputs = [
+            Input::Keys(vec![b"y".to_vec(), b"\r".to_vec()]),
+            Input::Bytes(b"two\rlines".to_vec()),
+            Input::Keys(vec![b"\r".to_vec()]),
+        ];
+        let mut writes = Writes::default();
+        write_loop(&mut writes, inputs, key_pause);
+        writes.0
+    }
+
+    #[test]
+    fn a_key_pause_separates_each_key_from_other_input() {
+        let pause = Duration::from_millis(10);
+        let writes = written(Some(pause));
+        let bytes: Vec<&[u8]> = writes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+        assert_eq!(bytes, [b"y".as_slice(), b"\r", b"two\rlines", b"\r"]);
+        for pair in writes.windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= pause, "{writes:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_key_pause_one_press_is_one_write() {
+        let writes = written(None);
+        let bytes: Vec<&[u8]> = writes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+        assert_eq!(bytes, [b"y\r".as_slice(), b"two\rlines", b"\r"]);
+    }
+
+    /// A prompt that takes keys arriving together for pasted text accepts the
+    /// Enter of one `press`, and still sees a paste as one.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_press_answers_a_prompt_that_detects_pastes() {
+        let dir = tempfile::tempdir().unwrap();
+        // Joins keys at most 8 ms apart. The calls before `ready` load what the
+        // loop uses, so the first key isn't read late.
+        let script = "$enter = [string][char]13; $yes = $false; \
+            [Threading.Thread]::Sleep(8); $null = [Console]::KeyAvailable; \
+            [Console]::WriteLine('ready'); \
+            while ($true) { \
+                $keys = [string][Console]::ReadKey($true).KeyChar; \
+                [Threading.Thread]::Sleep(8); \
+                while ([Console]::KeyAvailable) { \
+                    $keys += [Console]::ReadKey($true).KeyChar; \
+                    [Threading.Thread]::Sleep(8) \
+                }; \
+                if ($keys.Length -gt 1) { [Console]::WriteLine('pasted ' + $keys.Replace($enter, '/')) } \
+                elseif ($yes -and $keys -eq $enter) { [Console]::WriteLine('answered') }; \
+                $yes = $keys -eq 'y' \
+            }";
+        let powershell = format!(
+            "{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+            std::env::var("SystemRoot").unwrap()
+        );
+        let terminal = Terminal::spawn(
+            prepared(&[&powershell, "-NoProfile", "-Command", script], dir.path()),
+            80,
+            24,
+            super::super::Shared::new(),
+        )
+        .unwrap();
+        let shows = async |text: &str, seconds: u64| {
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+            terminal
+                .shared
+                .until(deadline, |_| terminal.text().contains(text).then_some(()))
+                .await
+                .is_some()
+        };
+        let ready = shows("ready", 60).await;
+        // Such a prompt groups keys by time, so a host that stalls it can join
+        // separate keys or split a paste. One of a few tries has to succeed;
+        // the tests above hold every press to its pauses.
+        let mut answered = false;
+        for _ in 0..5 {
+            terminal.press(&["y".into(), "Enter".into()]).unwrap();
+            answered = shows("answered", 3).await;
+            if answered {
+                break;
+            }
+        }
+        let mut pasted = false;
+        for _ in 0..5 {
+            terminal.paste("yes\nno").unwrap();
+            pasted = shows("pasted yes/no", 3).await;
+            if pasted {
+                break;
+            }
+        }
+        let screen = terminal.text();
+        terminal.stop().await;
+        assert!(ready, "the prompt started: {screen}");
+        assert!(answered, "one press answered the prompt: {screen}");
+        assert!(pasted, "the paste arrived as one: {screen}");
+    }
+
     fn prepared(argv: &[&str], cwd: &std::path::Path) -> Prepared {
+        #[cfg(unix)]
+        let env = [
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            ("TERM".to_owned(), "xterm-256color".to_owned()),
+        ]
+        .into();
+        // PowerShell needs the host's variables to start.
+        #[cfg(windows)]
+        let env = std::env::vars().collect();
         Prepared {
             argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
-            env: [
-                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
-                ("TERM".to_owned(), "xterm-256color".to_owned()),
-            ]
-            .into(),
+            env,
             cwd: cwd.to_path_buf(),
             applied: crate::isolation::Applied {
                 tier: "environment",

@@ -80,6 +80,10 @@ async fn command_sessions_report_exit_and_output() {
         .await
         .unwrap();
     assert_eq!(waited["outcome"], "settled", "{waited}");
+    assert_eq!(
+        waited["noOutput"], true,
+        "connect returned the output: {waited}"
+    );
     let observed = owners
         .call("program_observe", json!({"targetId":id}))
         .await
@@ -192,6 +196,152 @@ async fn terminal_sessions_drive_a_prompt_and_save_a_goal() {
         "{text}"
     );
     crate::goal::markdown::parse(&text, &Default::default()).unwrap();
+}
+
+/// Waits without a cursor return each output once, a compact wait on a
+/// redrawing terminal stays the size of its screen, and neither hides output
+/// from `observe` or an earlier cursor.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_waits_do_not_repeat_output() {
+    let dir = root();
+    let owners = Owners::default();
+    // Each line redraws the screen many times, then shows the line it read.
+    let script = r#"stty -echo; echo ready; while read -r line; do
+  i=0; while [ $i -lt 400 ]; do printf '\033[H\033[2J\033[1mframe %s\033[0m of a redrawing screen\n' $i; i=$((i+1)); done
+  echo "done $line"; done"#;
+    let connected = connect(
+        &owners,
+        json!({"kind":"terminal","program":"/bin/sh","args":["-c",script],"root":dir.path()}),
+    )
+    .await;
+    let id = connected["targetId"].as_str().unwrap().to_owned();
+    let wait = |mut args: Value| {
+        args["targetId"] = json!(id);
+        args["timeoutMs"] = json!(20000);
+        owners.call("program_wait", args)
+    };
+    // The screen shows output just before the transcript records it.
+    let session = owners.get(&json!({"targetId":id})).unwrap();
+    let recorded = async |line: &str| {
+        let line = format!("{line}\r\n");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        session
+            .shared
+            .until(deadline, |state| {
+                String::from_utf8_lossy(&state.transcript.stdout)
+                    .contains(&line)
+                    .then_some(())
+            })
+            .await
+            .expect("the transcript records the line");
+    };
+    let redraw = |line: &str| {
+        owners.call(
+            "program_act",
+            json!({"targetId":id,"actions":[{"action":"type","text":format!("{line}\n")}]}),
+        )
+    };
+    recorded("ready").await;
+    let ready = wait(json!({"text":"ready"})).await.unwrap();
+    assert!(
+        ready["output"]["text"].as_str().unwrap().contains("ready"),
+        "{ready}"
+    );
+    let again = wait(json!({"text":"ready"})).await.unwrap();
+    assert_eq!(again["outcome"], "settled", "{again}");
+    assert_eq!(again["noOutput"], true, "{again}");
+
+    redraw("one").await.unwrap();
+    recorded("done one").await;
+    let limited = wait(json!({"text":"done one","limit":1000})).await.unwrap();
+    assert_eq!(limited["outcome"], "settled", "{limited}");
+    assert_eq!(limited["output"]["truncatedBefore"], true, "{limited}");
+    let text = limited["output"]["text"].as_str().unwrap();
+    assert!(text.contains("done one"), "{text}");
+    assert!(text.len() <= 1000, "{text}");
+    let earlier = again["nextCursor"].as_str().unwrap();
+    let reread = wait(json!({"text":"done one","cursor":earlier}))
+        .await
+        .unwrap();
+    assert!(
+        reread["output"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("frame 0"),
+        "{reread}"
+    );
+
+    redraw("two").await.unwrap();
+    let compact = wait(json!({"text":"done two","compact":true}))
+        .await
+        .unwrap();
+    assert_eq!(compact["matched"], true, "{compact}");
+    assert!(compact["nextCursor"].is_string(), "{compact}");
+    assert!(
+        compact["screen"]["lines"].to_string().contains("done two"),
+        "{compact}"
+    );
+    assert!(compact.get("output").is_none(), "{compact}");
+    assert!(compact["screen"].get("styles").is_none(), "{compact}");
+    recorded("done two").await;
+    let newest = owners
+        .call("program_observe", json!({"targetId":id}))
+        .await
+        .unwrap();
+    assert!(
+        newest["output"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("done two"),
+        "{newest}"
+    );
+    assert_eq!(newest["output"]["truncatedBefore"], true, "{newest}");
+    owners
+        .call("program_disconnect", json!({"targetId":id}))
+        .await
+        .unwrap();
+}
+
+/// A command's text wait still matches output an earlier result returned,
+/// and its compact form keeps the text once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn command_waits_match_returned_output_without_repeating_it() {
+    let dir = root();
+    let owners = Owners::default();
+    let connected = connect(
+        &owners,
+        json!({"kind":"command","program":"/bin/sh","args":["-c","echo first; read line; echo second; read line"],"root":dir.path(),"waitMs":0}),
+    )
+    .await;
+    let id = connected["targetId"].as_str().unwrap().to_owned();
+    let wait = |text: &str| {
+        owners.call(
+            "program_wait",
+            json!({"targetId":id,"text":text,"compact":true,"timeoutMs":20000}),
+        )
+    };
+    let first = wait("first").await.unwrap();
+    assert_eq!(first["output"]["text"], "first\n", "{first}");
+    assert!(first["output"].get("entries").is_none(), "{first}");
+    assert!(first.get("screen").is_none(), "{first}");
+    let again = wait("first").await.unwrap();
+    assert_eq!(again["matched"], true, "{again}");
+    assert_eq!(again["output"]["text"], "", "{again}");
+    owners
+        .call(
+            "program_act",
+            json!({"targetId":id,"actions":[{"action":"type","text":"next\n"}]}),
+        )
+        .await
+        .unwrap();
+    let second = wait("second").await.unwrap();
+    assert_eq!(second["output"]["text"], "second\n", "{second}");
+    owners
+        .call("program_disconnect", json!({"targetId":id}))
+        .await
+        .unwrap();
 }
 
 /// A refused `saveGoal` leaves the target connected and its run root in
