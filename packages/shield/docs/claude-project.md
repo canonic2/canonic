@@ -334,8 +334,9 @@ projects and updates itself, and the rest of the Codex home get no extra access.
 
 Status lists `skills` among the supported working-file categories, `memory` for
 Claude and `runtime_assets` for Codex. Setup's review names the memory and
-plugin access of the agents it configures. Other runtime assets and scratch folders outside
-temporary roots are not automatically discovered.
+plugin access of the agents it configures. Other runtime assets of Claude and
+Codex, and their scratch folders outside temporary roots, are not automatically
+discovered.
 
 ### Shell analysis
 

@@ -310,8 +310,9 @@ fn strictest(findings: impl Iterator<Item = Finding>) -> Finding {
 }
 
 /// Which protected group a submitted path belongs to, for the agent's message:
-/// review state or a cache, the `.shield` folder or its ignore file, a Shield
-/// policy file, or an agent's own configuration folder.
+/// review state or a cache, the root of an approved working folder, the
+/// `.shield` folder or its ignore file, a Shield policy file, or an agent's own
+/// configuration folder.
 pub(super) fn group(submitted: &str, cwd: &Path, guard: Guard<'_>) -> &'static str {
     let path = resolve_existing(&submitted_path(submitted, cwd));
     if user_state_root().is_some_and(|private| path.starts_with(private)) {
@@ -319,7 +320,7 @@ pub(super) fn group(submitted: &str, cwd: &Path, guard: Guard<'_>) -> &'static s
     }
     if guard
         .working_files
-        .is_some_and(|scope| scope.write.contains(&path))
+        .is_some_and(|scope| scope.write.contains(&path) || scope.skills.contains(&path))
     {
         return "working-root";
     }

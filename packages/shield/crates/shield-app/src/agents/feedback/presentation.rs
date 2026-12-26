@@ -54,7 +54,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             let why = match receipt["protected_group"].as_str() {
                 Some("state" | "folder" | "ignore") => "it protects Shield's review history and cache",
                 Some("policy") => "it protects the active policy",
-                Some("working-root") => "it is a temporary or session working-folder root",
+                Some("working-root") => "it is the root of an approved working folder",
                 _ => "it is in the agent's own configuration folder, outside the approved folders",
             };
             format!("Access to `{path}` is restricted because {why}.")
