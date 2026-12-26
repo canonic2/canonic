@@ -29,7 +29,10 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -1154,26 +1157,74 @@ pub fn test_removal_turn(source: &Path) -> Arc<Mutex<()>> {
     removal_turn(source)
 }
 
-/// Waits at most `limit` behind another removal and then reports it busy, for
-/// [`queued`] to repeat.
-fn take_turn(turn: &Mutex<()>, limit: Duration) -> Result<MutexGuard<'_, ()>> {
+/// The scans of one source that wait for their turn in this process.
+fn waiting_scans(source: &Path) -> Arc<AtomicUsize> {
+    static SCANS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<AtomicUsize>>>> = OnceLock::new();
+    let mut scans = SCANS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(scans.entry(source.to_owned()).or_default())
+}
+
+/// One scan counted in [`waiting_scans`] until it is dropped.
+struct WaitingScan<'a>(&'a AtomicUsize);
+
+impl<'a> WaitingScan<'a> {
+    fn new(scans: &'a AtomicUsize) -> Self {
+        scans.fetch_add(1, Ordering::SeqCst);
+        Self(scans)
+    }
+}
+
+impl Drop for WaitingScan<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Waits at most `limit` behind another removal, and while `yields` says that
+/// others go first, then reports it busy, for [`queued`] to repeat.
+fn take_turn(
+    turn: &Mutex<()>,
+    limit: Duration,
+    yields: impl Fn() -> bool,
+) -> Result<MutexGuard<'_, ()>> {
     let deadline = Instant::now() + limit;
     let mut pause = Duration::from_millis(10);
     loop {
-        match turn.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(pause);
-                pause = (pause * 2).min(Duration::from_millis(250));
-            }
-            Err(TryLockError::WouldBlock) => {
-                return Err(Error::new(
-                    SOURCE_BUSY,
-                    "another Gate removal of this main worktree is running; retry after it finishes",
-                ));
+        if !yields() {
+            match turn.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => {}
             }
         }
+        if Instant::now() >= deadline {
+            return Err(Error::new(
+                SOURCE_BUSY,
+                "another Gate removal of this main worktree is running; retry after it finishes",
+            ));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(250));
+    }
+}
+
+/// Waits for `source`'s `turn`. A deletion can take minutes and a removal is
+/// recorded only after its scan, whose caller has a limit, so waiting scans go
+/// before deletions.
+fn queue_turn<'a>(turn: &'a Mutex<()>, source: &Path, deletes: bool) -> Result<MutexGuard<'a, ()>> {
+    let scans = waiting_scans(source);
+    if deletes {
+        // Reports busy soon, so that a removal cancelled while it queues never
+        // starts deleting when its turn comes.
+        take_turn(turn, Duration::from_secs(1), || {
+            scans.load(Ordering::SeqCst) > 0
+        })
+    } else {
+        let _waiting = WaitingScan::new(&scans);
+        take_turn(turn, Duration::from_secs(20), || false)
     }
 }
 
@@ -1198,10 +1249,7 @@ fn removal_report(
         args.extend(["--confirm", digest]);
     }
     let turn = removal_turn(&intent.source.path);
-    // A confirmed removal reports busy soon, so that one cancelled while it
-    // queues never starts deleting when its turn comes.
-    let limit = Duration::from_secs(if confirm.is_some() { 1 } else { 20 });
-    let _turn = take_turn(&turn, limit)?;
+    let _turn = queue_turn(&turn, &intent.source.path, confirm.is_some())?;
     let data = match process::json(
         &intent.executable,
         &intent.source.path,
@@ -1504,8 +1552,8 @@ impl Removal {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, SOURCE_BUSY, queued, removal_turn, take_turn};
-    use std::{path::Path, time::Duration};
+    use super::{Error, SOURCE_BUSY, WaitingScan, queued, removal_turn, take_turn, waiting_scans};
+    use std::{path::Path, sync::atomic::Ordering, time::Duration};
 
     #[test]
     fn removals_of_one_source_take_turns_while_other_sources_proceed() {
@@ -1524,10 +1572,27 @@ mod tests {
     fn a_call_behind_a_running_removal_reports_busy_at_its_limit() {
         let turn = removal_turn(Path::new("/acme/turns/limit"));
         let held = turn.lock().unwrap();
-        let error = take_turn(&turn, Duration::ZERO).unwrap_err();
+        let error = take_turn(&turn, Duration::ZERO, || false).unwrap_err();
         assert_eq!(error.code, "gate_source_busy");
         drop(held);
-        assert!(take_turn(&turn, Duration::ZERO).is_ok());
+        assert!(take_turn(&turn, Duration::ZERO, || false).is_ok());
+    }
+
+    #[test]
+    fn a_deletion_lets_the_waiting_scans_of_its_source_go_first() {
+        let source = Path::new("/acme/turns/scans");
+        let turn = removal_turn(source);
+        let scans = waiting_scans(source);
+        let delete = || take_turn(&turn, Duration::ZERO, || scans.load(Ordering::SeqCst) > 0);
+        let waiting = WaitingScan::new(&scans);
+        assert_eq!(delete().unwrap_err().code, SOURCE_BUSY);
+        assert!(take_turn(&turn, Duration::ZERO, || false).is_ok());
+        assert_eq!(
+            waiting_scans(Path::new("/acme/turns/unrelated")).load(Ordering::SeqCst),
+            0
+        );
+        drop(waiting);
+        assert!(delete().is_ok());
     }
 
     #[test]

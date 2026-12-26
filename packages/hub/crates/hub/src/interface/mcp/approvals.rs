@@ -4,11 +4,18 @@ use super::{confirmation, envelopes, input};
 use crate::interface::cli::Cli;
 use canonic_mcp_kit::{Decision, RequestContext, RpcError, rpc, stdio::Outcome};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 pub(super) enum Action {
-    Command(Box<Cli>),
-    Stop { cli: Box<Cli>, root: PathBuf },
+    /// `started` is when the tool call that runs the command arrived.
+    Command {
+        cli: Box<Cli>,
+        started: Instant,
+    },
+    Stop {
+        cli: Box<Cli>,
+        root: PathBuf,
+    },
     Setup(Box<super::configuration::Setup>),
     CatalogProbe(Box<super::configuration::CatalogProbe>),
 }
@@ -16,16 +23,24 @@ pub(super) enum Action {
 impl Action {
     pub(super) fn cli_mut(&mut self) -> Option<&mut Cli> {
         match self {
-            Self::Command(cli) | Self::Stop { cli, .. } => Some(cli),
+            Self::Command { cli, .. } | Self::Stop { cli, .. } => Some(cli),
             Self::Setup(_) | Self::CatalogProbe(_) => None,
         }
+    }
+
+    /// The action as run by the call that brought the user's answer.
+    pub(super) fn answered_at(mut self, now: Instant) -> Self {
+        if let Self::Command { started, .. } = &mut self {
+            *started = now;
+        }
+        self
     }
 
     pub(super) fn decide(self, name: &str, arguments: &Value, decision: Decision) -> Value {
         match self {
             Self::Setup(setup) => setup.decide(decision),
             Self::CatalogProbe(probe) => probe.decide(decision),
-            Self::Command(cli) | Self::Stop { cli, .. } => {
+            Self::Command { cli, .. } | Self::Stop { cli, .. } => {
                 confirmation::decide(name, arguments, decision, &cli)
             }
         }
@@ -188,7 +203,10 @@ mod tests {
             "process_stop",
             &public(),
             "Stop?",
-            Action::Command(Box::new(super::super::tests::cli())),
+            Action::Command {
+                cli: Box::new(super::super::tests::cli()),
+                started: Instant::now(),
+            },
         )
     }
 
@@ -331,7 +349,10 @@ mod tests {
             "process_stop",
             &public(),
             "Stop?",
-            Action::Command(Box::new(super::super::tests::cli())),
+            Action::Command {
+                cli: Box::new(super::super::tests::cli()),
+                started: Instant::now(),
+            },
         );
         assert!(matches!(outcome, Outcome::Tool(_)));
         let first = ask(&store);
@@ -343,7 +364,10 @@ mod tests {
             "process_stop",
             &public(),
             "Stop?",
-            Action::Command(Box::new(super::super::tests::cli())),
+            Action::Command {
+                cli: Box::new(super::super::tests::cli()),
+                started: Instant::now(),
+            },
         );
         let Outcome::Tool(result) = outcome else {
             panic!("capacity must return a tool error")

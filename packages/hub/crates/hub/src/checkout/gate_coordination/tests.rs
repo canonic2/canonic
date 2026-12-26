@@ -2165,6 +2165,50 @@ fn checkout_gate_removal_after_squash_merge_and_upstream_prune() {
 }
 
 #[test]
+fn gate_removal_deletes_a_squash_merged_branch_the_target_changed_again() {
+    let f = Fixture::new();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (operation, _) = engine
+        .reserve_gate(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &id().unwrap(),
+        )
+        .unwrap();
+    engine
+        .work(&operation.id, &operation.generation_id, true)
+        .unwrap();
+    let entry = f.executable.parent().unwrap().join("entries/review");
+    fs::write(entry.join("feature"), "squashed work").unwrap();
+    git(&entry, &["add", "feature"]);
+    git(&entry, &["commit", "-m", "feature"]);
+    let source = &f.git.source;
+    git(source, &["merge", "--squash", "review"]);
+    git(source, &["commit", "-m", "squash"]);
+    fs::write(source.join("feature"), "revised").unwrap();
+    git(source, &["commit", "-am", "later change"]);
+    // A Gate entry folder is below the root of the worktree it stands for.
+    let root = source.parent().unwrap().to_str().unwrap();
+    git(source, &["config", "core.worktree", root]);
+
+    let result = confirmed_cleanup(
+        &engine,
+        &operation.workspace_id,
+        CleanupSelection {
+            worktree: true,
+            branches: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(result["operation"]["phase"], "succeeded", "{result}");
+    let branch = &result["operation"]["cleanup"]["results"]["branch/0"];
+    assert_eq!(branch["deleted"], 1, "{result}");
+    assert_eq!(git(source, &["for-each-ref", "refs/heads/review"]), "");
+}
+
+#[test]
 fn checkout_gate_already_removed_finishes_as_absent_only_when_gate_lists_nothing() {
     let f = Fixture::new();
     let (engine, workspace) = removed_by_gate_under_an_older_path(&f, false);

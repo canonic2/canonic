@@ -1225,6 +1225,43 @@ mod git {
     }
 
     #[test]
+    fn a_quick_removal_never_mistakes_its_own_admission_for_a_running_shell() {
+        let f = Fixture::new();
+        // Nothing to delete, so forgetting races the end of the admission.
+        for name in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            let workspace = f.attach(name, &f.checkout(name));
+            let plan = clean(&f, &workspace, all(), None).unwrap();
+            let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+            let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+            assert!(done["forget_error"].is_null(), "{done}");
+            assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
+        }
+    }
+
+    #[test]
+    fn a_batch_review_reads_its_shared_snapshot_and_later_reviews_read_live_state() {
+        use crate::workspaces::{manager::transport::Review, request};
+        let f = Fixture::new();
+        f.attach("early", &f.checkout("early"));
+        let snapshot = Arc::new(Engine::inspection(&f.root).unwrap());
+        let later = f.attach("later", &f.checkout("later"));
+        let review = |workspace: &str| {
+            let action = Action::Cleanup {
+                workspace: workspace.into(),
+                selection: all(),
+                confirm: None,
+                request_id: id().unwrap(),
+            };
+            request(&f.root, action, false)
+        };
+        let shared = Review::share(&f.root, &snapshot).unwrap();
+        assert!(review("early").unwrap()["digest"].is_string());
+        assert_eq!(review(&later).unwrap_err().code, "workspace_not_found");
+        drop(shared);
+        assert!(review(&later).unwrap()["digest"].is_string());
+    }
+
+    #[test]
     fn selected_cleanup_can_reset_old_data_after_the_checkout_is_reattached() {
         let f = Fixture::new();
         let checkout = f.checkout("borrowed");

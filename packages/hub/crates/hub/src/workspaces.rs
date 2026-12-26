@@ -160,15 +160,27 @@ pub(crate) fn copy_position(view: &serde_json::Value) -> Option<(u64, u64, &str)
 pub(crate) struct Wait<'a> {
     /// `None` when the limit is beyond the clock's range.
     deadline: Option<std::time::Instant>,
+    /// When following an admitted operation ends, at most `deadline`.
+    follow: Option<std::time::Instant>,
     stopped: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl<'a> Wait<'a> {
     pub(crate) fn new(limit: std::time::Duration, stopped: &'a (dyn Fn() -> bool + Sync)) -> Self {
+        let deadline = std::time::Instant::now().checked_add(limit);
         Self {
-            deadline: std::time::Instant::now().checked_add(limit),
+            deadline,
+            follow: deadline,
             stopped,
         }
+    }
+
+    /// Follows an admitted operation only until `end`. Admission keeps the
+    /// whole limit, so work the user took long to confirm still starts.
+    #[must_use]
+    pub(crate) fn following_until(mut self, end: std::time::Instant) -> Self {
+        self.follow = Some(self.deadline.map_or(end, |deadline| deadline.min(end)));
+        self
     }
 
     /// Refuses to start a deletion nobody waits for any more.
@@ -1065,7 +1077,7 @@ pub(crate) fn command_waiting(
         let deadline = if !cli.json || local {
             None
         } else if let Some(wait) = wait {
-            wait.deadline
+            wait.follow
         } else {
             Some(
                 std::time::Instant::now()
@@ -2128,8 +2140,12 @@ pub(crate) fn select_id(root: &Path, explicit: Option<&str>) -> Result<String> {
     let Some(selector) = explicit else {
         return select(root, None);
     };
-    let state = storage::Store::snapshot(root)?;
-    match crate::execution::coordination::select_workspace(&state, selector) {
+    select_in(&storage::Store::snapshot(root)?, selector)
+}
+
+/// [`select_id`] for an explicit selector in a registry the caller already read.
+pub(crate) fn select_in(state: &model::Registry, selector: &str) -> Result<String> {
+    match crate::execution::coordination::select_workspace(state, selector) {
         Ok(workspace) => Ok(workspace.id),
         Err(_) if state.workspaces.contains_key(selector) => Ok(selector.to_owned()),
         Err(error) => Err(error),

@@ -41,7 +41,13 @@ use canonic_mcp_kit::{
     tool::{ToolCall, preview},
 };
 use serde_json::{Value, json};
-use std::{io::BufReader, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{
+    io::BufReader,
+    path::PathBuf,
+    process::ExitCode,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const READS: usize = 0;
 const CHANGES: usize = 1;
@@ -710,6 +716,7 @@ impl Server {
                     };
                     return Outcome::Tool(envelopes::result(envelope));
                 };
+                let started = Instant::now();
                 match confirmation::step(Cli { command, ..base }, &|cli| {
                     creation::quiet(cli, context, WAIT_MARGIN)
                 }) {
@@ -720,7 +727,7 @@ impl Server {
                                 Err(error) => return Outcome::Method(Err(error)),
                             }
                         } else {
-                            command_result(&cli, context)
+                            command_result(&cli, context, started)
                         }
                     }
                     Step::Done(envelope) => envelope,
@@ -730,7 +737,10 @@ impl Server {
                             arguments,
                             public,
                             message,
-                            approvals::Action::Command(Box::new(confirmed)),
+                            approvals::Action::Command {
+                                cli: Box::new(confirmed),
+                                started,
+                            },
                             context,
                         );
                     }
@@ -915,7 +925,7 @@ impl Server {
             &self.owners,
             &approved.name,
             &approved.arguments,
-            approved.action,
+            approved.action.answered_at(Instant::now()),
             approved.decision,
             context,
         )
@@ -931,8 +941,8 @@ fn complete_confirmation(
     context: &Context,
 ) -> Outcome {
     let result = match action {
-        approvals::Action::Command(cli) if decision == Decision::Accepted => {
-            command_result(&cli, context)
+        approvals::Action::Command { cli, started } if decision == Decision::Accepted => {
+            command_result(&cli, context, started)
         }
         approvals::Action::Stop { cli, root } if decision == Decision::Accepted => {
             executions::stop(owners, &root, &cli, arguments)
@@ -1248,7 +1258,8 @@ fn unknown(name: &str) -> Value {
     )
 }
 
-fn command_result(cli: &Cli, context: &Context) -> Value {
+/// Runs `cli` for the tool call that arrived at `started`.
+fn command_result(cli: &Cli, context: &Context, started: Instant) -> Value {
     #[cfg(unix)]
     if matches!(
         cli.command,
@@ -1281,7 +1292,7 @@ fn command_result(cli: &Cli, context: &Context) -> Value {
         };
     }
     if let Some(wait) = creation::waits(cli) {
-        return creation::call(cli, context, WAIT_MARGIN, wait);
+        return creation::call(cli, context, WAIT_MARGIN, started, wait);
     }
     if creation::removes(cli) {
         return creation::quiet(cli, context, WAIT_MARGIN);
