@@ -1353,13 +1353,15 @@ mod tests {
         assert!(shield_test_support::isolated_home(TEST));
         let root = Path::new(&project);
         let portable = "~/.local/bin/acme-tool";
+        let relative = "./vendor/bin/acme-test";
         let absolute = path_in_home(&std::env::home_dir().unwrap());
         let pack = json!({"schema_version":2,"kind":"pack","id":"acme/git","version":"1.0.0",
         "description":"Decide Git and Acme tool invocations","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},
         "capabilities":["agent-outputs-v1","argument-rules-v1","codex-executable-prefixes-v1",
-                        "codex-home-executable-prefixes-v1","structured-rules-v1"],
-        "codex_executable_prefixes":[["git"],[portable]],
+                        "codex-home-executable-prefixes-v1","codex-relative-executable-prefixes-v1",
+                        "structured-rules-v1"],
+        "codex_executable_prefixes":[["git"],[portable],[relative]],
         "rules":[
             {"id":"commit","decision":"allow",
                 "agents":{"codex":{"prefixes":[["git","-C",".","commit","-m","acme"]]}},
@@ -1398,8 +1400,8 @@ mod tests {
         let preview = setup_preview(root, plan.as_mut()).unwrap();
         assert_eq!(preview["prefix_files_changed"], true, "{preview}");
         let prefixes = preview["codex_prefixes"].as_array().unwrap();
-        assert_eq!(prefixes.len(), 2, "{preview}");
-        for pattern in [json!([["git"]]), json!([[portable]])] {
+        assert_eq!(prefixes.len(), 3, "{preview}");
+        for pattern in [json!([["git"]]), json!([[portable]]), json!([[relative]])] {
             assert!(
                 prefixes.iter().any(|prefix| prefix["pattern"] == pattern),
                 "{preview}"
@@ -1413,8 +1415,12 @@ mod tests {
         let receipt = finish(&context, &meta, plan.as_ref(), None).unwrap();
         assert!(receipt["setup_error"].is_null(), "{receipt}");
         let file = std::fs::read_to_string(path).unwrap();
-        assert_eq!(file.matches("prefix_rule(").count(), 2, "{file}");
+        assert_eq!(file.matches("prefix_rule(").count(), 3, "{file}");
         assert!(file.contains(r#"pattern = ["git"]"#), "{file}");
+        assert!(
+            file.contains(&format!(r#"pattern = ["{relative}"]"#)),
+            "{file}"
+        );
         let quoted = serde_json::to_string(absolute.to_str().unwrap()).unwrap();
         assert!(
             file.contains(&format!(r#"pattern = [["{portable}", {quoted}]]"#)),
@@ -1432,6 +1438,17 @@ mod tests {
             ("git -C . commit -m acme", "allowed", "policy-allow"),
             ("git push", "blocked", "approval-required"),
             ("git log private", "blocked", "policy-deny"),
+            (
+                "./vendor/bin/acme-test --filter one",
+                "blocked",
+                "approval-required",
+            ),
+            // Codex compares tokens literally, so this spelling has no prefix.
+            (
+                "vendor/bin/acme-test --filter one",
+                "allowed",
+                "host-policy",
+            ),
             ("other unclassified", "allowed", "host-policy"),
         ] {
             let receipt = native_receipt(&context, root, source, false);
@@ -1661,13 +1678,9 @@ mod tests {
         let root = assert_fs::TempDir::new().unwrap();
         let bundle = github_fixture("allow", &json!({}));
         let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
-        let setup = || {
-            let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
-            let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
-            let shown = setup_preview(root.path(), plan.as_mut()).unwrap();
-            (meta, plan, shown)
-        };
-        let (meta, plan, _) = setup();
+        let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
+        let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
+        setup_preview(root.path(), plan.as_mut()).unwrap();
         finish(&context, &meta, plan.as_ref(), None).unwrap();
         let path = root.path().join(PREFIX_FILE);
         assert!(path.is_file());
@@ -1680,14 +1693,8 @@ mod tests {
         // retained publication can still warn about Codex's cached grant.
         edited["packs"][0]["overrides"] = json!({"issue-pr-list":"off"});
         std::fs::write(config, edited.to_string()).unwrap();
-        let stale = native_receipt(&context, root.path(), "gh pr list --unknown", true);
-        assert_eq!(stale["code"], "codex-prefix-drift", "{stale}");
-        let (meta, plan, shown) = setup();
-        assert_eq!(shown["prefix_files_changed"], true, "{shown}");
-        assert!(path.is_file());
-        let receipt = finish(&context, &meta, plan.as_ref(), None).unwrap();
-        assert!(receipt["setup_error"].is_null(), "{receipt}");
-        assert!(!path.exists());
+        // Taking prefixes away needs no review: the first request removes the
+        // file, and Codex may still have loaded what it held.
         for (command, code) in [
             ("gh pr list --unknown", "approval-required"),
             ("gh pr status", "host-policy"),
@@ -1695,6 +1702,7 @@ mod tests {
         ] {
             let receipt = native_receipt(&context, root.path(), command, false);
             assert_eq!(receipt["code"], code, "{command}: {receipt}");
+            assert!(!path.exists(), "{command}");
         }
     }
 

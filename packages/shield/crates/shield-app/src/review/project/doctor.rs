@@ -1,7 +1,8 @@
 //! `shield doctor`: status plus additional checks and repair routes.
 //! Probes inspect retained authority without publishing upgrades or cache data.
 use super::{Context, Error, outcome};
-use crate::review::{McpWorkerIssue, project as state, registries};
+use crate::configuration::Evaluator;
+use crate::review::{McpWorkerIssue, integrations, project as state, registries};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,11 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
     current.check_inspection(context)?;
     let meta = state::metadata(&current);
     let mut checks = storage_checks(context);
-    let mut value = state::status_from(context, &current);
+    let policy =
+        crate::review::files::inspected(Path::new(&context.project_root), &current.operator);
+    let evaluator = policy.as_ref().ok().map(|policy| &policy.evaluator);
+    let coverage = integrations::status_with(context, &current, evaluator);
+    let mut value = state::status_covering(context, &current, coverage);
     value["checkpoint_upgrade_pending"] = json!(upgrade_pending);
     let mut problem = |check: &str, detail: String, repair: &str| {
         checks.push(json!({"check":check,"detail":detail,"repair":repair}));
@@ -37,7 +42,7 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
 
     // Requests are decided by the policy files; report whether they load.
     value["policy_files"] =
-        state::policy_files(Path::new(&context.project_root), &current.operator);
+        state::policy_files_report(policy.as_ref().map(|policy| policy.digest.as_str()));
     let files = value["policy_files"].clone();
     if let Some(error) = files["error"].as_str() {
         let repair = state::policy_repair_route(&files).expect("policy error");
@@ -84,21 +89,8 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
         ),
     }
 
-    // Agents run the binary setup registered; another one means hooks and
-    // this command may disagree about the policy format.
-    if let (Ok(binary), Some(registered)) = (std::env::current_exe(), registered_binary(&meta))
-        && canonical(&registered) != canonical(&binary)
-    {
-        problem(
-            "binary",
-            format!(
-                "Registered executable is {}; this CLI is {}. Content identity and compatibility were not inspected.",
-                registered.display(),
-                binary.display()
-            ),
-            &state::agent_setup_route(&value["coverage"]),
-        );
-    }
+    checks.extend(evaluator.into_iter().flat_map(ignored_node_trust_checks));
+    checks.extend(binary_check(&meta, &value["coverage"]));
     if let Some(issue) = &context.mcp_worker_issue {
         checks.push(mcp_worker_check(issue));
     }
@@ -121,6 +113,36 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
     state::inspection_location(context, &mut value);
     state::describe(&mut value, true);
     Ok(value)
+}
+
+/// The custom rules whose Node trust explicit policy ignores, with what
+/// replaces it.
+fn ignored_node_trust_checks(evaluator: &Evaluator) -> Vec<Value> {
+    evaluator
+        .ignored_node_trust()
+        .iter()
+        .map(|rule| {
+            json!({"check":"ignored_node_trust",
+                "detail":format!("Custom rule {rule} sets agents.codex.trust_project_node_scripts or trust_project_node_tests, which explicit policy ignores."),
+                "repair":"Edit the rule with shield rule edit. Replace the setting with trust_execution: true, bound its arguments, such as kind: exact, and set conditions.cwd inside the project."})
+        })
+        .collect()
+}
+
+/// Agents run the binary setup registered; another one means hooks and this
+/// command may disagree about the policy format.
+fn binary_check(meta: &Value, coverage: &Value) -> Option<Value> {
+    let binary = std::env::current_exe().ok()?;
+    let registered = registered_binary(meta)?;
+    (canonical(&registered) != canonical(&binary)).then(|| {
+        json!({"check":"binary",
+            "detail":format!(
+                "Registered executable is {}; this CLI is {}. Content identity and compatibility were not inspected.",
+                registered.display(),
+                binary.display()
+            ),
+            "repair":state::agent_setup_route(coverage)})
+    })
 }
 
 fn mcp_worker_check(issue: &McpWorkerIssue) -> Value {

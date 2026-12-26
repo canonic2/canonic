@@ -87,7 +87,13 @@ fn configuration_lines(value: &Value, output: &mut String) {
 /// Human inspection keeps the inventory and evidence in --json.
 pub(super) fn status(value: &Value, doctor: bool) -> String {
     let mut output = if value["state"] == "configured" {
-        if doctor {
+        if doctor
+            && value["checks"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+        {
+            "Shield is enabled, with configuration issues to review.\n".into()
+        } else if doctor {
             "✓ No configuration issues found.\n".into()
         } else {
             let agents = integrations(&value["coverage"]);
@@ -145,6 +151,12 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
     }
     if doctor {
         output.push_str(&diagnostics(value));
+    } else {
+        output.push_str(&advisories(&value["coverage"]));
+        // Doctor compares even without a cached plan, so only status says this.
+        if crate::review::integrations::uncompared(&value["coverage"]) {
+            let _ = writeln!(output, "Note: {}", crate::review::integrations::UNCOMPARED);
+        }
     }
     if let Some(guidance) = value["next_action"]
         .as_str()
@@ -155,15 +167,22 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
     output
 }
 
+/// What a person can act on although nothing is broken.
+fn advisories(coverage: &Value) -> String {
+    let mut output = String::new();
+    for advisory in coverage["advisories"].as_array().into_iter().flatten() {
+        let _ = writeln!(output, "Note: {}", label(advisory));
+    }
+    output
+}
+
 fn diagnostics(value: &Value) -> String {
     let coverage = &value["coverage"];
     let mut output = String::new();
     for diagnostic in coverage["diagnostics"].as_array().into_iter().flatten() {
         let _ = writeln!(output, "Problem: {}", label(diagnostic));
     }
-    for advisory in coverage["advisories"].as_array().into_iter().flatten() {
-        let _ = writeln!(output, "Note: {}", label(advisory));
-    }
+    output.push_str(&advisories(coverage));
     for check in value["checks"].as_array().into_iter().flatten() {
         // The summary and next action already state these.
         if check["check"] == "policy" && value["policy_files"]["error"].is_string()
@@ -544,6 +563,36 @@ mod tests {
         crate::review::project::describe(&mut value, true);
         assert!(status(&value, true).contains("Git conflict"));
         assert!(value["next"].is_null());
+    }
+
+    #[test]
+    fn status_and_doctor_say_what_waits_and_what_was_not_compared() {
+        use crate::review::integrations::{UNCOMPARED, prefix_rules::UNPUBLISHED};
+        let mut value = json!({"state":"configured","checks":[],"coverage":{
+            "installed_integrations":[],"registered_integrations":[{"agent":"codex"}],
+            "policy_inspection":{"availability":"current"}}});
+        for doctor in [false, true] {
+            assert!(!status(&value, doctor).contains("Note:"));
+        }
+        value["coverage"]["advisories"] = json!([UNPUBLISHED]);
+        for doctor in [false, true] {
+            assert!(status(&value, doctor).contains(&format!("Note: {UNPUBLISHED}\n")));
+        }
+        value["coverage"]["policy_inspection"]["availability"] = json!("unchecked");
+        assert!(status(&value, false).contains(&format!("Note: {UNCOMPARED}\n")));
+        // Doctor must not send a person back to doctor.
+        assert!(!status(&value, true).contains(UNCOMPARED));
+        // Nothing registered means there was nothing to compare.
+        value["coverage"]["registered_integrations"] = json!([]);
+        assert!(!status(&value, false).contains(UNCOMPARED));
+        value["coverage"]["host_integration"] = json!({"agent":"hub"});
+        assert!(status(&value, false).contains(UNCOMPARED));
+
+        assert!(status(&value, true).starts_with("✓ No configuration issues found."));
+        value["checks"] = json!([{"check":"ignored_node_trust","detail":"Acme detail."}]);
+        let text = status(&value, true);
+        assert!(!text.contains('✓'), "{text}");
+        assert!(text.contains("Problem: Acme detail."), "{text}");
     }
 
     #[test]

@@ -1695,7 +1695,7 @@ they cover and passes them to Shield, which decides:
 | Shield's decision | What happens to a covered command |
 | --- | --- |
 | Allow | It runs without a prompt, outside Codex's sandbox. |
-| Ask | Shield refuses it, even under `allow-asks`. With explicit policy it offers a one-time `request_approve`, so you still review it. |
+| Ask | Shield refuses it, even under `allow-asks`. With explicit policy it offers a one-time `request_approve`, so you still review it. A [session grant](session-grants.md) that allows the command does not change this. |
 | Deny | Shield refuses it. |
 
 A prefix never allows a command by itself; Shield's rules make every decision.
@@ -1717,8 +1717,26 @@ and from active custom rules. An effective Allow with a declared prefix
 contributes to `.codex/rules/shield.rules`. Ask, Deny and disabled rules
 contribute nothing. An ordinary Allow needs a prefix declaration to grant
 Codex host access. With explicit policy, a workspace without the file stays
-healthy and `shield status` points to `shield mcp setup` to review and publish
+healthy and `shield status` points to `shield setup` to review and publish
 the prefixes. A stale or edited file still needs repair.
+
+When you edit the policy files by hand, the next request Shield handles updates
+the file:
+
+- An edit that only removes or narrows prefixes takes effect without a review.
+- With explicit policy, an edit that adds or widens a prefix waits. `shield doctor`
+  reports that the file differs from the policy, and Shield refuses Codex's
+  shell commands until you review the change with `shield mcp setup`.
+- With explicit policy, Shield leaves a file someone else edited as it is, and
+  `shield mcp setup` shows what would replace it.
+
+Switching to a branch with fewer prefixes, setting `publish_codex_prefixes: false`
+and disabling enforcement also take prefixes away. Undoing any of them adds the
+prefixes back, so it needs a review.
+
+Restart Codex after the file changes to load the new rules. `shield status`
+doesn't compile policy, so right after an edit it says that it did not compare
+the agent files and points to `shield doctor`.
 
 A Hub workspace gets the file, and later updates to it, without another review
 when the main checkout already publishes every prefix it needs. If the
@@ -1775,7 +1793,7 @@ publish only rule prefixes that include arguments.
 In explicit-policy projects, a selected pack can also declare a prefix
 independent of a rule. This hands every invocation of the executable to Shield,
 whether its rules allow it or ask, so you see Shield's approval instead of a
-Codex prompt. List one literal basename or `~/` path per prefix.
+Codex prompt. List one literal basename, `~/` path or project-relative path per prefix.
 A pack can list up to 256 unique prefixes, each at most 128 bytes. Basenames
 must not start with a period or tilde, or contain whitespace, control characters,
 slashes, backslashes or colons, except the literal `:`. Names such as `[` are
@@ -1784,13 +1802,15 @@ nonempty declaration. Also declare `codex-executable-prefixes-v2` when the pack
 lists more than 16 prefixes or uses a basename outside the v1 grammar: an ASCII
 letter or digit followed by ASCII letters, digits, periods, underscores or hyphens.
 The v2 capability supplements v1 and is required only for those extensions. Also declare
-`codex-home-executable-prefixes-v1` when any prefix starts with `~/`.
+`codex-home-executable-prefixes-v1` when any prefix starts with `~/`, and
+`codex-relative-executable-prefixes-v1` when any prefix is a project-relative path.
 The per-rule `agents.codex.prefixes` limit stays at 16.
 
 ```yaml
 codex_executable_prefixes:
   - [git]
   - [~/.local/bin/acme-tool]
+  - [./vendor/bin/acme-test]
 ```
 
 This matches CLI invocations with leading options, such as `git -C repo log`.
@@ -1798,6 +1818,12 @@ Shield reviews publication with the pack change and checks the complete
 invocation at runtime. Policy rules supply the Allow, Ask or Deny decision.
 MCP calls use the connection and tool approval hooks.
 The published rules omit narrower prefixes for the same executable spelling.
+
+A project-relative path contains a slash and can start with `./`. Its other
+components follow the rules for `~/` paths below. Codex compares the text of
+the command, so `./vendor/bin/acme-test` does not cover `vendor/bin/acme-test`:
+list each spelling people use. The same text names another file when the command
+runs in another folder, so limit the rules that allow it with `cwd`.
 
 Use the same `~/` path in the Shield executable selector for a tool
 installed under each person's home folder. Use slash-separated path components
@@ -1863,6 +1889,17 @@ exporting rule's applied Allow. Symlink paths, shell chains, expansions,
 redirects, preloads and reported nonempty `NODE_OPTIONS` require ordinary
 review. The grant trusts the script, its imports and the processes it starts.
 
+Explicit policy ignores both settings. Set
+[`trust_execution: true`](#trust-a-bounded-command-that-executes-code) on the
+rule instead, beside its Codex prefix. The rule then needs bounded arguments and
+a `conditions.cwd` inside the project, and its prefix must include all of the
+rule's literal arguments. `shield rule edit` updates the file's `capabilities`
+for you. If you edit the file by hand, replace `project-node-scripts-v1` or
+`project-node-tests-v1` with `trust-execution-v1`.
+
+Shield refuses a proposed custom rule that sets an ignored setting, and
+`shield doctor` names the custom Allow rules that already do.
+
 Agents can include these trust settings, `agents.codex.prefixes` and
 `argument_paths` in a custom rule proposal through MCP. The review identifies
 the change to Codex's sandbox permissions and requires your confirmation before
@@ -1881,8 +1918,8 @@ is refused even under `allow-asks`. Coverage uses the submitted commands. A
 wrapper or `bash -c` does not inherit a prefix from its child.
 
 Turning the rule off, changing its decision to Ask or Deny, or failing its
-`when` removes its prefix from the next projection. Review the proposed host
-access and restart Codex after the file changes. See
+`when` removes its prefix from the next projection. Restart Codex after the
+file changes. See
 [project setup](claude-project.md) for how to refresh a missing or stale file.
 `shield rule list --json` reports, for each entry that depends on settings or is
 overridden, the values it used and the resolved rule, or why it is inactive.

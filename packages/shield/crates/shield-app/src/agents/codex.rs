@@ -265,6 +265,9 @@ impl AgentAdapter for Codex {
     fn owns_prefix_rules(&self, source: &str) -> bool {
         source.starts_with(setup::PREFIX_RULES_HEADER)
     }
+    fn same_prefix_rules(&self, existing: Option<&str>, rendered: Option<&str>) -> bool {
+        setup::same_prefix_rules(existing, rendered)
+    }
     fn capture_hooks(
         &self,
         source: Option<&str>,

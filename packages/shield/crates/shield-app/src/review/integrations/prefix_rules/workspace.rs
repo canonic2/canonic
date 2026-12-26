@@ -5,59 +5,38 @@ use super::{
 };
 use crate::{
     agents::{self, hub_workspace::ManagedRoots},
-    configuration::Evaluator,
     review::{
-        self, Context,
+        self,
         integrations::{host_definition::HUB, native, pending},
         model::State,
         storage::Store,
     },
 };
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Write the rules the workspace's own policy generates when the main project
-/// already publishes every prefix they need. A person's own changes stay:
-/// rules that were removed or edited here wait for the ordinary review, as
-/// does anything this cannot verify. The caller holds the checkout's
-/// publication lease.
-pub(in crate::review::integrations) fn follow_main_project(
-    context: &Context,
+/// The main project of this Hub workspace when it already publishes every
+/// prefix that `changes`, from the workspace's own policy, need. A person's
+/// own changes stay: rules that were removed or edited here wait for the
+/// ordinary review, as does anything this cannot verify.
+pub(super) fn publishing_project(
+    root: &Path,
     state: &State,
-    evaluator: &Evaluator,
-) -> Result<(), Error> {
-    let root = Path::new(&context.project_root);
-    if !state.settings.enabled() || evaluator.codex_prefixes().is_empty() {
-        return Ok(());
+    changes: &[files::Change],
+) -> Option<PathBuf> {
+    if !safe_to_write(root, &state.operator, changes) {
+        return None;
     }
-    // A file Shield can't read or doesn't own needs a person.
-    let Ok(changes) = super::plan(root, &state.operator, evaluator.codex_prefixes()) else {
-        return Ok(());
-    };
-    if !safe_to_write(root, &state.operator, &changes) {
-        return Ok(());
-    }
-    let Some(main) = ManagedRoots::verified_project(root) else {
-        return Ok(());
-    };
+    let main = ManagedRoots::verified_project(root)?;
     let paths = changes
         .iter()
         .map(|file| file.path.as_str())
         .collect::<Vec<_>>();
-    if super::ignored(&main, &paths).len() != paths.len()
-        || super::ignored(root, &paths).len() != paths.len()
-        || !hooks_decide(root, state).unwrap_or(false)
-        || !published_in(&main, &changes).unwrap_or(false)
-    {
-        return Ok(());
-    }
-    files::validate_before(root, &changes)?;
-    super::retain(context, &changes, None)?;
-    // Git probes and the checkpoint write can outlive the original binding.
-    if !ManagedRoots::verifies_workspace(root, &main) {
-        return Err(Error::StaleSnapshot);
-    }
-    files::publish(root, &changes)
+    (super::ignored(&main, &paths).len() == paths.len()
+        && super::ignored(root, &paths).len() == paths.len()
+        && hooks_decide(root, state).unwrap_or(false)
+        && published_in(&main, changes).unwrap_or(false))
+    .then_some(main)
 }
 
 /// Whether `changes` bring the rules file up to date without undoing what a

@@ -126,13 +126,26 @@ pub(in crate::policy) fn exact(value: &Value) -> Option<&str> {
 /// The portable suffix of a home-relative executable. Require normal path
 /// components so joining it cannot escape or replace the home directory.
 pub(super) fn home_executable_suffix(token: &str) -> Option<&str> {
-    let suffix = token.strip_prefix("~/")?;
-    (!suffix.contains(['\\', ':'])
-        && !suffix.chars().any(char::is_control)
-        && suffix
+    token
+        .strip_prefix("~/")
+        .filter(|suffix| normal_components(suffix))
+}
+
+/// Whether a token names an executable by its path from the working folder,
+/// such as `./vendor/bin/phpunit` or `vendor/bin/phpunit`. A leading `~` or
+/// `$` would name another folder once a shell expands it.
+pub(super) fn relative_executable(token: &str) -> bool {
+    token.contains('/')
+        && !token.starts_with(['~', '$'])
+        && normal_components(token.strip_prefix("./").unwrap_or(token))
+}
+
+fn normal_components(path: &str) -> bool {
+    !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path
             .split('/')
-            .all(|component| !matches!(component, "" | "." | "..")))
-    .then_some(suffix)
+            .all(|component| !matches!(component, "" | "." | ".."))
 }
 
 pub(super) fn expand_home_executable(suffix: &str, home: &Path) -> Option<String> {

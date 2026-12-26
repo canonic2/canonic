@@ -950,6 +950,87 @@ fn codex_prefix_proposal_publishes_exact_rule_after_host_approval() {
     }
 }
 
+/// Explicit policy ignores the Node trust legacy policy reads, so a proposal
+/// that sets it is refused with the field that works, and doctor names the
+/// rules that already have it.
+#[test]
+fn explicit_policy_names_node_trust_settings_it_ignores() {
+    let rule = |id: &str, trust: &str| {
+        let argument = if trust == "trust_project_node_tests" {
+            "--test"
+        } else {
+            "tools/acme-status.mjs"
+        };
+        json!({"id":id,"decision":"allow",
+            "agents":{"codex":{"prefixes":[["node",argument]],trust:true}},
+            "conditions":{"domain":"argv","executable":"node","cwd":{"exact":{"root":"project"}},
+                "arguments":{"kind":"exact","values":[argument]}}})
+    };
+    let settings = ["trust_project_node_scripts", "trust_project_node_tests"];
+    let ignored = |context: &Context| -> Vec<String> {
+        let doctor = crate::review::project::doctor(context).unwrap();
+        doctor["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|check| check["check"] == "ignored_node_trust")
+            .map(|check| {
+                assert!(
+                    check["repair"]
+                        .as_str()
+                        .unwrap()
+                        .contains("trust_execution: true"),
+                    "{check}"
+                );
+                check["detail"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+    for explicit in [false, true] {
+        let version = if explicit { 2 } else { 1 };
+        let existing = settings.map(|trust| rule(&format!("existing-{trust}"), trust));
+        let bundle = Bundle::capture(
+            &format!("schema_version: {version}\npacks: []\nrules: rules.yml\n"),
+            &[],
+            Some(
+                &crate::policy::rules::document(&existing)
+                    .unwrap()
+                    .to_string(),
+            ),
+        )
+        .unwrap();
+        let (_root, context, connection) = fixture_with(&bundle);
+        let found = ignored(&context);
+        assert_eq!(found.len(), if explicit { 2 } else { 0 }, "{found:?}");
+
+        for trust in settings {
+            let named = found
+                .iter()
+                .any(|detail| detail.contains(&format!("existing-{trust}")));
+            assert_eq!(named, explicit, "{found:?}");
+            let existing = format!("existing-{trust}");
+            for mut change in [
+                json!({"kind":"rule_add","rule":rule("acme-status", trust)}),
+                json!({"kind":"rule_edit","rule_id":existing,"rule":rule(&existing, trust)}),
+            ] {
+                change["rule"]["reason"] = json!("Read the Acme status.");
+                let result = invoke(
+                    &context,
+                    &connection,
+                    "policy_propose",
+                    json!({"change":change}),
+                );
+                if explicit {
+                    let message = result["error"]["message"].as_str().unwrap_or_default();
+                    assert!(message.contains("trust_execution: true"), "{result}");
+                } else {
+                    assert!(result["error"].is_null(), "{result}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn codex_prefix_proposal_reviews_and_revokes_all_argument_launchers() {
     let bundle = Bundle::capture("schema_version: 2\npacks: []\n", &[], None).unwrap();

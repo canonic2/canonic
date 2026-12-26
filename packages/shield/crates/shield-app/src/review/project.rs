@@ -91,7 +91,12 @@ fn status_with(
 
 fn policy_files(root: &Path, metadata: &Value) -> Value {
     let cache = super::files::cache_for(metadata).ok();
-    match super::files::check(root, cache.as_deref()) {
+    policy_files_report(super::files::check(root, cache.as_deref()).as_deref())
+}
+
+/// What status and doctor say about policy files, from their digest or error.
+fn policy_files_report(checked: Result<&str, &Error>) -> Value {
+    match checked {
         Ok(digest) => json!({"digest":digest}),
         Err(error) => {
             // This check loads only the policy files, so a bare mismatch is theirs.
@@ -100,7 +105,7 @@ fn policy_files(root: &Path, metadata: &Value) -> Value {
                     "pack":mismatch.pack,"required":mismatch.required,"running":mismatch.running,
                     "repair":mismatch.recovery()});
             }
-            let code = match &error {
+            let code = match error {
                 Error::PolicyFileConflict(_) => "conflict",
                 Error::Policy(crate::policy::Error::Contract(message))
                     if *message == integrations::project_sources::MISSING_PACK =>
@@ -119,7 +124,7 @@ fn policy_files(root: &Path, metadata: &Value) -> Value {
                 rule,
                 pack,
                 ..
-            } = &error
+            } = error
             {
                 value["file"] = json!(file);
                 value["layer"] = json!(layer);
@@ -212,8 +217,13 @@ fn policy_repair_route(files: &Value) -> Option<&str> {
     }))
 }
 
-/// Render a checked history capture, also used by doctor's additional probes.
+/// Render a checked history capture.
 pub(super) fn status_from(context: &Context, state: &State) -> Value {
+    status_covering(context, state, integrations::status(context, state))
+}
+
+/// [`status_from`] with coverage the caller inspected, as doctor does.
+fn status_covering(context: &Context, state: &State, coverage: Value) -> Value {
     let mut value = review::runtime::status_from(state);
     // The one conversion from an earlier release's state, while recent.
     if let Some(notice) = super::storage::recent_upgrade(&state.operator) {
@@ -282,7 +292,7 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
     if !notices.is_empty() {
         value["settings_notices"] = json!(notices);
     }
-    value["coverage"] = integrations::status(context, state);
+    value["coverage"] = coverage;
     if explicit {
         if let Some(host) = value["coverage"]["host_integration"].as_object_mut() {
             host.remove("default_mode");

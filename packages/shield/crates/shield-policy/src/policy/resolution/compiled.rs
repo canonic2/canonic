@@ -442,11 +442,17 @@ impl Plan {
         &self.metadata.codex_prefixes
     }
 
-    pub(crate) fn disable_legacy_node_prefix_trust(&mut self) {
+    /// Returns the custom rules whose setting this disables.
+    pub(crate) fn disable_legacy_node_prefix_trust(&mut self) -> BTreeSet<String> {
+        let mut rules = BTreeSet::new();
         for prefix in &mut self.metadata.codex_prefixes {
-            prefix.trust_project_node_scripts = false;
-            prefix.trust_project_node_tests = false;
+            let scripts = std::mem::take(&mut prefix.trust_project_node_scripts);
+            let tests = std::mem::take(&mut prefix.trust_project_node_tests);
+            if (scripts || tests) && prefix.owner == "custom" {
+                rules.insert(prefix.rule.clone());
+            }
         }
+        rules
     }
 
     pub(crate) fn disable_executable_prefixes(&mut self) {

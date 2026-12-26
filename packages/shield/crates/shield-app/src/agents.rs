@@ -537,6 +537,10 @@ pub(crate) trait AgentAdapter: Sync {
     fn owns_prefix_rules(&self, _source: &str) -> bool {
         false
     }
+    /// Whether an existing prefix rules file already says what `rendered` does.
+    fn same_prefix_rules(&self, existing: Option<&str>, rendered: Option<&str>) -> bool {
+        existing == rendered
+    }
     fn merge_mcp(
         &self,
         before: Option<&str>,

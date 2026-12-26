@@ -202,6 +202,14 @@ fn hub_only_prefix_and_binary_drift_are_attributed_to_hub() {
     assert_eq!(report["host_integration"]["status"], "degraded", "{report}");
     assert_eq!(report["binary_inspection"]["compatibility"], "unchecked");
     assert_eq!(report["host_integration"]["definition_status"], "installed");
+    // Hub publishes the agents' files, so an edit leaves them uncompared too.
+    fs::write(
+        crate::layout::config_file(root.path()),
+        "schema_version: 1\npacks: []\naccess_paths: {deny_read: [private.txt]}\n",
+    )
+    .unwrap();
+    let report = status(&context, &state);
+    assert!(uncompared(&report), "{report}");
 }
 
 #[cfg(not(windows))]

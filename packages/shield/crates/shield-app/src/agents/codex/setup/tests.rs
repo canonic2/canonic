@@ -141,6 +141,38 @@ fn pack_executable_prefixes_v2_project_all_literals_without_truncation() {
 }
 
 #[test]
+fn prefix_rules_with_an_earlier_note_say_the_same_until_a_prefix_changes() {
+    let rules = |executable: &str| {
+        prefix_rules(&[serde_json::from_value(serde_json::json!({
+            "owner":"acme/tools","rule":"codex_executable_prefixes","pattern":[[executable]],
+        }))
+        .unwrap()])
+        .unwrap()
+    };
+    let current = rules("acme");
+    let earlier = current.replace(
+        PREFIX_RULES_NOTE,
+        "# Shield rewrites this file when the policy files change and on setup; do not edit it.\n",
+    );
+    assert_ne!(earlier, current);
+    assert!(same_prefix_rules(Some(&current), Some(&current)));
+    assert!(same_prefix_rules(Some(&earlier), Some(&current)));
+    for changed in [
+        rules("acme-other"),
+        earlier.replace("acme", "acme-other"),
+        format!("{earlier}# reviewed by Acme\n"),
+    ] {
+        assert!(
+            !same_prefix_rules(Some(&changed), Some(&current)),
+            "{changed}"
+        );
+    }
+    assert!(!same_prefix_rules(None, Some(&current)));
+    assert!(!same_prefix_rules(Some(&current), None));
+    assert!(same_prefix_rules(None, None));
+}
+
+#[test]
 fn prefix_rules_list_each_pattern_once_with_its_sources() {
     use crate::policy::rules::agent_outputs::CodexPrefix;
     assert_eq!(prefix_rules(&[]), None);

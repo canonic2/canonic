@@ -615,10 +615,12 @@ fn explicit_session_policy_keeps_codex_prefixes_at_project_authority() {
     assert_eq!(log("git log"), json!({}));
     let blocked = log("git log --oneline");
     assert_eq!(denial_decision(&blocked), "deny");
-    let context = reason(&blocked);
-    assert!(context.contains("saved project policy"), "{blocked}");
-    assert!(context.contains("policy_propose"), "{blocked}");
-    assert!(!context.contains("request_approve"), "{blocked}");
+    let text = blocked.to_string();
+    assert!(
+        text.contains("A session rule allows this command, but the project policy does not"),
+        "{blocked}"
+    );
+    assert!(text.contains("one-time approval"), "{blocked}");
 }
 
 #[test]

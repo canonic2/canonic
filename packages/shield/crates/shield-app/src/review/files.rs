@@ -28,9 +28,8 @@ pub(in crate::review) fn load(root: &Path) -> Result<Policy, Error> {
 /// without a cache.
 pub(in crate::review) fn load_in(root: &Path, cache: Option<&Path>) -> Result<Policy, Error> {
     let _trace = crate::diagnostics::trace::span("policy.files");
-    let invalid = |cause| diagnose(root, error(cause));
-    let sources =
-        project_sources::read_retaining(&crate::layout::config_file(root)).map_err(invalid)?;
+    let sources = project_sources::read_retaining(&crate::layout::config_file(root))
+        .map_err(|cause| diagnose(root, error(cause)))?;
     let digest = key(&sources);
     // Without a cache folder every load compiles; the files still decide.
     let path = cache.map(|cache| plan_path(cache, &digest));
@@ -40,8 +39,7 @@ pub(in crate::review) fn load_in(root: &Path, cache: Option<&Path>) -> Result<Po
             evaluator
         } else {
             crate::diagnostics::trace::count("policy.plan_misses", 1);
-            let (_, snapshot) = sources.validated().map_err(invalid)?;
-            let evaluator = Evaluator::new(vec![(policy::Scope::Project, snapshot)])?;
+            let evaluator = compile(root, &sources)?;
             // The cache is disposable: a failed write only costs the next compile.
             if let Some(path) = &path {
                 let _ = write_plan(path, &digest, evaluator.compiled_bytes());
@@ -49,6 +47,13 @@ pub(in crate::review) fn load_in(root: &Path, cache: Option<&Path>) -> Result<Po
             evaluator
         };
     Ok(Policy { digest, evaluator })
+}
+
+fn compile(root: &Path, sources: &project_sources::Sources) -> Result<Evaluator, Error> {
+    let (_, snapshot) = sources
+        .validated()
+        .map_err(|cause| diagnose(root, error(cause)))?;
+    Ok(Evaluator::new(vec![(policy::Scope::Project, snapshot)])?)
 }
 
 /// The digest of the policy files under `root` after confirming they are valid,
@@ -383,6 +388,25 @@ pub(in crate::review) fn cached_in(root: &Path, cache: &Path) -> Option<Evaluato
     let sources = project_sources::read(&crate::layout::config_file(root)).ok()?;
     let digest = key(&sources);
     read_plan(&plan_path(cache, &digest), &digest)
+}
+
+/// The policy files for a diagnosis, with their cached plan or one compiled in
+/// memory. Unlike [`load`], this writes neither the plan nor retained packs.
+pub(in crate::review) fn inspected(
+    root: &Path,
+    metadata: &serde_json::Value,
+) -> Result<Policy, Error> {
+    let sources = project_sources::read(&crate::layout::config_file(root))
+        .map_err(|cause| diagnose(root, error(cause)))?;
+    let digest = key(&sources);
+    let cached = cache_for(metadata)
+        .ok()
+        .and_then(|cache| read_plan(&plan_path(&cache, &digest), &digest));
+    let evaluator = match cached {
+        Some(evaluator) => evaluator,
+        None => compile(root, &sources)?,
+    };
+    Ok(Policy { digest, evaluator })
 }
 
 /// Capture and validate the policy files under `root`.

@@ -190,9 +190,10 @@ workflow to restore the projection.
 
 In schema v2, add `publish_codex_prefixes: false` to the project
 `.shield/config.yml` to opt out of generating `.codex/rules/shield.rules`.
-Publication defaults to enabled. Review `shield mcp setup` for the installed
-integration to remove Shield's generated file. Restart Codex after applying
-the change, because an existing session can still use its loaded rules. Shield
+Publication defaults to enabled. The next request Shield handles removes the
+file it generated. If someone edited that file, review `shield mcp setup` for
+the installed integration to remove it. Restart Codex after the file is
+removed, because an existing session can still use its loaded rules. Shield
 keeps checking requests against the same project policy and can refuse a
 request that a previously published prefix might still elevate. To restore
 publication, remove the setting or set it to `true`, then review setup and

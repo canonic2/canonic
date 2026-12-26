@@ -716,9 +716,10 @@ pub(super) fn compare_prefixes(
                 json!(prefix_rules::review_key(change.before.as_deref(), rendered)),
             );
         }
-        change.before
-            != crate::agents::find("codex")
-                .and_then(|adapter| adapter.prefix_rules(before.codex_prefixes()))
+        crate::agents::find("codex").is_some_and(|adapter| {
+            let active = adapter.prefix_rules(before.codex_prefixes());
+            !adapter.same_prefix_rules(change.before.as_deref(), active.as_deref())
+        })
     } else {
         false
     };
@@ -772,9 +773,10 @@ pub(super) fn prepare_all(
     result
 }
 
-/// Check rule targets in batch order before background work is admitted.
-/// Adding then editing/removing a rule in one batch remains valid.
+/// Check proposed rules and their targets, in batch order, before background
+/// work is admitted. Adding then editing/removing a rule in one batch remains valid.
 pub(super) fn validate_rule_targets(candidate: &Value, changes: &[&Change]) -> Result<(), Error> {
+    refuse_ignored_node_trust(candidate, changes)?;
     if !changes
         .iter()
         .any(|change| matches!(change, Change::RuleEdit { .. } | Change::RuleRemove { .. }))
@@ -821,6 +823,21 @@ pub(super) fn validate_rule_targets(candidate: &Value, changes: &[&Change]) -> R
         } else if remove {
             ids[index].remove(id);
         }
+    }
+    Ok(())
+}
+
+/// Refuse a proposed rule whose Node trust explicit policy would ignore. Rules
+/// already in the policy files still load, and doctor reports them.
+fn refuse_ignored_node_trust(candidate: &Value, changes: &[&Change]) -> Result<(), Error> {
+    let proposed = changes.iter().any(|change| {
+        matches!(change, Change::RuleAdd { rule, .. } | Change::RuleEdit { rule, .. }
+            if rule.sets_legacy_node_trust())
+    });
+    if proposed && configuration::layers::merged(candidate)?["schema_version"] == 2 {
+        return Err(Error::Invalid(
+            "trust_project_node_scripts and trust_project_node_tests have no effect in explicit policy; set trust_execution: true on the rule instead, with bounded arguments, such as kind: exact, and conditions.cwd inside the project",
+        ));
     }
     Ok(())
 }

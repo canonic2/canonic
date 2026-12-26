@@ -255,6 +255,41 @@ fn pack_executable_prefixes_v2_survive_compilation_without_authorizing_commands(
 }
 
 #[test]
+fn explicit_policy_names_the_custom_rules_whose_node_trust_it_ignores() {
+    let rule = |id: &str| {
+        json!({"id":id,"decision":"allow",
+            "agents":{"codex":{"prefixes":[["node","--test"]],"trust_project_node_tests":true}},
+            "conditions":{"domain":"argv","executable":"node",
+                "arguments":{"kind":"prefix","values":["--test"]}}})
+    };
+    let custom = policy::rules::document(&[rule("custom-tests")]).unwrap();
+    let mut source: Value = policy::parse(&pack()).unwrap();
+    source["capabilities"] = custom["capabilities"].clone();
+    source["rules"] = json!([rule("pack-tests")]);
+    let mut selection = config();
+    for (version, ignored) in [(1, vec![]), (2, vec!["custom-tests"])] {
+        selection["schema_version"] = json!(version);
+        let snapshot = Candidate::from_yaml(&selection.to_string())
+            .unwrap()
+            .capture(&[source.to_string()], Some(&custom.to_string()))
+            .unwrap();
+        let compiled = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+        let loaded =
+            Evaluator::from_authenticated_compiled(compiled.compiled_bytes().to_vec()).unwrap();
+        for evaluator in [&compiled, &loaded] {
+            let found: Vec<_> = evaluator.ignored_node_trust().iter().collect();
+            assert_eq!(found, ignored, "schema {version}");
+            assert!(
+                evaluator
+                    .codex_prefixes()
+                    .iter()
+                    .all(|prefix| prefix.trust_project_node_tests == (version == 1))
+            );
+        }
+    }
+}
+
+#[test]
 fn codex_prefix_publication_opt_out_is_strict_and_defaults_to_enabled() {
     for (setting, enabled) in [
         ("", true),

@@ -1,16 +1,19 @@
 //! Shield-owned agent prefix rules files, derived from the active policy.
-use super::{Error, Plan, Registration, files, registration};
-use crate::{agents, policy::rules::agent_outputs::CodexPrefix};
+use super::{Context, Error, Plan, Registration, State, files, registration};
+use crate::{
+    agents::{self, hub_workspace::ManagedRoots},
+    policy::rules::agent_outputs::CodexPrefix,
+};
 use serde_json::Value;
 use std::path::Path;
 
 mod index;
+mod narrowing;
 mod retained;
 mod workspace;
 pub(in crate::review) use index::{ignored, require_untracked};
 pub(crate) use retained::Retained;
 pub(in crate::review) use retained::retain;
-pub(super) use workspace::follow_main_project;
 
 /// Shield never replaces a file it did not write; only moving it repairs this.
 const UNOWNED: &str =
@@ -95,7 +98,7 @@ pub(in crate::review) fn plan_for(
             require_untracked(root, path)?;
             changes.extend(home_prefix_ignore(root)?);
         }
-        if before != after {
+        if !adapter.same_prefix_rules(before.as_deref(), after.as_deref()) {
             changes.push(files::Change {
                 path: path.into(),
                 before,
@@ -186,21 +189,43 @@ pub(in crate::review) fn sync_effective(
 }
 
 /// Bring each registered adapter's prefix rules file to `evaluator`'s policy
-/// at the maintenance point under legacy policy, which activation also
-/// publishes unreviewed. Under explicit policy every write and removal of the
-/// file stays with reviewed `shield mcp setup`, so Codex's loaded prefixes are
-/// retired only through that review. The caller holds the
+/// at the maintenance point. Legacy policy publishes unreviewed, as its
+/// activation does. Explicit policy publishes only what gives Codex no host
+/// access a person hasn't reviewed: an edit that takes prefixes away, or the
+/// rules a Hub workspace's main project already publishes. Everything else
+/// waits for reviewed `shield mcp setup`. The caller holds the
 /// projection-publication lease.
-pub(in crate::review) fn maintain(
-    root: &Path,
-    meta: &Value,
+pub(super) fn maintain(
+    context: &Context,
+    state: &State,
     evaluator: &crate::configuration::Evaluator,
-    enabled: bool,
 ) -> Result<(), Error> {
-    if evaluator.effective().explicit_access() {
-        return Ok(());
+    let root = Path::new(&context.project_root);
+    let enabled = state.settings.enabled();
+    let prefixes = evaluator.codex_prefixes();
+    if !evaluator.effective().explicit_access() {
+        return sync_for(root, &state.operator, prefixes, enabled, None);
     }
-    sync_for(root, meta, evaluator.codex_prefixes(), enabled, None)
+    let prefixes = if enabled { prefixes } else { &[] };
+    // A file Shield can't read or doesn't own needs a person.
+    let Ok(changes) = plan(root, &state.operator, prefixes) else {
+        return Ok(());
+    };
+    let main = if narrowing::narrows(&state.operator, &changes) {
+        None
+    } else {
+        let Some(main) = workspace::publishing_project(root, state, &changes) else {
+            return Ok(());
+        };
+        Some(main)
+    };
+    files::validate_before(root, &changes)?;
+    retain(context, &changes, None)?;
+    // Git probes and the checkpoint write can outlive the original binding.
+    if main.is_some_and(|main| !ManagedRoots::verifies_workspace(root, &main)) {
+        return Err(Error::StaleSnapshot);
+    }
+    files::publish(root, &changes)
 }
 
 /// Whether `changes` only publish an explicit policy's missing Codex prefix
@@ -258,7 +283,7 @@ pub(in crate::review) fn preview_for(
         let Some(path) = adapter.spec().prefix_rules_path else {
             continue;
         };
-        let after = if installed(desired, adapter.spec().id) {
+        let mut after = if installed(desired, adapter.spec().id) {
             adapter.prefix_rules(prefixes)
         } else {
             None
@@ -268,7 +293,9 @@ pub(in crate::review) fn preview_for(
         if before.is_none() && after.is_none() {
             continue;
         }
-        if before != after {
+        if adapter.same_prefix_rules(before.as_deref(), after.as_deref()) {
+            after.clone_from(&before);
+        } else {
             review["prefix_files_changed"] = serde_json::json!(true);
         }
         let ignore = if after.is_some()
@@ -303,7 +330,8 @@ pub(crate) fn drifted(root: &Path, prefixes: &[CodexPrefix]) -> bool {
             .prefix_rules_path
             .is_some_and(|path| match files::read(root, path) {
                 Ok(None) => false,
-                Ok(Some(text)) => Some(text) != adapter.prefix_rules(prefixes),
+                Ok(Some(text)) => !adapter
+                    .same_prefix_rules(Some(&text), adapter.prefix_rules(prefixes).as_deref()),
                 Err(_) => true,
             })
     })

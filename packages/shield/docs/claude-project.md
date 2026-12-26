@@ -50,9 +50,10 @@ to keep the projection absent.
 Codex loads it only for a trusted project. Shield never replaces a file
 at that path that it did not write; status and the change's result say to move
 such a file aside.
-Status also reports a stale file and hand edits, and `shield mcp setup`
+`shield doctor` also reports a stale file and hand edits, and `shield mcp setup`
 repairs them. Setup and policy reviews list the prefixes a change adds or
-removes. [Codex prefix rules](policy-rules.md#codex-prefix-rules)
+removes. See [Codex prefix rules](policy-rules.md#codex-prefix-rules) for what a
+hand edit to the policy files updates on its own.
 
 Other hook groups, MCP servers, plugins, settings and Codex rules files survive
 installation and removal. Repeating setup creates one registration per agent.
