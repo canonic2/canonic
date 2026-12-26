@@ -23,6 +23,10 @@ fn timeout() -> Value {
     json!({"type":"integer","minimum":1,"maximum":600_000,"default":30_000})
 }
 
+fn limit(maximum: usize) -> Value {
+    json!({"type":"integer","minimum":1,"maximum":maximum,"default":super::transcript::READ_DEFAULT,"description":"Most bytes of output to return"})
+}
+
 fn action(name: &str, properties: Value, required: &[&str]) -> Value {
     let mut properties = properties;
     properties["action"] = json!({"const":name});
@@ -119,7 +123,7 @@ pub(crate) fn branch(name: &str) -> Option<Value> {
             json!({
                 "targetId":target(),
                 "cursor":{"type":"string","description":"nextCursor of an earlier observation; omit for the newest output"},
-                "limit":{"type":"integer","minimum":1,"maximum":super::transcript::READ_MAX,"default":super::transcript::READ_DEFAULT},
+                "limit":limit(super::transcript::READ_MAX),
             }),
             &["targetId"],
         ),
@@ -134,7 +138,9 @@ pub(crate) fn branch(name: &str) -> Option<Value> {
                     "exit":{"type":["boolean","integer"],"description":"true for any exit, or the expected code"},
                     "message":{"type":"string","minLength":1,"description":"mcp: a server notification or request method"},
                     "timeoutMs":{"type":"integer","minimum":1,"maximum":600_000,"default":10_000},
-                    "cursor":{"type":"string","description":"nextCursor of an earlier observation: the result returns output after it, and command and mcp text or regex waits match only that output; omit for the newest output"},
+                    "cursor":{"type":"string","description":"nextCursor of an earlier observation: the result returns output after it, and command and mcp text or regex waits match only that output; omit for the newest output no earlier connect, observe or wait result returned"},
+                    "limit":limit(super::transcript::WAIT_MAX),
+                    "compact":{"type":"boolean","description":"Omit a terminal's raw output and styles, or another program's output.entries"},
                 }),
                 &["targetId"],
             );
@@ -260,7 +266,9 @@ pub(crate) fn extend(tools: &mut [Value]) {
                 "; program targets return new output after cursor, the terminal screen or MCP state"
             }
             "status" => "; program targets report exit, violations and isolation",
-            "wait" => "; program targets wait for text, regex, idle, exit or an MCP message",
+            "wait" => {
+                "; program targets wait for text, regex, idle, exit or an MCP message and, without cursor, return only output no earlier result returned"
+            }
             _ => "; program targets stop, can keep the run root and save the session as a goal",
         };
         tool["description"] = json!(format!("{description}{addition}"));
@@ -358,6 +366,15 @@ mod tests {
         )
         .unwrap();
         assert!(validate("wait", &json!({"targetId":"mcp:1","text":"a","idleMs":5})).is_err());
+        validate(
+            "wait",
+            &json!({"targetId":"terminal:1","text":"a","limit":1024,"compact":true}),
+        )
+        .unwrap();
+        for limit in [0, super::super::transcript::WAIT_MAX + 1] {
+            let args = json!({"targetId":"terminal:1","text":"a","limit":limit});
+            assert!(validate("wait", &args).is_err(), "{limit}");
+        }
         assert!(validate("observe", &json!({"targetId":"browser:1"})).is_err());
     }
 

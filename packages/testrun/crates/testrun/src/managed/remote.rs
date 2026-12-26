@@ -67,11 +67,21 @@ fn prepare_requirements(name: &str, args: &Value, message: &mut Value) {
     }
     if crate::program::handles(name) {
         message["requires"] = json!(["device_queues", wire::PROGRAM_TARGETS]);
-        if name == "program_connect" && (args.get("waitMs").is_some() || args["compact"] == true) {
+        let compact = args["compact"] == true;
+        let result_options = match name {
+            "program_connect" if compact || args.get("waitMs").is_some() => {
+                Some(wire::PROGRAM_CONNECT_RESULT)
+            }
+            "program_wait" if compact || args.get("limit").is_some() => {
+                Some(wire::PROGRAM_WAIT_RESULT)
+            }
+            _ => None,
+        };
+        if let Some(capability) = result_options {
             message["requires"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!(wire::PROGRAM_CONNECT_RESULT));
+                .push(json!(capability));
         }
     }
     // An older manager would reject or ignore the selected file; refuse before admission.
@@ -1072,6 +1082,24 @@ mod tests {
         }
         assert!(wire::CAPABILITIES.contains(&wire::PROGRAM_CONNECT_RESULT));
         assert!(wire::CAPABILITIES.contains(&wire::BROWSER_DOWNLOAD_CHOICE));
+    }
+
+    #[test]
+    fn program_wait_output_options_require_support() {
+        for (args, required) in [
+            (json!({"text":"Ready"}), false),
+            (json!({"text":"Ready","limit":1024}), true),
+            (json!({"text":"Ready","compact":true}), true),
+        ] {
+            let mut message = json!({});
+            prepare_requirements("program_wait", &args, &mut message);
+            let mut expected = vec!["device_queues", wire::PROGRAM_TARGETS];
+            if required {
+                expected.push(wire::PROGRAM_WAIT_RESULT);
+            }
+            assert_eq!(message["requires"], json!(expected), "{args}");
+        }
+        assert!(wire::CAPABILITIES.contains(&wire::PROGRAM_WAIT_RESULT));
     }
 
     #[test]

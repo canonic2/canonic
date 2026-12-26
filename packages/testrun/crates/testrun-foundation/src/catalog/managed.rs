@@ -41,7 +41,7 @@ pub fn tools() -> Vec<Value> {
     action["properties"]["allowPartial"] = json!({"type":"boolean","default":false});
     let mut actions = json!({"type":"array","minItems":1,"maxItems":8,"items":action});
     actions["description"] = json!(super::ACTION_PACING);
-    let profile = json!({"enum":["fast","evidence"],"default":"fast"});
+    let profile = json!({"enum":["fast","evidence"],"default":"fast","description":"Device targets only: screenshot quality"});
     let mut tools = vec![
         tool(
             "connect",
@@ -56,7 +56,7 @@ pub fn tools() -> Vec<Value> {
             "act",
             "Perform up to 8 ordered actions and return screenshots; uncertain input is never repeated",
             schema(
-                json!({"actions":actions,"observeAfterEach":{"type":"boolean","default":true},"profile":profile,"settle":{"type":"boolean","default":true,"description":"iPhone HID: up to 2 s for visual change, then 300 ms stillness within 1.5 s; no-effect input may use the full change window. Android: screencaps until 300 ms stillness, within 1.5 s. This does not prove success. False skips waits."}}),
+                json!({"actions":actions,"observeAfterEach":{"type":"boolean","default":true,"description":"Device targets only: a screenshot after each action except delay; false returns one final screenshot"},"profile":profile,"settle":{"type":"boolean","default":true,"description":"Device targets only. iPhone HID: up to 2 s for visual change, then 300 ms stillness within 1.5 s; no-effect input may use the full change window. Android: screencaps until 300 ms stillness, within 1.5 s. This does not prove success. False skips waits."}}),
                 vec!["actions"],
             ),
             false,
