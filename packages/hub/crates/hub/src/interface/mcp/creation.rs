@@ -7,12 +7,15 @@ use crate::interface::cli::{Cli, Command, WorkspaceCommand};
 use crate::workspaces;
 use canonic_mcp_kit::{Control, stdio::Context};
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a call observes its operation before returning the handle. It
 /// replies before a host that allows two minutes per call gives up, which would
 /// leave the caller without the operation's ID.
 const WAIT: Duration = Duration::from_secs(100);
+
+/// How long an operation confirmed late in its call is still followed.
+const SETTLE: Duration = Duration::from_secs(10);
 
 /// How long this command may wait here and what it first reports, or `None`
 /// when it returns after the short script wait.
@@ -42,11 +45,13 @@ pub(super) fn waits(cli: &Cli) -> Option<(Duration, &'static str)> {
 
 /// Runs the command and observes its outcome. If the wait reaches its limit,
 /// the pending view includes the `operation_show` action. Cancellation ends
-/// the wait without a reply.
+/// the wait without a reply. `started` is when the tool call arrived: a host
+/// also counts the review and the user's answer against its own limit.
 pub(super) fn call(
     cli: &Cli,
     context: &Context,
     margin: Duration,
+    started: Instant,
     (limit, first): (Duration, &str),
 ) -> Value {
     let mut phases = Phases::default();
@@ -54,7 +59,8 @@ pub(super) fn call(
     let stopped = || context.check().is_err();
     crate::envelope_waiting(
         cli,
-        &workspaces::Wait::new(reply_window(context.control(), margin, limit), &stopped),
+        &workspaces::Wait::new(reply_window(context.control(), margin, limit), &stopped)
+            .following_until(follow_end(started, Instant::now(), limit)),
         Some(&mut |result| {
             if let Some(message) = progress_message(result) {
                 phases.emit(&message, report(context));
@@ -80,6 +86,13 @@ pub(super) fn quiet(cli: &Cli, context: &Context, margin: Duration) -> Value {
     let stopped = || context.check().is_err();
     let window = reply_window(context.control(), margin, WAIT);
     crate::envelope_waiting(cli, &workspaces::Wait::new(window, &stopped), None)
+}
+
+/// When a command confirmed at `now` stops following its operation: `limit`
+/// after its tool call arrived, or [`SETTLE`] from now when that is later, so a
+/// quick operation still reports its outcome.
+fn follow_end(started: Instant, now: Instant, limit: Duration) -> Instant {
+    (started + limit).max(now + SETTLE)
 }
 
 /// Bound operation observation and reserve reply time if the control is timed.
@@ -153,6 +166,21 @@ mod tests {
         // Hosts end a call at two minutes at the earliest; past that, the
         // caller would lose the operation's handle.
         assert!(WAIT + margin < Duration::from_mins(2));
+    }
+
+    #[test]
+    fn a_late_confirmation_shortens_the_wait_but_never_refuses_the_removal() {
+        let started = Instant::now();
+        let end = |confirmed: Duration| follow_end(started, started + confirmed, WAIT) - started;
+        // The review and the answer count against the call's own limit.
+        assert_eq!(end(Duration::ZERO), WAIT);
+        assert_eq!(end(Duration::from_secs(60)), WAIT);
+        // An answer after the limit still gets a moment to report the outcome.
+        let late = Duration::from_mins(10);
+        assert_eq!(end(late), late + SETTLE);
+        let stopped = || false;
+        let wait = workspaces::Wait::new(WAIT, &stopped).following_until(started);
+        assert!(wait.admit_deletion().is_ok());
     }
 
     #[test]

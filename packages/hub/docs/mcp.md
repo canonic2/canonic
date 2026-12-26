@@ -334,14 +334,16 @@ The user's statement that the workspace is done establishes completion. Hub chec
 checkout ownership, local branch preservation and removal blockers. Use
 `workspace_remove_preview` when the user requests read-only inspection.
 
-After confirmation, `workspace_remove` and `workspace_data_reset` wait up to 100
-seconds for the outcome. Deleting a large checkout can take longer: the reply
-then shows the operation still running, with the `operation_show` call that
-follows it. Don't repeat the removal. `wait_expired` means the limit passed
-before the deletion started: nothing was deleted for that workspace, so review
-it again. `gate_source_busy` means other Gate work held the project until the
-limit, before anything was recorded: repeat the call. The review before
-confirmation and `workspace_remove_preview` have their own 100 seconds.
+After confirmation, `workspace_remove` and `workspace_data_reset` follow the
+deletion until 100 seconds after the call started. If the review and your answer
+took longer than that, they follow it for a few more seconds. Deleting a large
+checkout can take longer: the reply then shows the operation still running, with
+the `operation_show` call that follows it. Don't repeat the removal.
+`wait_expired` means the limit passed before the deletion started: nothing was
+deleted for that workspace, so review it again. A slow answer never causes it.
+`gate_source_busy` means other Gate work held the project until the limit, before
+anything was recorded: repeat the call. The review before confirmation and
+`workspace_remove_preview` have their own 100 seconds.
 After `manager_timeout`, check its `request_id` with `operation_show`
 before you repeat the removal. With `_meta.progressToken`, the call
 reports each step it observes, such as `Removing the checkout`. Cancelling the

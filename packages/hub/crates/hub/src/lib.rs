@@ -1686,9 +1686,13 @@ fn batch_digest_confirmed(
             .iter()
             .map(|(label, id)| (label.clone(), id.clone(), make_single(id, None, None)))
             .collect();
+        #[cfg(unix)]
+        let snapshot = std::sync::Arc::new(workspaces::engine::Engine::inspection(state_root)?);
         let previews = batch::parallel_map(None, preview_inputs, |(label, id, single)| {
             // An expired or cancelled batch skips the reviews it has left.
             wait.map_or(Ok(()), workspaces::Wait::admit_deletion)?;
+            #[cfg(unix)]
+            let _shared = workspaces::manager::transport::Review::share(state_root, &snapshot)?;
             workspaces::command_waiting(&single, None, wait).map(|data| (label, id, data))
         });
         Ok(previews.into_iter().collect::<workspaces::Result<_>>()?)

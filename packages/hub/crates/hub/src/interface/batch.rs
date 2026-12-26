@@ -9,7 +9,7 @@ use std::{
     fmt::Write as _,
     path::Path,
     sync::{
-        Mutex,
+        Condvar, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -80,12 +80,13 @@ pub(crate) fn resolve_workspaces(
     state: &Path,
     selected: &[String],
 ) -> Result<Vec<(String, String)>> {
+    let registry = workspaces::storage::Store::snapshot(state)?;
     let resolved = selected
         .iter()
         .map(|selector| {
             Ok((
                 selector.clone(),
-                workspaces::select_id(state, Some(selector))?,
+                workspaces::select_in(&registry, selector)?,
             ))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -108,22 +109,69 @@ pub(crate) fn run_commands(
 pub(crate) type Report<'a> = &'a (dyn Fn(&str, &Value) + Sync);
 
 /// [`run_commands`], passing each item's progress to `report`.
+///
+/// Items whose operations outlive the command are each recorded without waiting
+/// for another item's operation to finish: a removal can take minutes, and an
+/// item not recorded by the caller's limit is lost.
 pub(crate) fn run_reporting(
     state_root: Option<&Path>,
     items: Vec<(String, Cli)>,
     wait: Option<&workspaces::Wait<'_>>,
     report: Option<Report<'_>>,
 ) -> Value {
-    let outcomes = parallel_map(state_root, items, |(item, single)| {
-        let result = if let Some(report) = report {
-            let mut progress = |value: &Value| report(&item, value);
-            workspaces::command_waiting(&single, Some(&mut progress), wait)
-        } else {
-            workspaces::command_waiting(&single, None, wait)
+    let follows = items
+        .iter()
+        .all(|(_, single)| workspaces::outlives_command(&single.command, wait));
+    let admissions = Admissions::new(MAX_WORKERS);
+    let workers = if follows { items.len() } else { MAX_WORKERS };
+    let outcomes = map_with(workers, state_root, items, |(item, single)| {
+        let mut admitting = follows.then(|| admissions.enter());
+        // The first progress is the recorded operation.
+        let mut progress = |value: &Value| {
+            admitting.take();
+            if let Some(report) = report {
+                report(&item, value);
+            }
         };
+        let result = workspaces::command_waiting(&single, Some(&mut progress), wait);
         ItemOutcome::from_workspace_result(item, result)
     });
     envelope(outcomes)
+}
+
+/// Bounds how many items of a batch are being recorded at once.
+struct Admissions {
+    free: Mutex<usize>,
+    released: Condvar,
+}
+
+/// One item's place among [`Admissions`], given back when it is dropped.
+struct Admitting<'a>(&'a Admissions);
+
+impl Admissions {
+    fn new(limit: usize) -> Self {
+        Self {
+            free: Mutex::new(limit),
+            released: Condvar::new(),
+        }
+    }
+
+    fn enter(&self) -> Admitting<'_> {
+        let free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut free = self
+            .released
+            .wait_while(free, |free| *free == 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        *free -= 1;
+        Admitting(self)
+    }
+}
+
+impl Drop for Admitting<'_> {
+    fn drop(&mut self) {
+        *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.0.released.notify_one();
+    }
 }
 
 /// Runs `work` across `items` concurrently with bounded parallelism while
@@ -131,6 +179,16 @@ pub(crate) fn run_reporting(
 /// and no background manager is running, worker threads borrow a shared
 /// in-process `Engine` so they do not contend on the project writer lease.
 pub(crate) fn parallel_map<T, R, F>(state_root: Option<&Path>, items: Vec<T>, work: F) -> Vec<R>
+where
+    T: Send,
+    R: Send,
+    F: Fn(T) -> R + Sync,
+{
+    map_with(MAX_WORKERS, state_root, items, work)
+}
+
+/// [`parallel_map`] with at most `limit` worker threads.
+fn map_with<T, R, F>(limit: usize, state_root: Option<&Path>, items: Vec<T>, work: F) -> Vec<R>
 where
     T: Send,
     R: Send,
@@ -147,7 +205,7 @@ where
     let _ = state_root;
 
     let count = items.len();
-    let workers = count.min(MAX_WORKERS);
+    let workers = count.min(limit);
     let queue: Vec<Mutex<Option<T>>> = items
         .into_iter()
         .map(|item| Mutex::new(Some(item)))
@@ -472,6 +530,23 @@ mod tests {
             peak.load(Ordering::SeqCst) >= 2,
             "expected parallel workers"
         );
+    }
+
+    #[test]
+    fn an_item_is_recorded_as_soon_as_an_earlier_one_was() {
+        let admissions = Admissions::new(1);
+        let recorded = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let first = admissions.enter();
+            scope.spawn(|| {
+                let _second = admissions.enter();
+                assert_eq!(recorded.load(Ordering::SeqCst), 1);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            recorded.store(1, Ordering::SeqCst);
+            drop(first);
+        });
+        assert_eq!(*admissions.free.lock().unwrap(), 1);
     }
 
     #[test]

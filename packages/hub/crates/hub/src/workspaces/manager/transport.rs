@@ -515,6 +515,53 @@ thread_local! {
     static LOCAL: RefCell<LocalOwners> = const { RefCell::new(BTreeMap::new()) };
     /// True on scoped batch worker threads borrowing the parent thread's local owner.
     static BORROWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The snapshot this thread's removal and reset reviews read.
+    static REVIEW: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
+}
+
+/// A read-only engine and the project state folder it read.
+type Snapshot = (std::path::PathBuf, Arc<Engine>);
+
+/// Makes one thread's removal and reset reviews read a shared snapshot, so a
+/// batch replays the project's journal once instead of once per item. The
+/// confirmed request still checks the live state.
+pub(crate) struct Review {
+    previous: Option<Snapshot>,
+    // The snapshot is set for the thread that made this guard.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Review {
+    pub(crate) fn share(root: &Path, engine: &Arc<Engine>) -> Result<Self> {
+        let snapshot = (std::path::absolute(root)?, Arc::clone(engine));
+        Ok(Self {
+            previous: REVIEW.with(|review| review.borrow_mut().replace(snapshot)),
+            _thread: std::marker::PhantomData,
+        })
+    }
+
+    /// The shared snapshot of `root`, when `action` is a review that reads it.
+    fn of(root: &Path, action: &Action) -> Option<Arc<Engine>> {
+        if !matches!(
+            action,
+            Action::Cleanup { confirm: None, .. } | Action::DataReset { confirm: None, .. }
+        ) {
+            return None;
+        }
+        REVIEW.with(|review| {
+            review
+                .borrow()
+                .as_ref()
+                .filter(|(shared, _)| shared == root)
+                .map(|(_, engine)| Arc::clone(engine))
+        })
+    }
+}
+
+impl Drop for Review {
+    fn drop(&mut self) {
+        REVIEW.with(|review| *review.borrow_mut() = self.previous.take());
+    }
 }
 
 /// Other calls may inspect an owner without inheriting its lifetime or write
@@ -859,6 +906,9 @@ fn send_request(
     validate_request_paths(&root, &action)?;
     // An older serving manager may still treat a preview as a mutation.
     if crate::workspaces::inspection::is_preview(&action) {
+        if let Some(engine) = Review::of(&root, &action) {
+            return engine.dispatch(action);
+        }
         return crate::workspaces::inspection::inspect(&root, &action);
     }
     let runtime = match runtime_root(&root) {

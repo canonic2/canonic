@@ -783,7 +783,7 @@ impl Engine {
         let admission = lock(&mutex)?;
         // Direct shells and execs are unrecorded; their lock refuses a confirmed
         // cleanup while one runs and keeps new ones out until it is recorded.
-        let _direct = self.direct_lock(workspace, input.confirm.is_some())?;
+        let direct = self.direct_lock(workspace, input.confirm.is_some())?;
         // A removal preview stops nothing, so it may read the inventory while
         // the workspace's runtime still runs; it lists what confirming stops.
         let preview = input.confirm.is_none() && matches!(input.kind, "remove" | "cleanup");
@@ -919,6 +919,9 @@ impl Engine {
             state.requests.insert(input.id.into(), input.id.into());
             Ok(generation)
         })?;
+        // The recorded cleanup keeps direct commands out from here. Forgetting
+        // takes this lock again and would report it as a running shell.
+        drop(direct);
         drop(admission);
         self.spawn_cleanup(input.id, &generation);
         self.operation(input.id)

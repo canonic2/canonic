@@ -509,13 +509,15 @@ impl Target {
             .split(|byte| *byte == 0)
             .filter(|file| !file.is_empty() && !file.contains(&b'\n'))
         {
+            // `diff-tree` names files from the worktree root, and a Gate entry
+            // folder is below it, where a plain pathspec would be resolved.
+            input.extend_from_slice(b":(top,literal)");
             input.extend_from_slice(file);
             input.push(b'\n');
         }
         git.text_with_input(
             path,
             &[
-                "--literal-pathspecs",
                 "rev-list",
                 "--first-parent",
                 &format!("--max-count={HISTORY}"),

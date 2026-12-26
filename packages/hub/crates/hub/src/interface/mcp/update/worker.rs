@@ -555,7 +555,7 @@ fn command_outcome(cli: &crate::interface::cli::Cli, context: &super::Context) -
     let value = if context.check().is_err() {
         super::super::envelopes::failure(2, "cancelled", "Request cancelled before execution")
     } else {
-        super::super::command_result(cli, context)
+        super::super::command_result(cli, context, Instant::now())
     };
     Outcome::Tool(super::super::envelopes::result(value))
 }
