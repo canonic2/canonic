@@ -296,7 +296,10 @@ result error tool
 
 Use `mcp --url https://mcp.example.com/mcp` for a server that is already
 running over Streamable HTTP. Every exchange must succeed unless a
-`result error` step expects it to fail. Failures have a class:
+`result error` step expects it to fail: without one before the next exchange,
+the goal fails at the `call` with the server's error. To check the error's text
+too, add `result contains` before or after `result error`. Failures have a
+class:
 
 | Class | Meaning |
 | --- | --- |
@@ -307,9 +310,19 @@ running over Streamable HTTP. Every exchange must succeed unless a
 | `schema` | The tool's structured result does not match its output schema |
 | `timeout` | No answer in time |
 
- `expect notification`
+`expect notification`
 asserts a message the server sent on its own, and `answer accept JSON`,
 `answer decline` or `answer cancel` answers the server's next elicitation.
+
+Run variables work in the JSON of `call`, `request` and `answer`. Use
+`${WORK}`, the folder the goal starts in, for a tool that takes an absolute
+path:
+
+```text
+mcp acme mcp serve
+call show '{"path":"${WORK}/projects"}'
+json result /structuredContent/path == '"[CWD]/projects"'
+```
 
 The session stays open while the goal uses a terminal, so you can approve
 something at a prompt and then check it over MCP:
@@ -723,14 +736,16 @@ $ testrun suite run --shard 1/4 --retries 1 --report-dir test-results
 
 The evidence for a goal holds each program's arguments and
 environment, the variables it did not receive, the working directory's added,
-changed and removed files, findings, leftovers, the output transcript and
-terminal recordings. Evidence is redacted like compared output, and no
+changed and removed files, findings, leftovers, terminal recordings and a
+transcript of the programs' output and a Markdown goal's MCP requests and
+replies. Evidence is redacted like compared output, and no
 evidence file or finding shows your home directory: paths under it appear as
 `[HOST_HOME]`. The summary names the shard only when you ran one.
 
-When a `contains`, `matches` or `empty` check fails, `actual` in the failure
-shows the text it read. For a long text it shows the start and the end, and
-`actualPath` names the evidence file with up to 1 MiB of it.
+When a `contains`, `matches`, `empty`, `json` or `result error` check fails,
+`actual` in the failure shows the text or MCP reply it read. For a long text it
+shows the start and the end, and `actualPath` names the evidence file with up to
+1 MiB of it.
 
 You can use the same report directory again. Each run replaces the reports and
 the evidence of the goals it ran. Evidence of goals it didn't run stays, and so

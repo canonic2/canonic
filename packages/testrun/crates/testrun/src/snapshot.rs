@@ -126,6 +126,8 @@ impl Redaction {
             if cfg!(windows) {
                 spellings.push(spelling.replace('\\', "/"));
             }
+            // JSON escapes the separators of a Windows path.
+            spellings.push(spelling.replace('\\', r"\\"));
         }
         for spelling in spellings {
             if spelling.len() > 1 && !self.paths.iter().any(|(_, s)| *s == spelling) {
@@ -481,6 +483,15 @@ mod tests {
             text,
             "in [CWD] and [ROOT]/tmp at [TIME] on [LOCALHOST] v[VERSION]\n"
         );
+    }
+
+    /// JSON writes each separator of a Windows path twice.
+    #[test]
+    fn redacts_windows_paths_inside_json() {
+        let mut redaction = Redaction::default();
+        redaction.path("[CWD]", Path::new(r"C:\runs\abc\work"));
+        let text = serde_json::json!({"path":r"C:\runs\abc\work/main"}).to_string();
+        assert_eq!(redaction.apply(&text), r#"{"path":"[CWD]/main"}"#);
     }
 
     /// The account's home from the user database is redacted even when

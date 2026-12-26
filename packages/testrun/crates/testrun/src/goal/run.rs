@@ -10,6 +10,7 @@
 
 pub(crate) mod browser;
 mod checks;
+mod mcp;
 mod mobile;
 pub(super) mod workflow;
 
@@ -78,7 +79,7 @@ pub(crate) struct Failure {
     pub(crate) section: Option<String>,
     pub(crate) step: String,
     pub(crate) message: String,
-    /// The text a `contains`, `matches` or `empty` check read.
+    /// The text a failed check read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) actual: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,7 +203,8 @@ pub(crate) struct Evidence {
     pub(crate) programs: Vec<Value>,
     /// Files added, changed or removed in the working directory.
     pub(crate) files: Value,
-    /// The output of every program, in order; written as a separate file.
+    /// The output of every program and a Markdown goal's MCP exchanges, in
+    /// order; written as a separate file.
     #[serde(skip)]
     pub(crate) transcript: String,
     /// The text a failed check read, when the failure shows only part of it;
@@ -282,8 +284,8 @@ struct Runner<'a> {
     latest: Latest,
     last_run: Option<(usize, command::Outcome)>,
     exit_checked: bool,
-    last_result: Option<(usize, Value)>,
-    result_checked: bool,
+    /// The last MCP exchange, which `result` steps read.
+    last_result: Option<Value>,
     store: snapshot::Store,
     snapshots: SnapshotCounts,
     violations: Vec<Violation>,
@@ -431,7 +433,6 @@ impl<'a> Runner<'a> {
             last_run: None,
             exit_checked: true,
             last_result: None,
-            result_checked: true,
             store: snapshot::Store::for_goal(path, options.update_snapshots),
             snapshots: SnapshotCounts::default(),
             violations: Vec::new(),
@@ -566,7 +567,6 @@ impl Runner<'_> {
         }
         self.using_page = false;
         self.settle_exit()?;
-        self.settle_result()?;
         // Pages and apps close before programs that might be serving them.
         self.devices
             .close()
@@ -683,30 +683,6 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// Fails when the last MCP exchange went unchecked and failed.
-    fn settle_result(&mut self) -> Step0 {
-        if self.result_checked {
-            return Ok(());
-        }
-        self.result_checked = true;
-        if let Some((line, result)) = &self.last_result
-            && result["ok"] != true
-        {
-            let message = format!(
-                "{} failed ({}): {}; add `result error {}` after it if that is expected",
-                result["method"].as_str().unwrap_or("The request"),
-                result["errorClass"].as_str().unwrap_or("unknown"),
-                result["error"]["message"].as_str().unwrap_or_default(),
-                result["errorClass"].as_str().unwrap_or("CLASS"),
-            );
-            let mut failure = self.failure(*line, message);
-            failure.output =
-                Some(self.shown(&serde_json::to_string_pretty(result).unwrap_or_default()));
-            return Err(failure);
-        }
-        Ok(())
-    }
-
     /// Keeps new `violations` of the program started at goal `line`.
     fn collect(&mut self, line: usize, violations: &[Violation]) {
         for violation in violations {
@@ -787,7 +763,7 @@ impl Runner<'_> {
         self.evidence.programs.push(program);
     }
 
-    /// Appends redacted program output to the transcript evidence.
+    /// Appends redacted text to the transcript evidence.
     fn keep_transcript(&mut self, text: &str) {
         let room = TRANSCRIPT_BYTES.saturating_sub(self.evidence.transcript.len());
         if room == 0 {
@@ -1080,19 +1056,18 @@ impl Runner<'_> {
                 pointer,
                 expected,
             } => {
-                let text = self.stream_text(line, stream)?.unwrap_or_default();
+                let text = self.stream_text(line, stream)?.ok_or_else(|| {
+                    self.failure(line, format!("{} does not exist", stream_name(stream)))
+                })?;
                 let at = |text: &str| checks::json_at(text, pointer);
-                let value = at(&text).map_err(|message| self.failure(line, message))?;
+                let value =
+                    at(&text).map_err(|message| self.check_failure(line, message, &text))?;
                 // Like text checks, either the real value or its placeholder
                 // passes.
                 if value != *expected && at(&self.redact(&text)).as_ref() != Ok(expected) {
                     let value = at(&self.shown(&text)).unwrap_or(value);
-                    return Err(self
-                        .failure(
-                            line,
-                            format!("Expected {expected} at `{pointer}`, got {value}"),
-                        )
-                        .into());
+                    let message = format!("Expected {expected} at `{pointer}`, got {value}");
+                    return Err(self.check_failure(line, message, &text).into());
                 }
             }
             StepKind::ViolationsNone => {
@@ -1260,8 +1235,7 @@ impl Runner<'_> {
                 .await?;
             }
             StepKind::ResultError(class) => {
-                self.result_checked = true;
-                let Some((_, result)) = &self.last_result else {
+                let Some(result) = &self.last_result else {
                     return Err(self
                         .failure(line, "`result error` needs an MCP call before it")
                         .into());
@@ -1281,16 +1255,11 @@ impl Runner<'_> {
                             actual.map_or_else(|| "success".to_owned(), |c| format!("a {c} error"))
                         )
                     };
-                    return Err(self.failure(line, message).into());
+                    let reply = mcp::reply_text(result);
+                    return Err(self.check_failure(line, message, &reply).into());
                 }
             }
-            StepKind::Answer { action, content } => {
-                let mut answer = json!({"action":"mcp_answer","decision":action});
-                if !content.is_null() {
-                    answer["content"] = content.clone();
-                }
-                self.act(line, Kind::Mcp, answer).await?;
-            }
+            StepKind::Answer { action, content } => self.answer(line, action, content).await?,
         }
         Ok(())
     }
@@ -1371,7 +1340,6 @@ impl Runner<'_> {
 
     async fn start(&mut self, line: usize, kind: Kind, launch: Launch) -> Step0 {
         self.settle_exit()?;
-        self.settle_result()?;
         if let Some(previous) = self.program(kind).cloned() {
             self.end_session(&previous).await;
             self.programs.retain(|program| program.session.kind != kind);
@@ -1446,22 +1414,6 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn exchange(&mut self, line: usize, action: Value, snapshot: Option<&str>) -> Step0 {
-        self.settle_result()?;
-        let result = self.act(line, Kind::Mcp, action).await?;
-        let ok = result["ok"] == true;
-        self.last_result = Some((line, result.clone()));
-        self.result_checked = false;
-        if let Some(name) = snapshot {
-            if !ok {
-                return self.settle_result();
-            }
-            let text = serde_json::to_string_pretty(&result["result"]).unwrap_or_default();
-            self.snapshot(line, name, &text)?;
-        }
-        Ok(())
-    }
-
     fn snapshot(&mut self, line: usize, name: &str, text: &str) -> Step0 {
         match self
             .store
@@ -1509,18 +1461,11 @@ impl Runner<'_> {
                 .session(line, Kind::Terminal)?
                 .screen_text()
                 .unwrap_or_default(),
-            (Stream::Result, _) => {
-                let (_, result) = self
-                    .last_result
-                    .as_ref()
-                    .ok_or_else(|| self.failure(line, "`result` needs an MCP call before it"))?;
-                let value = if result["ok"] == true {
-                    &result["result"]
-                } else {
-                    &result["error"]
-                };
-                serde_json::to_string_pretty(value).unwrap_or_default()
-            }
+            (Stream::Result, _) => self
+                .last_result
+                .as_ref()
+                .map(mcp::reply_text)
+                .ok_or_else(|| self.failure(line, "`result` needs an MCP call before it"))?,
             (_, Latest::Run) => {
                 let (_, outcome) = self.last_run.as_ref().expect("a run is latest");
                 output_stream(stream, &outcome.stdout, &outcome.stderr)
@@ -1544,14 +1489,7 @@ impl Runner<'_> {
         stream: &Stream,
         check: &TextCheck,
     ) -> Step0 {
-        let what = match stream {
-            Stream::Stdout => "stdout".to_owned(),
-            Stream::Stderr => "stderr".to_owned(),
-            Stream::Output => "output".to_owned(),
-            Stream::Screen => "the screen".to_owned(),
-            Stream::Result => "the result".to_owned(),
-            Stream::File(path) => format!("file {path}"),
-        };
+        let what = stream_name(stream);
         let actual = self.stream_text(line, stream)?;
         if let TextCheck::Snapshot(name) = check {
             if negated {
@@ -1577,20 +1515,13 @@ impl Runner<'_> {
             } else {
                 checked.message
             };
-            let mut failure = self.failure(line, message);
-            if let (
-                TextCheck::Contains(_) | TextCheck::Matches(_) | TextCheck::Empty,
-                Some(actual),
-            ) = (check, &actual)
-            {
-                // Shortened last, so a cut never leaves part of a secret.
-                let mut text = self.shown(&actual.raw);
-                failure.actual = Some(excerpt(&text, ACTUAL_BYTES));
-                if text.len() > ACTUAL_BYTES {
-                    text.truncate(text.floor_char_boundary(TRANSCRIPT_BYTES));
-                    self.evidence.actual = Some(text);
-                }
-            }
+            let mut failure = match (check, &actual) {
+                (
+                    TextCheck::Contains(_) | TextCheck::Matches(_) | TextCheck::Empty,
+                    Some(actual),
+                ) => self.check_failure(line, message, &actual.raw),
+                _ => self.failure(line, message),
+            };
             // A diff splits lines, so secrets are masked before it is made.
             failure.diff = checked.expected.zip(actual).map(|(expected, actual)| {
                 snapshot::diff(&self.goal.mask.apply(&expected), &self.shown(&actual.raw))
@@ -1599,20 +1530,48 @@ impl Runner<'_> {
         }
         Ok(())
     }
+
+    /// The failure of a check that read `raw`, which it shows. A long text is
+    /// also kept as evidence.
+    fn check_failure(&mut self, line: usize, message: String, raw: &str) -> Box<Failure> {
+        let mut failure = self.failure(line, message);
+        // Shortened last, so a cut never leaves part of a secret.
+        let mut text = self.shown(raw);
+        let more = format!(
+            "; a report directory keeps more in {}",
+            crate::suite::report::ACTUAL_FILE
+        );
+        failure.actual = Some(excerpt(&text, ACTUAL_BYTES, &more));
+        if text.len() > ACTUAL_BYTES {
+            text.truncate(text.floor_char_boundary(TRANSCRIPT_BYTES));
+            self.evidence.actual = Some(text);
+        }
+        failure
+    }
 }
 
-/// The start and end of `text` when it is longer than `limit` bytes.
-fn excerpt(text: &str, limit: usize) -> String {
+/// The start and end of `text` when it is longer than `limit` bytes. `more`
+/// follows the count of bytes left out, to say where they are.
+fn excerpt(text: &str, limit: usize, more: &str) -> String {
     if text.len() <= limit {
         return text.to_owned();
     }
     let start = &text[..text.floor_char_boundary(limit / 2)];
     let end = crate::program::tail(text, limit / 2);
     let omitted = text.len() - start.len() - end.len();
-    format!(
-        "{start}\n[… {omitted} bytes left out; a report directory keeps more in {} …]\n{end}",
-        crate::suite::report::ACTUAL_FILE
-    )
+    format!("{start}\n[… {omitted} bytes left out{more} …]\n{end}")
+}
+
+/// What a failure calls the text of `stream`.
+fn stream_name(stream: &Stream) -> String {
+    match stream {
+        Stream::Stdout => "stdout".to_owned(),
+        Stream::Stderr => "stderr".to_owned(),
+        Stream::Output => "output".to_owned(),
+        Stream::Screen => "the screen".to_owned(),
+        Stream::Result => "the result".to_owned(),
+        Stream::File(path) => format!("file {path}"),
+    }
 }
 
 /// `stdout`, `stderr` or both, for an output stream.
@@ -1823,6 +1782,8 @@ steps:
     }
 
     /// An MCP server whose `count` tool says how often this process was called.
+    /// `fail` is a tool error, `echo` returns the message it received and
+    /// `ask` the answer to an elicitation.
     #[cfg(unix)]
     const COUNTER: &str = r#"n=0
 while IFS= read -r line; do
@@ -1832,6 +1793,14 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"acme","version":"1.0.0"}}}\n' "$id";;
     *'"tools/list"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"count","inputSchema":{"type":"object"}}]}}\n' "$id";;
+    *'"name":"fail"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"name is required"}]}}\n' "$id";;
+    *'"name":"ask"'*)
+      printf '{"jsonrpc":"2.0","id":900,"method":"elicitation/create","params":{"message":"Where?"}}\n'
+      IFS= read -r line
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[],"structuredContent":%s}}\n' "$id" "$line";;
+    *'"name":"echo"'*|*'"acme/echo"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[],"structuredContent":%s}}\n' "$id" "$line";;
     *'"tools/call"'*)
       n=$((n+1))
       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"call %s"}]}}\n' "$id" "$n";;
@@ -2013,6 +1982,10 @@ screen contains 'Got yes'
                     "d-long.md",
                     "run /bin/sh -c 'echo first; i=0; while [ $i -lt 1000 ]; do echo middle; i=$((i+1)); done; echo last'\nstdout contains never\n",
                 ),
+                (
+                    "e-missing.md",
+                    "run /bin/echo x\njson file:missing.json /a == '1'\n",
+                ),
             ],
         )
         .await;
@@ -2034,14 +2007,130 @@ screen contains 'Got yes'
         );
         let whole = std::fs::read_to_string(failure(3)["actualPath"].as_str().unwrap()).unwrap();
         assert_eq!(whole.lines().count(), 1002);
+        // A missing file has no text to show.
+        assert_eq!(failure(4)["message"], "file missing.json does not exist");
+        assert!(failure(4).get("actual").is_none(), "{report:#}");
         let junit = std::fs::read_to_string(root.join("report/junit.xml")).unwrap();
         assert!(junit.contains("call 1"), "{junit}");
     }
 
+    /// Everything a goal sends an MCP server has its run variables replaced.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_steps_send_run_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let steps = r#"env ACME_DIR=data
+mcp /bin/sh server.sh
+call echo '{"path":"${WORK}/${ACME_DIR}","unknown":"${OTHER}"}'
+json result /structuredContent/params/arguments/path == '"[CWD]/data"'
+json result /structuredContent/params/arguments/unknown == '"${OTHER}"'
+request acme/echo '{"paths":["${WORK}/data"]}'
+json result /structuredContent/params/paths/0 == '"[CWD]/data"'
+answer accept '{"path":"${WORK}/data"}'
+call ask
+json result /structuredContent/result/content/path == '"[CWD]/data"'
+"#;
+        let report = run_goals(&root, &[("variables.md", steps)]).await;
+        assert_eq!(report["goals"][0]["outcome"], "passed", "{report:#}");
+    }
+
+    /// An MCP error the goal doesn't expect fails at its call, whatever the
+    /// steps after it check. An expected one can be checked before or after
+    /// `result error`.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn later_checks_never_hide_an_mcp_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let unexpected = [
+            "json result /structuredContent/name == '\"Ada\"'\n",
+            "result contains 'name is required'\n",
+            "result snapshot reply\n",
+            "file missing.txt exists\n",
+            "! result error\n",
+            // Neither step checks this call.
+            "result contains Ada\n[!unix] result error tool\n",
+            "result contains Ada\ncall fail\nresult error tool\n",
+        ];
+        let expected = [
+            "result contains 'name is required'\nresult error tool\n",
+            "result error tool\njson result /message == '\"name is required\"'\n",
+            "! result error timeout\n",
+        ];
+        let goals: Vec<(String, String)> = unexpected
+            .iter()
+            .chain(&expected)
+            .enumerate()
+            .map(|(index, checks)| {
+                let steps = format!("mcp /bin/sh server.sh\ncall fail\n{checks}");
+                (format!("{index}.md"), steps)
+            })
+            .collect();
+        let goals: Vec<(&str, &str)> = goals
+            .iter()
+            .map(|(name, steps)| (name.as_str(), steps.as_str()))
+            .collect();
+        let report = run_goals(&root, &goals).await;
+        for index in 0..unexpected.len() {
+            let failure = &report["goals"][index]["failure"];
+            assert_eq!(failure["line"], 3, "{index}: {report:#}");
+            let message = failure["message"].as_str().unwrap();
+            assert!(message.contains("name is required"), "{index}: {message}");
+        }
+        for index in unexpected.len()..goals.len() {
+            assert_eq!(report["goals"][index]["outcome"], "passed", "{report:#}");
+        }
+        assert!(!root.join("goals/snapshots").exists(), "{report:#}");
+    }
+
+    /// A failed check of an MCP reply shows the reply, and the transcript has
+    /// every exchange.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn failed_result_checks_show_the_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let goals = [
+            (
+                "a-missing.md",
+                "mcp /bin/sh server.sh\ncall count\ncall count\njson result /name == '1'\n",
+                "call 2",
+            ),
+            (
+                "b-different.md",
+                "mcp /bin/sh server.sh\ncall count\ncall count\njson result /content/0/text == '\"call 9\"'\n",
+                "call 2",
+            ),
+            (
+                "c-success.md",
+                "mcp /bin/sh server.sh\ncall count\ncall count\nresult error\n",
+                "call 2",
+            ),
+            (
+                "d-error.md",
+                "mcp /bin/sh server.sh\ncall count\ncall fail\nresult contains Ada\nresult error tool\n",
+                "name is required",
+            ),
+        ];
+        let report = run_goals(&root, &goals.map(|(name, steps, _)| (name, steps))).await;
+        for (index, (name, _, reply)) in goals.into_iter().enumerate() {
+            let failure = &report["goals"][index]["failure"];
+            assert_eq!(failure["line"], 5, "{name}: {report:#}");
+            let actual = failure["actual"].as_str().unwrap();
+            assert!(actual.contains(reply), "{name}: {actual}");
+            let evidence = root.join(format!("report/evidence/goals_{name}"));
+            let transcript = std::fs::read_to_string(evidence.join("transcript.txt")).unwrap();
+            for text in ["\"tool\":\"count\"", "call 1", "? ok", reply] {
+                assert!(transcript.contains(text), "{name}: {transcript}");
+            }
+        }
+    }
+
     #[test]
     fn excerpts_keep_whole_characters() {
-        assert_eq!(excerpt("short", 5), "short");
-        let cut = excerpt(&"é".repeat(10), 6);
+        assert_eq!(excerpt("short", 5, ""), "short");
+        let cut = excerpt(&"é".repeat(10), 6, "");
         assert!(cut.starts_with("é\n[… 16 bytes"), "{cut}");
         assert!(cut.ends_with("…]\né"), "{cut}");
     }
