@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- Add `composer::run_editor_program` to launch an editor executable with explicit arguments directly without a POSIX shell, appending the temporary draft file path as the final argument.
+- On Windows consoles, `TerminalSession::poll` and `InlineSession::poll` combine bursts of pasted key events into a single `Event::Paste` so pasted line breaks do not confirm prompts, and deliver non-ASCII symbols typed via Alt codes (such as `€` with Alt+0128) as ordinary character presses instead of dropping them.
+- Bind keyboard suspension (Ctrl-Z and Ctrl-Alt-Z) only on Unix where job control exists, leaving those keys as ordinary input on Windows (where AltGr chords share Ctrl+Alt).
+- Keep the inline gallery interactive on Windows consoles when `TERM` is unset, while continuing to disable live regions for `TERM=dumb`.
+
 ## 0.6.4
 
 - `tui-gallery --export DIR` writes every runnable scenario as styled JSON frames, one file per component, without opening a terminal. `--columns` and `--rows` set the frame size (100 × 32 by default), and `--colors auto` exports as truecolor so the files don't depend on the exporting terminal. Exported frames show the component alone, without the gallery's header, notes and key hints, and repeat exports are identical.
