@@ -35,6 +35,7 @@ pub(super) fn collect(
                 | "destination"
                 | "argument_paths"
                 | "executable_location"
+                | "executable_blake3"
                 | "docker_isolated_bind"
                 | "field_paths"
         )
