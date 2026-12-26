@@ -198,6 +198,14 @@ in place, the `status` and `doctor` tools say so: `state` is `attention`,
 the installed Shield, so they can refuse requests that the older session reports
 as configured. Reconnect Shield MCP, then call `status` again.
 
+Temporary policy approved in a session older than the installed Shield is saved,
+but hooks don't apply it, because each approval is tied to the Shield version
+that prepared it. This happens after any update, even when `status` reports
+nothing. The
+approval form and the `session_grant_*` results name both versions. Reconnect
+first. If the access is still needed, ask for the temporary policy again before
+considering a permanent policy change.
+
 If `shield status` reports a changed installation, review repair for the
 registered agent and follow any publisher action reported by `shield doctor`.
 

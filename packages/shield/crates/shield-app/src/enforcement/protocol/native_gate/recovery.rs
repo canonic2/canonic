@@ -22,7 +22,7 @@ pub(in crate::enforcement::protocol) fn inspect(
     }
     let cwd = cwd.canonicalize().map_err(|_| "invalid-context")?;
     if !cwd.is_dir() || cwd.to_str().is_none() || !super::super::owns_context(owner, &cwd) {
-        return Err("invalid-context".into());
+        return Err(Refusal::outside_context(owner, &cwd));
     }
     let mut value = json!({"protocol_version":1,"request_id":input.request_id,
         "decision":"deny","disposition":"blocked","code":"policy-files-invalid",
