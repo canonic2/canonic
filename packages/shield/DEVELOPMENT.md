@@ -793,8 +793,8 @@ receipt checks. Setup verifies the payload digest during registration.
 Production state readers select authority metadata, current source, one proposal
 or optional history explicitly. Current policy readers may reuse an authenticated
 compiled plan after checking source integrity. When no cached plan is available,
-`doctor` validates the policy sources and reports integration policy comparison
-as unchecked. Full-source/history fixture readers are unavailable to production
+`doctor` compiles the policy sources in memory to compare the integrations, and
+`status` reports that comparison as unchecked. Full-source/history fixture readers are unavailable to production
 code. CLI policy changes retain prepared evidence across review and commit, with
 fresh authority and file checks at publication.
 

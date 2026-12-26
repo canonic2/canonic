@@ -79,7 +79,9 @@ Once approved, later supported reads and searches under that root use the
 temporary policy. Writes and sibling paths keep their existing policy.
 Fixed Shield protections and host sandbox checks still apply.
 A Codex command covered by a Shield-written prefix still needs an Allow from
-project policy, because Codex would run it outside its sandbox.
+project policy, because Codex would run it outside its sandbox. When project
+policy asks about the command, Shield offers a one-time approval instead of
+running it under the grant.
 
 A conversation can use one approved policy batch at a time. To add a rule
 while keeping an approved folder, look up the active grant with

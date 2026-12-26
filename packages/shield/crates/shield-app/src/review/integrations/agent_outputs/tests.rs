@@ -271,11 +271,12 @@ fn a_fresh_worktree_gets_the_agent_outputs_of_its_main_checkout() {
         "{report}"
     );
     let state = checkpoint(worktree.path());
+    let policy = policy_files(worktree.path());
     // The next request's checkpoint read derives the recorded key, so it skips
     // the projection lease and policy loading.
     assert_eq!(
         state.operator[CHECKED],
-        json!(key(worktree.path(), &state).unwrap().unwrap())
+        json!(key(worktree.path(), &state, &policy).unwrap().unwrap())
     );
     assert!(
         registration(&state.operator)
@@ -649,6 +650,158 @@ fn workspace_rules_follow_the_prefixes_its_project_published() {
     fs::write(narrower.join(PREFIX_RULES), [0xff]).unwrap();
     let context = crate::review::open(&narrower).unwrap();
     super::recheck(&context).unwrap();
+}
+
+/// A project whose own setup registered Codex's hooks, without Hub.
+fn direct_project(main: &Path) {
+    trust(main);
+    let context = crate::review::mcp::initialize_fixture(main, &policy(Policy::Explicit));
+    let before = checkpoint(main).operator;
+    let plan = setup::prepare(main, &before, IntegrationChoice::agent("codex"))
+        .unwrap()
+        .unwrap();
+    super::super::apply(&context, &before, &plan).unwrap();
+    review_setup(main);
+}
+
+/// Give the custom deploy rule this Codex prefix, or none. A new `reason`
+/// makes it an edit whose plan nothing has compiled yet.
+fn deploy_prefix(root: &Path, reason: &str, prefix: Option<&[&str]>) {
+    let mut rule = json!({"id":"acme-deploy","decision":"allow","reason":reason,
+        "conditions":{"domain":"argv","executable":"acme-deploy",
+            "arguments":{"kind":"prefix","values":["staging"]}}});
+    if let Some(prefix) = prefix {
+        rule["agents"] = json!({"codex":{"prefixes":[prefix]}});
+    }
+    edit_config(root, |config| config["rules"] = json!("rules.yml"));
+    fs::write(
+        root.join(".shield/rules.yml"),
+        crate::policy::rules::document(&[rule]).unwrap().to_string(),
+    )
+    .unwrap();
+}
+
+/// Whether a report names rules that differ from the policy, with the command
+/// that reviews them.
+fn reports_stale_rules(report: &Value) -> bool {
+    report["coverage"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row == "agent prefix rules differ from the active policy; run shield mcp setup")
+}
+
+/// A policy edit that takes a prefix away reaches the rules on the next
+/// request. One that adds or widens a prefix waits for its review, and both
+/// status and doctor say so.
+#[test]
+fn explicit_rules_shrink_with_the_policy_and_grow_only_through_review() {
+    if !isolated(concat!(
+        module_path!(),
+        "::explicit_rules_shrink_with_the_policy_and_grow_only_through_review"
+    )) {
+        return;
+    }
+    let folder = assert_fs::TempDir::new().unwrap();
+    let doctor = |root: &Path| {
+        crate::review::project::doctor(&crate::review::open_diagnostics(root).unwrap()).unwrap()
+    };
+    let staging: &[&str] = &["acme-deploy", "staging"];
+    let canary: &[&str] = &["acme-deploy", "staging", "--canary"];
+    let projects = [
+        ("hub", published_project as fn(&Path)),
+        ("direct", direct_project as fn(&Path)),
+    ];
+    for (name, publish) in projects {
+        let main = folder.canonicalize().unwrap().join(name);
+        fs::create_dir(&main).unwrap();
+        publish(&main);
+        assert!(!reports_stale_rules(&doctor(&main)), "{name}");
+
+        for (edit, prefix, waits) in [
+            ("add", Some(canary), true),
+            ("widen", Some(staging), true),
+            ("narrow", Some(canary), false),
+            ("remove", None, false),
+        ] {
+            let published = read(&main, PREFIX_RULES);
+            deploy_prefix(&main, &format!("{name} {edit}"), prefix);
+            // Doctor compares the edit before any request compiles it.
+            // Status compiles nothing, so it can only say it didn't look.
+            let before = status(&main);
+            assert_eq!(
+                before["coverage"]["policy_inspection"]["availability"], "unchecked",
+                "{name} {edit}: {before}"
+            );
+            let found = doctor(&main);
+            assert!(reports_stale_rules(&found), "{name} {edit}: {found}");
+            assert_eq!(found["repair_needed"], true, "{name} {edit}");
+
+            crate::review::open(&main).unwrap();
+            let expected = expected_prefix_rules(&main);
+            assert_ne!(published, expected, "{name} {edit}");
+            if waits {
+                assert_eq!(read(&main, PREFIX_RULES), published, "{name} {edit}");
+                assert!(reports_stale_rules(&status(&main)), "{name} {edit}");
+                review_setup(&main);
+            }
+            assert_eq!(read(&main, PREFIX_RULES), expected, "{name} {edit}");
+            assert!(!reports_stale_rules(&status(&main)), "{name} {edit}");
+        }
+
+        // Opting out or pausing enforcement takes every prefix away, and
+        // turning either back is a new publication to review.
+        for (key, off, on) in [
+            ("publish_codex_prefixes", json!(false), json!(true)),
+            ("enforcement", json!("disabled"), json!("enabled")),
+        ] {
+            edit_config(&main, |config| config[key] = off);
+            crate::review::open(&main).unwrap();
+            assert!(!main.join(PREFIX_RULES).exists(), "{name} {key}");
+            edit_config(&main, |config| config[key] = on);
+            crate::review::open(&main).unwrap();
+            assert!(!main.join(PREFIX_RULES).exists(), "{name} {key}");
+            review_setup(&main);
+            assert!(main.join(PREFIX_RULES).exists(), "{name} {key}");
+        }
+
+        // Rules a person changed wait even when the policy only shrank.
+        deploy_prefix(&main, "Acme deploys", Some(staging));
+        crate::review::open(&main).unwrap();
+        review_setup(&main);
+        let edited = format!("{}# reviewed by Acme\n", read(&main, PREFIX_RULES));
+        fs::write(main.join(PREFIX_RULES), &edited).unwrap();
+        deploy_prefix(&main, "Acme deploys", None);
+        crate::review::open(&main).unwrap();
+        assert_eq!(read(&main, PREFIX_RULES), edited, "{name}");
+    }
+}
+
+/// Upkeep records the policy it applied, so an edit saved before the record is
+/// written still reaches the rules on the next request.
+#[test]
+fn an_edit_saved_during_upkeep_is_not_recorded_as_applied() {
+    if !isolated(concat!(
+        module_path!(),
+        "::an_edit_saved_during_upkeep_is_not_recorded_as_applied"
+    )) {
+        return;
+    }
+    let folder = assert_fs::TempDir::new().unwrap();
+    let main = folder.canonicalize().unwrap().join("direct");
+    fs::create_dir(&main).unwrap();
+    direct_project(&main);
+    deploy_prefix(&main, "Acme deploys", Some(&["acme-deploy", "staging"]));
+    review_setup(&main);
+    let context = crate::review::open(&main).unwrap();
+    let applied = policy_files(&main);
+
+    deploy_prefix(&main, "Acme stopped deploying", None);
+    record_checked(&context, &Store::open(&main).unwrap(), &applied).unwrap();
+    crate::review::open(&main).unwrap();
+    let rules = read(&main, PREFIX_RULES);
+    assert!(!rules.contains("acme-deploy"), "{rules}");
+    assert_eq!(rules, expected_prefix_rules(&main));
 }
 
 /// The rules let Codex skip its sandbox, so they wait until the workspace's

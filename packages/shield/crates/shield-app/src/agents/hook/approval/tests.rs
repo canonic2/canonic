@@ -2300,6 +2300,87 @@ fn codex_prefix_commands_without_a_complete_allow_can_be_approved_once() {
     assert!(offered_id(&denied).is_none(), "{denied}");
 }
 
+/// A session grant neither gives a covered command host access nor takes the
+/// one-time approval away from the project's Ask.
+#[cfg(not(windows))]
+#[test]
+fn codex_prefix_asks_can_be_approved_once_during_a_session_grant() {
+    let (_root, context) = codex_prefix_fixture();
+    let root = Path::new(&context.project_root);
+    assert_eq!(shell(root, "codex", "just list"), json!({}));
+    let mut granting = mcp(root, "codex");
+    granting.session_id = Some("acme-session".into());
+    granting.source = "host".into();
+    let grant = review::session_grants::propose(
+        &granting,
+        &json!({"change":{"kind":"rule_add","rule":{"id":"list-all","decision":"allow",
+            "conditions":{"domain":"argv","executable":"just",
+                "arguments":{"kind":"exact","values":["list","--all"]}}}}}),
+    )
+    .unwrap();
+    review::session_grants::apply(&granting, &grant["apply_arguments"], true).unwrap();
+
+    assert_eq!(shell(root, "codex", "just list"), json!({}));
+    for (source, granted) in [("just list --all", true), ("just list --json", false)] {
+        let refused = shell(root, "codex", source);
+        let id = offered_id(&refused).unwrap_or_else(|| panic!("{source}: {refused}"));
+        assert_eq!(
+            refused
+                .to_string()
+                .contains("A session rule allows this command"),
+            granted,
+            "{source}: {refused}"
+        );
+        assert_eq!(
+            request_approve(root, "codex", &id, true)["data"]["status"],
+            "approved"
+        );
+        assert_eq!(shell(root, "codex", source), json!({}), "{source}");
+        let again = shell(root, "codex", source);
+        assert_eq!(
+            again["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{source}: {again}"
+        );
+    }
+    let denied = shell(root, "codex", "just list private");
+    assert_eq!(
+        denied["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{denied}"
+    );
+    assert!(offered_id(&denied).is_none(), "{denied}");
+}
+
+/// A session can lift a project Deny for itself. On a covered command that
+/// opens neither host access nor a one-time approval.
+#[cfg(not(windows))]
+#[test]
+fn a_session_that_lifts_a_project_deny_cannot_release_a_codex_prefix() {
+    let (_root, context) = codex_prefix_fixture();
+    let root = Path::new(&context.project_root);
+    let mut granting = mcp(root, "codex");
+    granting.session_id = Some("acme-session".into());
+    granting.source = "host".into();
+    let grant = review::session_grants::propose(
+        &granting,
+        &json!({"change":{"kind":"rule_remove","rule_id":"acme-list-private"}}),
+    )
+    .unwrap();
+    review::session_grants::apply(&granting, &grant["apply_arguments"], true).unwrap();
+
+    let denied = shell(root, "codex", "just list private");
+    assert_eq!(
+        denied["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{denied}"
+    );
+    assert!(
+        denied
+            .to_string()
+            .contains("the saved project policy refuses it"),
+        "{denied}"
+    );
+    assert!(offered_id(&denied).is_none(), "{denied}");
+}
+
 #[cfg(not(windows))]
 #[test]
 fn codex_decides_scripts_whose_known_arguments_no_prefix_covers() {

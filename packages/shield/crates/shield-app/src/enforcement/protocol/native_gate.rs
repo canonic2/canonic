@@ -738,9 +738,9 @@ fn auto_mode_approval<'a>(
     })
 }
 
-/// Whether a Codex prefix may cover the request, so only a complete Allow or a
-/// one-time approval can release it. An Allow on a partly analyzed command
-/// becomes an Ask here.
+/// Whether a Codex prefix may cover the request, so only the project's complete
+/// Allow or a one-time approval can release it. An Allow on a partly analyzed
+/// command, or one only a session rule gives, becomes an Ask here.
 fn explicit_codex_prefix(
     native: NativeContext<'_>,
     value: &mut Value,
@@ -759,15 +759,26 @@ fn explicit_codex_prefix(
     if !prefixes::covered(value, owner, source, authority.retained_prefixes())? {
         return Ok(false);
     }
-    // Commands released under retained Codex prefixes need an independent
-    // Allow before a temporary batch can offer any approval route.
-    if source.session_evidence().is_some() && value["_project_policy_decision"] != "allow" {
-        return Err(PROJECT_PREFIX_AUTHORITY);
-    }
-    if value["decision"] == "allow" && prefixes::incomplete(value) {
+    // A session rule was not reviewed as host access, so it never stands in for
+    // the project's own Allow. A project Ask keeps its one-time approval, and
+    // nothing in a session reopens a project Deny.
+    let session_only = source.session_evidence().is_some()
+        && match value["_project_policy_decision"].as_str() {
+            Some("allow") => false,
+            Some("ask") => true,
+            _ => return Err(PROJECT_PREFIX_AUTHORITY),
+        };
+    let gap = if session_only {
+        "A session rule allows this command, but the project policy does not, and a Codex prefix would let it run outside the sandbox without asking. Request one-time approval if it is needed."
+    } else if prefixes::incomplete(value) {
+        "A rule allows this command, but Shield cannot check everything it runs, and a Codex prefix would let it run outside the sandbox without asking. Request one-time approval if it is needed."
+    } else {
+        return Ok(true);
+    };
+    if value["decision"] == "allow" {
         value["decision"] = json!("ask");
         value["code"] = json!("approval-required");
-        // The gap applies to the project's Allow too, so history does not
+        // The gap applies to the project's policy too, so history does not
         // attribute this Ask to a session rule.
         value["_project_policy_decision"] = json!("ask");
         // A rule already allows this, so the Ask must not suggest another one.
@@ -777,8 +788,7 @@ fn explicit_codex_prefix(
         } else {
             "evaluation"
         };
-        evaluation[key]["guidance"] = json!([{"source":"shell-analysis","message":
-            "A rule allows this command, but Shield cannot check everything it runs, and a Codex prefix would let it run outside the sandbox without asking. Request one-time approval if it is needed."}]);
+        evaluation[key]["guidance"] = json!([{"source":"shell-analysis","message":gap}]);
     }
     Ok(true)
 }

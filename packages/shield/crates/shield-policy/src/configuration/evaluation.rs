@@ -8,7 +8,10 @@ use crate::policy::{
     self, CustomRules, Decision, Error, Pack, Request, Scope, resolution::normalized::Context,
 };
 use serde::Serialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[cfg(test)]
 mod legacy_tests;
@@ -129,6 +132,7 @@ pub struct Evaluator {
     plan: Box<policy::resolution::compiled::Plan>,
     effective: Arc<Effective>,
     revision: String,
+    ignored_node_trust: BTreeSet<String>,
 }
 
 impl Evaluator {
@@ -747,8 +751,9 @@ impl Evaluator {
         effective: Effective,
         revision: String,
     ) -> Self {
+        let mut ignored_node_trust = BTreeSet::new();
         if effective.explicit_access() {
-            plan.disable_legacy_node_prefix_trust();
+            ignored_node_trust = plan.disable_legacy_node_prefix_trust();
             plan.remove_covered_codex_prefixes();
         } else {
             plan.disable_executable_prefixes();
@@ -757,7 +762,14 @@ impl Evaluator {
             plan: Box::new(plan),
             effective: Arc::new(effective),
             revision,
+            ignored_node_trust,
         }
+    }
+
+    /// The custom rules whose legacy Node trust explicit policy ignores.
+    #[must_use]
+    pub fn ignored_node_trust(&self) -> &BTreeSet<String> {
+        &self.ignored_node_trust
     }
 
     #[must_use]

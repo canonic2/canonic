@@ -105,6 +105,7 @@ pub const CAPABILITIES: &[&str] = &[
     rules::agent_outputs::CODEX_EXECUTABLE_PREFIXES,
     rules::agent_outputs::CODEX_EXECUTABLE_PREFIXES_V2,
     rules::agent_outputs::CODEX_HOME_EXECUTABLE_PREFIXES,
+    rules::agent_outputs::CODEX_RELATIVE_EXECUTABLE_PREFIXES,
     "mcp-integrations-v1",
     "mcp-connection-facts-v1",
     "mcp-command-fields-v1",

@@ -21,6 +21,7 @@ pub(crate) const CODEX_EXECUTABLE_PREFIXES_V2: &str = "codex-executable-prefixes
 pub(in crate::policy) const MAX_PACK_PREFIXES: usize = 256;
 pub(crate) const CODEX_RULE_EXECUTABLE_PREFIXES: &str = "codex-rule-executable-prefixes-v1";
 pub(crate) const CODEX_HOME_EXECUTABLE_PREFIXES: &str = "codex-home-executable-prefixes-v1";
+pub(crate) const CODEX_RELATIVE_EXECUTABLE_PREFIXES: &str = "codex-relative-executable-prefixes-v1";
 
 pub(in crate::policy) fn validate_executable_prefixes(
     prefixes: &[[String; 1]],
@@ -31,16 +32,20 @@ pub(in crate::policy) fn validate_executable_prefixes(
     }
     let mut seen = BTreeSet::new();
     let mut uses_home_prefix = false;
+    let mut uses_relative_prefix = false;
     let mut uses_v2 = prefixes.len() > MAX_PREFIXES;
     for [executable] in prefixes {
         let legacy_basename = matches!(executable.as_bytes(), [first, rest @ ..]
             if first.is_ascii_alphanumeric()
                 && rest.iter().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(byte)));
         let home_relative = selectors::home_executable_suffix(executable).is_some();
+        let relative = selectors::relative_executable(executable);
         uses_home_prefix |= home_relative;
-        uses_v2 |= !legacy_basename && !home_relative;
+        uses_relative_prefix |= relative;
+        uses_v2 |= !legacy_basename && !home_relative && !relative;
         let valid = executable.len() <= 128
             && (home_relative
+                || relative
                 || (!executable.is_empty()
                     && !executable.starts_with(['.', '~'])
                     && (executable == ":"
@@ -49,7 +54,7 @@ pub(in crate::policy) fn validate_executable_prefixes(
                         }))));
         if !valid || !seen.insert(executable) {
             return Err(Error::Contract(
-                "Codex executable prefixes must be unique literal basenames or ~/ executable paths of at most 128 bytes",
+                "Codex executable prefixes must be unique literal basenames, or ~/ or project-relative executable paths, of at most 128 bytes",
             ));
         }
     }
@@ -63,6 +68,9 @@ pub(in crate::policy) fn validate_executable_prefixes(
     }
     if uses_home_prefix {
         expected.insert(CODEX_HOME_EXECUTABLE_PREFIXES.into());
+    }
+    if uses_relative_prefix {
+        expected.insert(CODEX_RELATIVE_EXECUTABLE_PREFIXES.into());
     }
     Ok(())
 }
@@ -470,7 +478,17 @@ mod tests {
             "~/C:/acme",
             "~/bin/acme\n",
             "/bin/acme",
-            "bin/acme",
+            "./",
+            "./../acme",
+            "././acme",
+            "../bin/acme",
+            "bin/../acme",
+            "bin//acme",
+            "bin/acme/",
+            "bin\\acme",
+            "./bin\\acme",
+            "C:/bin/acme",
+            "bin/acme\n",
             "~other/bin/acme",
             "$HOME/bin/acme",
             ".acme",
@@ -494,6 +512,54 @@ mod tests {
             if message.contains(CODEX_EXECUTABLE_PREFIXES_V2))
         );
         assert!(pack(json!(excess[..MAX_PREFIXES]), true).is_ok());
+    }
+
+    #[test]
+    fn pack_executable_prefixes_accept_project_relative_paths_as_written() {
+        let pack = |prefixes: Value, capabilities: &[&str]| {
+            crate::policy::Pack::from_yaml(
+                &json!({
+                    "schema_version": 2, "kind": "pack", "id": "acme/tools", "version": "1.0.0",
+                    "description": "Acme commands", "license": "MIT", "maintainers": ["Acme"],
+                    "engines": {"shield": "*"}, "capabilities": capabilities,
+                    "codex_executable_prefixes": prefixes, "rules": [],
+                })
+                .to_string(),
+            )
+        };
+        let v1 = ["structured-rules-v1", CODEX_EXECUTABLE_PREFIXES];
+        let relative = [v1[0], v1[1], CODEX_RELATIVE_EXECUTABLE_PREFIXES];
+        assert!(crate::policy::CAPABILITIES.contains(&CODEX_RELATIVE_EXECUTABLE_PREFIXES));
+        let max_length = format!("./{}", "a".repeat(126));
+        for token in [
+            "./acme",
+            "./vendor/bin/acme",
+            "vendor/bin/acme",
+            &max_length,
+        ] {
+            let prefixes = json!([["acme"], [token]]);
+            assert!(pack(prefixes.clone(), &relative).is_ok(), "{token}");
+            // A reader without the capability refuses the pack.
+            assert!(
+                matches!(pack(prefixes, &v1), Err(Error::Capabilities(message))
+                    if message.contains(CODEX_RELATIVE_EXECUTABLE_PREFIXES)),
+                "{token}"
+            );
+            let prefix = CodexPrefix::executable("acme/tools", token);
+            assert_eq!(
+                prefix
+                    .materialized_pattern(Some(Path::new("/home/acme")))
+                    .as_ref(),
+                [vec![token.to_owned()]]
+            );
+            assert!(prefix.covers(token, &["--filter", "one"]));
+            assert!(!prefix.covers("acme", &[]));
+        }
+        assert!(pack(json!([[format!("{max_length}a")]]), &relative).is_err());
+        assert!(pack(json!([["acme"]]), &relative).is_err());
+        // The two spellings are separate tokens to Codex, and neither repeats.
+        assert!(pack(json!([["./bin/acme"], ["bin/acme"]]), &relative).is_ok());
+        assert!(pack(json!([["./bin/acme"], ["./bin/acme"]]), &relative).is_err());
     }
 
     #[test]

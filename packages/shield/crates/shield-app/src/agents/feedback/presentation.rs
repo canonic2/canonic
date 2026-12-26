@@ -45,7 +45,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         "project-read-denied" => excluded("deny_read", "reading", receipt),
         "project-write-denied" => excluded("deny_write", "changes to", receipt),
         "cwd-unresolved" => "A redirect uses a relative path after a `cd` or other command left the working folder unknown.".into(),
-        "codex-prefix-project-policy-required" => "A Codex prefix rule covers this request. It requires an Allow in the saved project policy.".into(),
+        "codex-prefix-project-policy-required" => "A Codex prefix rule covers this request, and the saved project policy refuses it.".into(),
         "protected-access" if receipt["protected_path"].as_str().is_none() => "This request reaches protected files or directories.".into(),
         "protected-access" => {
             let path = receipt["protected_path"]

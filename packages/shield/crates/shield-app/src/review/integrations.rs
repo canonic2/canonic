@@ -967,7 +967,10 @@ fn agent_output_drift(
                 match files::read(root, path) {
                     // An explicit policy's missing file waits for a reviewed setup.
                     Ok(None) if snapshot.explicit() => false,
-                    Ok(text) => text != adapter.prefix_rules(prefixes),
+                    Ok(text) => !adapter.same_prefix_rules(
+                        text.as_deref(),
+                        adapter.prefix_rules(prefixes).as_deref(),
+                    ),
                     Err(_) => true,
                 }
             })
@@ -1030,7 +1033,37 @@ pub(in crate::review) fn setup_pending(coverage: &Value) -> bool {
         .is_some_and(|rows| rows.iter().any(|row| row == SETUP_PENDING))
 }
 
+/// What status says when it had no plan to compare the agents' files with, as
+/// after a policy edit no request has used yet.
+pub(in crate::review) const UNCOMPARED: &str = "Agent files were not compared with the current policy files. Run shield doctor to compare them.";
+
+/// Whether coverage left the files of agents registered here, or through Hub,
+/// uncompared.
+pub(in crate::review) fn uncompared(coverage: &Value) -> bool {
+    coverage["policy_inspection"]["availability"] == "unchecked"
+        && (!coverage["host_integration"].is_null()
+            || coverage["registered_integrations"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()))
+}
+
+/// Coverage against the policy files' plan when one is already compiled.
+/// Status never compiles: without a cached plan the comparison is reported
+/// unchecked.
 pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
+    let policy = review::files::cache_for(&state.operator)
+        .ok()
+        .and_then(|cache| review::files::cached_in(Path::new(&context.project_root), &cache));
+    status_with(context, state, policy.as_ref())
+}
+
+/// Coverage comparing the agents' files with `policy`, the plan of the policy
+/// files as they are now, hand edits included.
+pub(in crate::review) fn status_with(
+    context: &Context,
+    state: &State,
+    policy: Option<&crate::configuration::Evaluator>,
+) -> Value {
     let _trace = crate::diagnostics::trace::span("integration.coverage");
     let root = Path::new(&context.project_root);
     let meta = crate::review::project::metadata(state);
@@ -1062,14 +1095,7 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
                     )
                 },
             );
-        // Coverage compares the agents' files with the policy files as they
-        // are now, hand edits included, using their plan only when one is
-        // already compiled. Status never compiles: without a cached plan the
-        // comparison is reported unchecked.
-        let inspection = review::files::cache_for(&state.operator)
-            .ok()
-            .and_then(|cache| review::files::cached_in(root, &cache))
-            .map(|evaluator| review::cache::Inspection::of(&evaluator));
+        let inspection = policy.map(review::cache::Inspection::of);
         let snapshot = inspection.as_ref();
         let prefix_advisory = diagnose_prefixes(
             root,

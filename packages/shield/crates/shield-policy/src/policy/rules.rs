@@ -247,6 +247,14 @@ impl Rule {
     pub fn validate_patterns(&self) -> Result<(), Error> {
         super::model::prepare_patterns(std::slice::from_ref(self), &[]).map(drop)
     }
+    /// Whether the rule sets Node trust that only legacy policy reads, in
+    /// `agents.codex`. Explicit policy uses `trust_execution` instead.
+    #[must_use]
+    pub fn sets_legacy_node_trust(&self) -> bool {
+        self.agents.as_ref().is_some_and(|agents| {
+            agents.trusts_project_node_scripts() || agents.trusts_project_node_tests()
+        })
+    }
     pub(super) fn validate_for(&self, pack: bool) -> Result<(), Error> {
         super::legacy::validate_authority(self, pack)?;
         super::legacy::validate_normalized_authority(self, pack)?;

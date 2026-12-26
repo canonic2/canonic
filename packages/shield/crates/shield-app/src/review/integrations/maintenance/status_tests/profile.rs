@@ -241,11 +241,12 @@ fn registered_status_and_doctor_profile() {
                 }
             }
             fs::remove_file(&plan).unwrap();
-            for tool in TOOLS {
+            // Only doctor compiles a missing plan, in memory.
+            for (tool, availability) in TOOLS.into_iter().zip(["unchecked", "current"]) {
                 let reply = transport.call(json!(34), tool, &json!({}));
                 assert_eq!(
                     coverage(&reply)["policy_inspection"]["availability"],
-                    "unchecked"
+                    availability
                 );
                 assert!(!plan.exists(), "inspection must not publish a plan");
             }
