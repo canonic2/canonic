@@ -39,6 +39,10 @@ fn pack_updates_search_seeds_offline_cli_and_mcp_inspection_without_policy_chang
             listed["data"]["pack_updates"]["items"][0]["available_version"],
             "1.1.0"
         );
+        assert_eq!(
+            listed["data"]["pack_updates"]["sources"][0]["observed_at"],
+            listed["data"]["pack_updates"]["items"][0]["observed_at"]
+        );
         let status = invoke(&context, &connection, "status", json!({}));
         for field in ["availability", "items", "sources", "total", "fresh_total"] {
             assert_eq!(
@@ -91,6 +95,41 @@ fn pack_updates_search_seeds_offline_cli_and_mcp_inspection_without_policy_chang
                 .expect("both pin modes produce an MCP notice");
         assert_eq!(notice.value["items"][0]["available_version"], "1.1.0");
     }
+}
+
+#[test]
+fn pack_list_reports_source_observation_time_even_when_cached_availability_is_none() {
+    let (root, context, connection) = fixture();
+    let _source = dependency_registry(&root, &context, &json!([]), false);
+    commit_pack_change(
+        &context,
+        &connection,
+        json!({"kind":"pack_add","reference":"acme-dependencies/acme/parent"}),
+        "install",
+    );
+    let listed = invoke(&context, &connection, "pack_list", json!({}));
+    assert!(listed["error"].is_null(), "{listed}");
+    let updates = &listed["data"]["pack_updates"];
+    assert_eq!(updates["availability"], "none", "{updates}");
+    assert_eq!(updates["items"], json!([]));
+    assert_eq!(updates["sources"][0]["freshness"], "fresh");
+    assert!(
+        updates["sources"][0]["observed_at"]
+            .as_str()
+            .is_some_and(|time| time.ends_with('Z')),
+        "{updates}"
+    );
+    crate::mcp::catalog(None)
+        .unwrap()
+        .result_schema("pack_list")
+        .unwrap()
+        .validate(&canonic_mcp_kit::ToolResult {
+            meta: None,
+            content: Vec::new(),
+            structured_content: Some(listed),
+            is_error: false,
+        })
+        .unwrap();
 }
 
 #[test]

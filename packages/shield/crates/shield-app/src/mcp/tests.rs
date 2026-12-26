@@ -1081,6 +1081,56 @@ fn nul_characters_in_tool_arguments_return_invalid_input_before_dispatch() {
 }
 
 #[test]
+fn rule_list_schema_distinguishes_exact_lookup_from_paged_listing_without_root_unions() {
+    let catalog = crate::mcp::catalog(None).unwrap();
+    let rule_list = catalog
+        .tools()
+        .iter()
+        .find(|tool| tool.name == "rule_list")
+        .expect("rule_list tool");
+    for forbidden in ["oneOf", "anyOf", "allOf"] {
+        assert!(
+            rule_list.input_schema.get(forbidden).is_none(),
+            "rule_list must not have top-level {forbidden}"
+        );
+    }
+    let props = &rule_list.input_schema["properties"];
+    let exact = props["rule_ref"]["description"]
+        .as_str()
+        .expect("rule_ref description");
+    assert!(
+        exact.contains("candidate_id") && exact.contains("limit") && exact.contains("cursor"),
+        "{exact}"
+    );
+    for field in ["limit", "cursor"] {
+        let description = props[field]["description"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing description for {field}"));
+        assert!(description.contains("rule_ref"), "{field}: {description}");
+    }
+    assert!(
+        props["cursor"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("invalid_cursor"),
+        "kit cursor guidance preserved"
+    );
+    for field in ["section", "pack_selector", "scope", "query"] {
+        let description = props[field]["description"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing description for {field}"));
+        assert!(description.contains("List-only"), "{field}: {description}");
+    }
+    let candidate = props["candidate_id"]["description"]
+        .as_str()
+        .expect("candidate_id description");
+    assert!(
+        candidate.contains("policy_evaluate") && candidate.contains("policy_candidate_id"),
+        "{candidate}"
+    );
+}
+
+#[test]
 fn rule_schema_accepts_a_candidate_handle_with_an_exact_reference() {
     let (server, _project) = fixture(None);
     let mut messages = initialize(&json!({}), "Acme").to_vec();
@@ -1100,16 +1150,39 @@ fn rule_schema_accepts_a_candidate_handle_with_an_exact_reference() {
             "rule_ref":{"scope":"custom","rule_id":"acme"},"limit":1
         }),
     ));
+    messages.push(tool(
+        json!(9),
+        "rule_list",
+        &json!({
+            "rule_ref":{"scope":"custom","rule_id":"acme"},"query":"acme"
+        }),
+    ));
+    messages.push(tool(json!(10), "rule_list", &json!({"limit":"bad"})));
     let outputs = exchange(server, &messages);
     let result = reply(&outputs, &json!(7));
     assert_eq!(
         result["result"]["structuredContent"]["error"]["code"],
         "candidate_unavailable"
     );
-    let rejected = reply(&outputs, &json!(8));
-    assert_eq!(
-        rejected["result"]["structuredContent"]["error"]["code"],
-        "invalid_input"
+    for id in [8, 9] {
+        let rejected = reply(&outputs, &json!(id));
+        let error = &rejected["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("Exact rule_ref lookups")
+                && message.contains("candidate_id")
+                && message.contains("omit paging"),
+            "{id}: {message}"
+        );
+    }
+    let bad_limit = reply(&outputs, &json!(10));
+    let bad_message = bad_limit["result"]["structuredContent"]["error"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        !bad_message.contains("Exact rule_ref lookups"),
+        "{bad_message}"
     );
 }
 

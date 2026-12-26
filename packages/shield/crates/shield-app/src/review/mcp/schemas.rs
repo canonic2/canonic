@@ -183,6 +183,11 @@ fn optional_xor_selector(
 }
 fn selectable(selector: &str, properties: Value, selector_type: Value) -> Value {
     let mut properties = paging(properties);
+    let cursor = properties["cursor"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    properties["cursor"]["description"] = json!(format!("{cursor} Omit when {selector} is set."));
+    properties["limit"]["description"] = json!(format!("Omit when {selector} is set."));
     properties[selector] = selector_type;
     let mut schema = object(properties, &[]);
     // Claude omits tools with a top-level oneOf/anyOf/allOf. Keep the same
@@ -194,14 +199,22 @@ fn selectable(selector: &str, properties: Value, selector_type: Value) -> Value 
 fn rules_selection() -> Value {
     let mut pack_selector = id();
     pack_selector["description"] = json!(
-        "Installed pack:<uuid> selector from pack_list. Filters rules, preconditions or shared definitions to that pack. Required for invocations and command_sets."
+        "List-only: installed pack:<uuid> selector from pack_list. Filters rules, preconditions or shared definitions to that pack; required for invocations and command_sets."
+    );
+    let mut candidate_id = id();
+    candidate_id["description"] = json!(
+        "Policy snapshot to read: candidate_id from policy_evaluate, policy_candidate_id from status, or a proposal's before/after handle. Omit for the current policy files."
+    );
+    let mut exact = rule_ref();
+    exact["description"] = json!(
+        "Exact single-rule lookup ({scope: \"custom\", rule_id} or {scope: \"pack\", pack_selector, rule_id}). Accepts only optional candidate_id; omit limit, cursor, section, pack_selector, scope and query."
     );
     let mut schema = selectable(
         "rule_ref",
-        json!({"candidate_id":id(),"section":{"enum":["shared","invocations","command_sets"]},"pack_selector":pack_selector,
-            "scope":{"enum":["custom","pack"],"description":"List only project custom rules, or only pack rules"},
-            "query":{"type":"string","minLength":1,"maxLength":256,"description":"Case-insensitive text matched against each rule's ID, executable and reason"}}),
-        rule_ref(),
+        json!({"candidate_id":candidate_id,"section":{"enum":["shared","invocations","command_sets"],"description":"List-only section; invocations and command_sets require pack_selector."},"pack_selector":pack_selector,
+            "scope":{"enum":["custom","pack"],"description":"List-only: custom for project rules, or pack for pack rules."},
+            "query":{"type":"string","minLength":1,"maxLength":256,"description":"List-only: case-insensitive text matched against each rule's ID, executable and reason."}}),
+        exact,
     );
     schema["then"] = object(json!({"rule_ref":rule_ref(),"candidate_id":id()}), &[]);
     schema["else"] = json!({
@@ -326,7 +339,7 @@ fn pack_updates_schema() -> Value {
                 "expires_at":nullable(string()),"freshness":{"enum":["fresh","stale","expired","unavailable"]},
                 "compatibility":{"const":"unchecked"}
             }), &["selector","id","source_identity","reference","installed_version","available_version","observed_at","expires_at","freshness","compatibility"])},
-            "sources":{"type":"array","maxItems":64,"items":object(json!({"source_identity":string(),"freshness":{"enum":["fresh","stale","expired","unavailable"]},"reason":nullable(string())}), &["source_identity","freshness","reason"])},
+            "sources":{"type":"array","maxItems":64,"items":object(json!({"source_identity":string(),"freshness":{"enum":["fresh","stale","expired","unavailable"]},"observed_at":nullable(string()),"reason":nullable(string())}), &["source_identity","freshness","observed_at","reason"])},
             "items_total":count,"sources_total":count,
             "items_list":{"type":"object"},"sources_list":{"type":"object"},
             "direct_total":count,"excluded_dependencies":count,"total":count,"fresh_total":count,
@@ -600,7 +613,7 @@ fn policy_inventory() -> Vec<Definition> {
         ),
         (
             "pack_list",
-            "List installed packs, or show one, with cached pack update availability; this does not fetch metadata or prepare updates",
+            "List installed packs, or show one, with update availability from cached metadata up to 24 hours old; does not check registries or prepare updates",
             || selectable("reference", json!({}), string()),
         ),
         (
@@ -660,7 +673,7 @@ fn policy_inventory() -> Vec<Definition> {
         ),
         (
             "rule_list",
-            "List project and pack rules, filter by owner, installed pack or text, or show a single rule",
+            "List project and pack rules, or fetch one exact rule with rule_ref",
             rules_selection,
         ),
         policy_propose(),

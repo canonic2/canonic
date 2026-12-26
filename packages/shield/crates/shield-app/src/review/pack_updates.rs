@@ -146,7 +146,11 @@ fn collect(
         if freshness == "fresh" {
             covered += 1;
         }
+        let observed_at = snapshot
+            .as_ref()
+            .map(|s| timestamp::format_utc(s.observed_at / 1000));
         sources.push(json!({"source_identity":identity,"freshness":freshness,
+            "observed_at":observed_at,
             "reason":if usable.is_none() { Some("source_ineligible") }
                 else if snapshot.is_none() { Some("metadata_unavailable") } else { None }}));
         let Some(snapshot) = snapshot else {
@@ -169,7 +173,7 @@ fn collect(
         else if covered < eligible.len() { "partial" } else if fresh_total > 0 { "available" } else { "none" },
         "items":items,"sources":sources,"direct_total":direct,"excluded_dependencies":dependencies,
         "total":total,"fresh_total":fresh_total,"truncated":false,
-        "next_action":"Availability is cached and compatibility is unchecked. Refresh with pack search for the relevant enrolled source. Only prepare pack_update when the user requested updates; review before applying."});
+        "next_action":"Availability comes from cached metadata (fresh up to 24h; see sources[].observed_at) and may predate newer releases; compatibility is unchecked. Refresh with pack search for the relevant enrolled source. Only prepare pack_update when the user requested updates; review before applying."});
     // Status pages every row itself; each one is small (`MAX_VERSION`).
     if embedded {
         bound_output(&mut value);

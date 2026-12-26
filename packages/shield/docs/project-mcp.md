@@ -113,11 +113,13 @@ section routes for an agent's diagnostics. `history_show` with `entry_id` and
 event ID. The CLI equivalents are `shield doctor --section /agents` and
 `shield history show <ENTRY> --section observations`.
 
-`rule_list` returns rule bodies. To page the rules and preconditions of one
-installed pack, pass its `pack:<uuid>` selector from `pack_list` as
-`pack_selector`. Follow `shared_list` to page shared definitions, or use
-`section: "shared"` with an optional `pack_selector`. The `invocations` and
-`command_sets` sections each require a `pack_selector`.
+`rule_list` returns rule bodies. Exact lookups pass `rule_ref` with optional
+`candidate_id` only and reject paging (`limit`, `cursor`) and list filters. To
+page the rules and preconditions of one installed pack, pass its `pack:<uuid>`
+selector from `pack_list` as `pack_selector`. Follow `shared_list` to page
+shared definitions, or use `section: "shared"` with an optional
+`pack_selector`. The `invocations` and `command_sets` sections each require a
+`pack_selector`.
 `scope: "custom"` lists only the project's custom rules and `scope: "pack"`
 only pack rules. `query` keeps rules whose ID, executable or reason contains
 its text, ignoring case; a filtered page omits `total`. Both combine with
@@ -565,9 +567,15 @@ Retrieving it performs no acquisition, proposal creation or approval; the
 
 `status`, `pack_list` and `pack_show` return cached `data.pack_updates` with
 `availability` (`available`, `none`, `partial` or `unknown`), release
-rows, source freshness, direct-selection and excluded-dependency counts,
-total/fresh counts and truncation. Rows name the installed `selector`, source identity, installed and
-advertised versions, observation/expiry times and `compatibility: unchecked`.
+rows, checked `sources` (each with `freshness`, nullable `observed_at` showing
+when the cached metadata was last fetched or `null` when no usable snapshot
+exists, and `reason`), direct-selection and excluded-dependency counts,
+total/fresh counts and truncation. Cached `"fresh"` metadata stays valid for up
+to 24 hours, bounded by its signed expiration, and may predate newer published
+releases, so `availability: "none"` reflects the cached observation at
+`observed_at` rather than a live registry check. Rows name the installed
+`selector`, source identity, installed and advertised versions,
+observation/expiry times and `compatibility: unchecked`.
 When a result shortens the list, `items_total` counts every row and `items_list`
 names the `status` section that pages through them.
 The reference form of `pack_list` restricts this inspection to that selection.

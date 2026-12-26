@@ -48,9 +48,12 @@ against the project's relevant work:
 
 ## Check availability without preparing an update
 
-Read `pack_list` and its cached `pack_updates`. Refresh stale or missing
-metadata with `pack_search` using the relevant alias, such as
-`{"query":"main/"}`, then read `pack_updates` again. Use `registry_list` if
+Read `pack_list` and its cached `pack_updates`. Cached `fresh` metadata can be
+up to 24 hours old (bounded by its signed expiration) and may predate newer
+releases. Refresh stale or missing metadata—or fresh metadata when the user
+wants current availability—with `pack_search` using the relevant alias, such as
+`{"query":"main/"}`, then read `pack_updates` again; otherwise include
+`sources[].observed_at` when reporting cached results. Use `registry_list` if
 the source is unclear. Pinned direct selections participate. Zero
 `direct_total` means there were no direct selections to check. Report partial,
 unknown or stale availability as such.

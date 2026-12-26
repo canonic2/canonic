@@ -163,6 +163,10 @@ fn pack_updates_advertise_newer_stable_direct_selections_and_keep_unknown_honest
         inspect_at(&context, &state, None, now)["availability"],
         "unknown"
     );
+    assert_eq!(
+        inspect_at(&context, &state, None, now)["sources"][0]["observed_at"],
+        Value::Null
+    );
     let catalog = catalog(
         &source,
         1,
@@ -173,19 +177,22 @@ fn pack_updates_advertise_newer_stable_direct_selections_and_keep_unknown_honest
         ],
     );
     retain_at(&context, &source, &catalog, now).unwrap();
+    let expected_observed = timestamp::format_utc(now / 1000);
     let view = inspect_at(&context, &state, None, now);
     assert_eq!(view["availability"], "available", "{view}");
+    assert_eq!(view["sources"][0]["observed_at"], expected_observed);
     assert_eq!(view["items"][0]["available_version"], "1.2.0");
     assert_eq!(view["items"][0]["compatibility"], "unchecked");
     assert_eq!(view["items"][0]["selector"], "pack:acme-node");
-    assert_eq!(
-        inspect_at(&context, &state, None, now + DAY_MS)["availability"],
-        "unknown"
-    );
-    assert_eq!(
-        inspect_at(&context, &state, None, now - 1)["availability"],
-        "unknown"
-    );
+    let aged = inspect_at(&context, &state, None, now + DAY_MS);
+    assert_eq!(aged["availability"], "unknown");
+    assert_eq!(aged["sources"][0]["freshness"], "stale");
+    assert_eq!(aged["sources"][0]["observed_at"], expected_observed);
+    let future = inspect_at(&context, &state, None, now - 1);
+    assert_eq!(future["availability"], "unknown");
+    assert_eq!(future["sources"][0]["freshness"], "unavailable");
+    assert_eq!(future["sources"][0]["observed_at"], expected_observed);
+    assert_eq!(future["sources"][0]["reason"], Value::Null);
     state.operator["installed"][0]["pinned"] = json!(true);
     let pinned = inspect_at(&context, &state, None, now);
     assert_eq!(pinned, view, "pinning does not hide newer releases");
@@ -197,9 +204,21 @@ fn pack_updates_advertise_newer_stable_direct_selections_and_keep_unknown_honest
     state.operator["installed"][0]["direct"] = json!(true);
     state.operator["installed"][0]["pinned"] = json!(false);
     state.operator["installed"][0]["version"] = json!("1.2.0+other");
+    let current = inspect_at(&context, &state, None, now);
+    assert_eq!(current["availability"], "none");
+    assert_eq!(current["items"], json!([]));
+    assert_eq!(current["sources"][0]["freshness"], "fresh");
+    assert_eq!(current["sources"][0]["observed_at"], expected_observed);
+    assert!(
+        current["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("predate newer releases"),
+        "{current}"
+    );
     assert_eq!(
-        inspect_at(&context, &state, None, now)["availability"],
-        "none"
+        inspection_summary(&current),
+        format!("No newer pack releases in cached metadata (checked {expected_observed}).")
     );
 }
 
@@ -237,6 +256,7 @@ fn pack_updates_pinned_selections_keep_coverage_honest_and_produce_notices() {
     let ineligible = inspect_at(&context, &state, None, now);
     assert_eq!(ineligible["availability"], "unknown");
     assert_eq!(ineligible["sources"][0]["reason"], "source_ineligible");
+    assert_eq!(ineligible["sources"][0]["observed_at"], Value::Null);
     state.operator = before;
     state.operator["installed"][0]["version"] = json!("2.0.0");
     state.operator["installed"][0]["digest"] = json!("b".repeat(64));
@@ -376,9 +396,36 @@ fn pack_updates_corruption_links_and_unknown_schemas_do_not_claim_currency() {
     {
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("/dev/null", &path).unwrap();
-        assert_eq!(
-            inspect_at(&context, &state, None, now)["availability"],
-            "unknown"
-        );
+        let linked = inspect_at(&context, &state, None, now);
+        assert_eq!(linked["availability"], "unknown");
+        assert_eq!(linked["sources"][0]["observed_at"], Value::Null);
     }
+}
+
+#[test]
+fn pack_updates_none_summary_reports_oldest_cached_observation_across_sources() {
+    let summary = inspection_summary(&json!({
+        "availability": "none",
+        "direct_total": 2,
+        "truncated": false,
+        "items": [],
+        "sources": [
+            {"source_identity": "b", "freshness": "fresh", "observed_at": "2026-12-26T12:00:00Z", "reason": null},
+            {"source_identity": "a", "freshness": "fresh", "observed_at": "2026-12-26T08:00:00Z", "reason": null}
+        ]
+    }));
+    assert_eq!(
+        summary,
+        "No newer pack releases in cached metadata (oldest check 2026-12-26T08:00:00Z)."
+    );
+    let truncated = inspection_summary(&json!({
+        "availability": "none",
+        "direct_total": 2,
+        "truncated": true,
+        "items": [],
+        "sources": [
+            {"source_identity": "b", "freshness": "fresh", "observed_at": "2026-12-26T12:00:00Z", "reason": null}
+        ]
+    }));
+    assert_eq!(truncated, "No newer pack releases in cached metadata.");
 }

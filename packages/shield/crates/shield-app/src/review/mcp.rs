@@ -1038,6 +1038,19 @@ pub(crate) fn invalid_arguments(context: &Context, tool: &str, path: &str, detai
         ". cwd.exact takes a path-reference object. For project-root-only scope, use \"cwd\":{\"exact\":{\"root\":\"project\"}}. Preserve the intended path and exact operator; within also matches subdirectories."
     } else if tool == "request_approve" && path == "arguments" {
         ". Supply exactly one of request_id (one request) or request_ids (1-8 distinct requests)."
+    } else if tool == "rule_list"
+        && detail.contains("is not a supported field")
+        && matches!(
+            path,
+            "arguments.limit"
+                | "arguments.cursor"
+                | "arguments.section"
+                | "arguments.pack_selector"
+                | "arguments.scope"
+                | "arguments.query"
+        )
+    {
+        ". Exact rule_ref lookups accept only rule_ref and optional candidate_id; omit paging (limit, cursor) and list filters."
     } else {
         ""
     };
