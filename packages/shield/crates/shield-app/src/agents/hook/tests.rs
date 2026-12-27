@@ -4721,14 +4721,16 @@ fn claude_native_read_options_keep_the_path_decision() {
 fn canonical_mcp_recovery_defers_to_host_when_hook_project_state_cannot_open() {
     let fixture = assert_fs::TempDir::new().unwrap();
     let root = fixture.path();
+    // The folder makes the fixture its own project. Without it, a host working
+    // folder resolves to any Shield project that contains the temporary folder.
+    let state = root.join(".shield/state");
+    fs::create_dir_all(&state).unwrap();
+    // Shield refuses a state folder other accounts can open before it reads the
+    // file, so only the file may be at fault here.
+    #[cfg(windows)]
+    crate::windows_security::make_private(&state).unwrap();
     for corrupt in [false, true] {
         if corrupt {
-            let state = root.join(".shield/state");
-            fs::create_dir_all(&state).unwrap();
-            // Shield refuses a state folder other accounts can open before it
-            // reads the file, so only the file may be at fault here.
-            #[cfg(windows)]
-            crate::windows_security::make_private(&state).unwrap();
             fs::write(state.join("state.json"), "invalid state").unwrap();
         }
         for agent in ["claude", "codex"] {

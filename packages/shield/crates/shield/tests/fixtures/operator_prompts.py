@@ -9,15 +9,27 @@ import os
 import pty
 import re
 import select
+import signal
+import socket
 import struct
 import subprocess
 import sys
 import termios
 import time
 
+# macOS discards terminal output nobody has read yet when the session owner exits.
+# This owner runs Shield as its foreground child, reports the exit code, and stays
+# until the fixture closes its end of the socket.
+OWNER = """import os, subprocess, sys
+control = int(sys.argv[1])
+os.write(control, str(subprocess.Popen(sys.argv[2:]).wait()).encode())
+os.read(control, 1)
+"""
+
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
 os.set_blocking(master, False)
+control, owner_control = socket.socketpair()
 
 def terminal():
     os.setsid()
@@ -26,11 +38,13 @@ def terminal():
 path = "/usr/bin:/bin"
 if len(sys.argv) > 5:
     path = sys.argv[5] + os.pathsep + path
-child = subprocess.Popen([sys.argv[1]] + json.loads(sys.argv[2]),
+owner = subprocess.Popen([sys.executable, "-c", OWNER, str(owner_control.fileno()), sys.argv[1]]
+                         + json.loads(sys.argv[2]),
                          stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-                         env=dict(os.environ, PATH=path),
+                         env=dict(os.environ, PATH=path), pass_fds=[owner_control.fileno()],
                          preexec_fn=terminal)
 os.close(slave)
+owner_control.close()
 operator = len(sys.argv) > 4 and sys.argv[4] == "operator"
 answers = json.loads(sys.argv[3][1:]) if sys.argv[3].startswith("@") else sys.argv[3].splitlines()
 settled = bytearray()
@@ -115,8 +129,8 @@ def parse(chunk):
         else:
             settled.append(byte)
 
-def drain(timeout):
-    if select.select([master], [], [], timeout)[0]:
+def drain():
+    if select.select([master], [], [], 0)[0]:
         try:
             chunk = os.read(master, 65536)
         except (BlockingIOError, OSError):
@@ -127,18 +141,23 @@ def drain(timeout):
 
 try:
     deadline = time.monotonic() + 20
-    while child.poll() is None:
+    while control not in select.select([master, control], [], [], 0.05)[0]:
         assert time.monotonic() < deadline, (settled.decode(errors="replace"), live_text.decode(errors="replace"), sent, answers)
-        drain(0.05)
-    while drain(0.05):
+        drain()
+    code = control.recv(16)
+    # Shield has exited, so everything it wrote is already queued.
+    while drain():
         pass
-    _, error = child.communicate(timeout=5)
+    control.close()
+    _, error = owner.communicate(timeout=5)
+    assert code, ("no exit code", error.decode())
     if not operator:
         assert not answers, ("unused answers", answers, settled.decode(errors="replace"), error.decode())
-    print(json.dumps(dict(code=child.returncode, terminal=settled.decode(errors="replace"),
+    print(json.dumps(dict(code=int(code), terminal=settled.decode(errors="replace"),
                           stdout=settled.decode(errors="replace") if operator else "", stderr=error.decode())))
 finally:
-    if child.poll() is None:
-        child.kill()
+    if owner.poll() is None:
+        # The unreaped owner still leads this fixture's own process group.
+        os.killpg(owner.pid, signal.SIGKILL)
     os.close(master)
-    child.wait(timeout=5)
+    owner.wait(timeout=5)

@@ -714,13 +714,15 @@ mod macos {
             .args(["--timeout-ms", "3000", "--", "/bin/sleep", "10"])
             .spawn()
             .expect("owned Shield process");
+        // Find the launch in the process table. Reading history takes its lock,
+        // and Shield drops a decision it can't record on its only attempt.
         let start = Instant::now();
         let pid = loop {
-            let observed = events(&root);
-            if let Some(pid) = observed
-                .iter()
-                .find_map(|e| e["details"]["child_pid"].as_i64())
-            {
+            let found = Command::new("/usr/bin/pgrep")
+                .args(["-P", &child.id().to_string(), "-x", "sleep"])
+                .output()
+                .expect("process table");
+            if let Ok(pid) = String::from_utf8_lossy(&found.stdout).trim().parse::<i32>() {
                 break pid;
             }
             if start.elapsed() > Duration::from_secs(2) {
@@ -736,10 +738,14 @@ mod macos {
         .expect("signal owned Shield");
         assert_eq!(child.wait().expect("Shield reap").code(), Some(143));
         assert_eq!(
-            kill(Pid::from_raw(i32::try_from(pid).expect("native PID")), None),
+            kill(Pid::from_raw(pid), None),
             Err(nix::errno::Errno::ESRCH)
         );
         let events = events(&root);
+        let launched = events
+            .iter()
+            .find_map(|e| e["details"]["child_pid"].as_i64());
+        assert_eq!(launched, Some(i64::from(pid)));
         let result = events
             .iter()
             .find(|e| e["kind"] == "completion")
