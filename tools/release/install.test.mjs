@@ -12,6 +12,18 @@ import { checkEntries, installCandidate } from './install.mjs';
 const LINUX = 'x86_64-unknown-linux-gnu';
 const quiet = () => {};
 
+function signFixture(root, product, target, archive) {
+  const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+  const pin = path.join(root, 'pin.pem');
+  const secret = path.join(root, 'test.pem');
+  fs.writeFileSync(pin, publicKey.export({ type: 'spki', format: 'pem' }));
+  fs.writeFileSync(secret, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  const record = { product, target, version: VERSION, file: archive.archive, sha256: archive.sha256 };
+  signRelease(record, pin, secret);
+  fs.writeFileSync(path.join(root, '.env'), `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY="${pin}"\n`);
+  return { pin, record };
+}
+
 /**
  * A downloaded candidate for this product's Linux x64 target, a fake Cosign
  * that accepts or refuses every signature, and the paths a test checks.
@@ -24,6 +36,7 @@ function setup(t, name, { cosign = 0, extra, serve, config } = {}) {
   fs.writeFileSync(path.join(work, 'run.json'), JSON.stringify({ commit: COMMIT, run: RUN }));
   const calls = path.join(root, 'calls.log');
   const target = writeTarget(path.join(work, 'artifacts'), subject, LINUX, { calls, extra, serve });
+  const signed = signFixture(root, name, LINUX, target);
   const tools = path.join(root, 'tools');
   fs.mkdirSync(tools);
   fs.writeFileSync(path.join(tools, 'cosign'), `#!/bin/sh\necho "$@" >> '${path.join(root, 'cosign.log')}'\nexit ${cosign}\n`, { mode: 0o755 });
@@ -37,21 +50,20 @@ function setup(t, name, { cosign = 0, extra, serve, config } = {}) {
   const install = (overrides = {}) => installCandidate({
     product: subject, version: VERSION, root, prefix, env, platform: 'linux', arch: 'x64', log: quiet, ...overrides,
   });
-  return { root, prefix, calls, target, install, env };
+  return { root, prefix, calls, target, install, ...signed };
 }
 
-test('pinned installs require the ML-DSA signature for exactly this candidate', async t => {
-  const { target, root, install, env, calls } = setup(t, 'acme');
-  const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
-  const pin = path.join(root, 'pin.pem');
-  const secret = path.join(root, 'test.pem');
-  fs.writeFileSync(pin, publicKey.export({ type: 'spki', format: 'pem' }));
-  fs.writeFileSync(secret, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
-  env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY = pin;
+test('every install requires an ML-DSA signature for exactly this candidate', async t => {
+  const { target, root, install, calls, pin, record } = setup(t, 'acme');
+  fs.rmSync(path.join(root, '.env'));
+  await assert.rejects(install(), /CANONIC_RELEASE_ML_DSA_PUBLIC_KEY/);
+  fs.writeFileSync(path.join(root, '.env'), `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY="${pin}"\n`);
+  const signature = target.archive + '.ml-dsa-65.sig';
+  const bytes = fs.readFileSync(signature);
+  fs.rmSync(signature);
   await assert.rejects(install(), /ml-dsa-65.sig/);
   assert.equal(fs.existsSync(calls), false);
-  const record = { product: 'acme', target: LINUX, version: VERSION, file: target.archive, sha256: target.sha256 };
-  signRelease(record, pin, secret);
+  fs.writeFileSync(signature, bytes);
   for (const change of [{ product: 'other' }, { version: '9.8.7' }, { target: 'other' }, { sha256: '0'.repeat(64) }]) {
     assert.throws(() => verifyRelease({ ...record, ...change }, pin), /ML-DSA-65/);
   }
@@ -132,8 +144,10 @@ test('a Windows candidate installs only with the trusted profile\'s signature on
   const work = workDirectory(subject, VERSION);
   fs.mkdirSync(path.join(work, 'artifacts'), { recursive: true });
   fs.writeFileSync(path.join(work, 'run.json'), JSON.stringify({ commit: COMMIT, run: RUN }));
-  const { folder, sha256 } = writeTarget(path.join(work, 'artifacts'), subject, 'aarch64-pc-windows-msvc',
+  const target = writeTarget(path.join(work, 'artifacts'), subject, 'aarch64-pc-windows-msvc',
     { extra: { 'acme-helper.exe': 'new helper' } });
+  const { folder, sha256 } = target;
+  signFixture(root, subject.name, 'aarch64-pc-windows-msvc', target);
   const publisherId = '1.3.6.1.4.1.311.97.990309390.766961637.194916062.941502583';
   const evidence = path.join(folder, 'windows-signing.json');
   fs.writeFileSync(evidence, JSON.stringify({ publisherId, sha256 }));

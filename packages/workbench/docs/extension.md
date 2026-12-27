@@ -322,6 +322,9 @@ You can also run `workbench` directly from the installed extension's
 
 ### Install the command
 
+The installer uses OpenSSL 3.5+ or Node.js 24.6+ to verify the ML-DSA-65
+release signature before extracting the archive. Install either tool first.
+
 Workbench's command, with its MCP server for agents and its browser runtime,
 installs without an editor. On macOS or Linux, run:
 
@@ -336,7 +339,7 @@ irm -UseBasicParsing https://canonic.sh/workbench/install.ps1 | iex
 ```
 
 The installer checks the archive for your computer against the release's
-SHA-256 before extracting it. On macOS and Linux it links `workbench` into
+signed SHA-256 before extracting it. On macOS and Linux it links `workbench` into
 `~/.local/bin` and reminds you when that folder isn't on your `PATH`. On
 Windows it adds Workbench to your user `PATH`; open a new PowerShell window to
 use it. Run `workbench --version` to verify the installation, and run the

@@ -6,6 +6,9 @@ macOS requires version 15 or later on Intel and Apple Silicon.
 
 ## Install Shield
 
+The installer uses OpenSSL 3.5+ or Node.js 24.6+ to verify the ML-DSA-65
+release signature before extracting the archive. Install either tool first.
+
 On macOS or Linux, run:
 
 ```sh
@@ -19,7 +22,7 @@ irm -UseBasicParsing https://canonic.sh/shield/install.ps1 | iex
 ```
 
 The installer selects an archive for your platform and architecture, checks
-its SHA-256, then runs the extracted `shield --version` before replacing the
+its SHA-256 and signature, then runs the extracted `shield --version` before replacing the
 installed command. On macOS and Linux, add `~/.local/bin` to your `PATH` if
 needed. On Windows, the installer adds Shield to your user `PATH`. Open a new
 terminal and run `shield --version`.

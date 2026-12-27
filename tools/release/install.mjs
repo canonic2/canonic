@@ -26,6 +26,7 @@ export function trust(root, env = process.env) {
   const value = name => env[name]?.trim() || config[name]?.trim() || '';
   return {
     fingerprint: value('CANONIC_MACOS_SIGNING_FINGERPRINT').toUpperCase(),
+    releaseKey: value('CANONIC_RELEASE_ML_DSA_PUBLIC_KEY'),
     publicKey: value('CANONIC_LINUX_SIGNING_PUBLIC_KEY'),
     publisherId: value(SETTINGS.publisherId),
   };
@@ -125,9 +126,9 @@ export async function installCandidate({
   }
   const folder = path.join(work, 'artifacts', `${product.name}-${target}`);
   const { file: archive, sha256 } = await verifyTarget(folder, { name: product.name, version, target, commit: state.commit });
-  if (env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY !== undefined) {
-    verifyRelease({ product: product.name, version, target, file: archive, sha256 }, env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY);
-  }
+  const trusted = trust(root, env);
+  if (!trusted.releaseKey) throw new Error('Set CANONIC_RELEASE_ML_DSA_PUBLIC_KEY to the reviewed release public key.');
+  verifyRelease({ product: product.name, version, target, file: archive, sha256 }, trusted.releaseKey);
   const windows = platform === 'win32';
   const top = windows ? windowsPackageRoot(product.name, version, target) : `${product.name}-${version}-${target}`;
   if (!windows) checkEntries(run('tar', ['-tzf', archive], `Listing ${path.basename(archive)}`), top);
@@ -155,7 +156,7 @@ export async function installCandidate({
         throw new Error(`${path.basename(archive)} has no ${path.relative(path.join(extracted, top), executable)}.`);
       }
     }
-    verifySignature({ platform, folder, archive, sha256, executables, trusted: trust(root, env), verifyWindows });
+    verifySignature({ platform, folder, archive, sha256, executables, trusted, verifyWindows });
     const reported = run(staged, ['--version'], `${product.binary} --version`);
     if (!reported.split(/\s+/).includes(version)) {
       throw new Error(`The candidate reports "${reported.trim()}", not ${version}.`);
