@@ -669,11 +669,17 @@ fn app_create_preview() -> Tool {
 fn list_tool() -> Tool {
     tool(
         "workspace_list",
-        "List workspaces with task progress and runtime state, optionally including removed records and retained resources.",
+        "List workspaces with compact summaries of identity, checkout path, branch, task progress and runtime state; pass details: true for full records or removed: true for removed records.",
         &[
             (
                 "removed",
                 flag("Include removed workspace records and retained resources."),
+            ),
+            (
+                "details",
+                flag(
+                    "Return full workspace records instead of compact summaries; use workspace_show for one workspace.",
+                ),
             ),
             (
                 "priority",
@@ -688,6 +694,12 @@ fn list_tool() -> Tool {
                 flag("Select workspaces with steps waiting for prerequisites that are not done."),
             ),
             ("runtime_state", text("Filter the workspace runtime state.")),
+            (
+                "branch",
+                text(
+                    "Filter workspaces checked out on this branch (matches any repository in a Gate workspace).",
+                ),
+            ),
         ],
         &[],
     )

@@ -17,6 +17,8 @@ mod validation;
 
 #[cfg(test)]
 pub(crate) use crate::features::task::mutation::RETAINED_MESSAGES;
+#[cfg(unix)]
+pub(crate) use crate::features::task::mutation::request_digest;
 pub(crate) use crate::features::task::mutation::{
     apply, apply_agent, apply_plugin, digest, external,
 };

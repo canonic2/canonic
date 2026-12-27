@@ -30,6 +30,43 @@ pub(crate) fn digest(value: &impl serde::Serialize) -> Result<String> {
     Ok(crate::interface::hash::digest(&serde_json::to_vec(value)?))
 }
 
+/// Pure single-object additions can append without a prior revision read; edits,
+/// removals and imports still require `if_revision`.
+pub(crate) fn append_only(input: &Input) -> bool {
+    input.document.is_none()
+        && input.mode.is_empty()
+        && matches!(
+            input.changes.as_slice(),
+            [change]
+                if change.key.is_none()
+                    && matches!(change.op.as_str(), "note_add" | "check_add" | "step_add")
+        )
+}
+
+/// Canonical retry and preview digest for a task mutation request.
+pub(crate) fn request_digest(workspace_id: &str, input: &Input) -> Result<String> {
+    let import_mode =
+        if input.document.is_some() && !input.mode.is_empty() && !input.mode.starts_with("import_")
+        {
+            Some(format!("import_{}", input.mode))
+        } else {
+            None
+        };
+    let mode = import_mode.as_deref().unwrap_or(&input.mode);
+    let changes = if mode.starts_with("import_") && input.document.is_some() {
+        &[][..]
+    } else {
+        input.changes.as_slice()
+    };
+    digest(&(
+        workspace_id,
+        input.if_revision,
+        changes,
+        &input.document,
+        mode,
+    ))
+}
+
 /// Applies a public change list: task mutations only.
 pub(crate) fn apply(doc: &Document, input: &Input, origin: &str) -> Result<(Document, Value)> {
     if let Some((index, change)) = input
@@ -128,23 +165,13 @@ fn apply_inner(
             "task inspection requires a preview",
         ));
     }
-    let expected = input.if_revision.ok_or_else(|| {
-        Error::new(
+    if input.if_revision.is_none() && !append_only(input) {
+        return Err(Error::new(
             "task_invalid",
             "if_revision is required; read the task with task show first",
-        )
-    })?;
-    let hash = digest(&(
-        &doc.workspace_id,
-        expected,
-        if input.mode.starts_with("import_") && input.document.is_some() {
-            &[][..]
-        } else {
-            input.changes.as_slice()
-        },
-        &input.document,
-        &input.mode,
-    ))?;
+        ));
+    }
+    let hash = request_digest(&doc.workspace_id, input)?;
     if let Some(request) = &input.request_id {
         if !crate::workspaces::model::valid_id(request) {
             return Err(Error::new(
@@ -174,7 +201,9 @@ fn apply_inner(
             }
         }
     }
-    if doc.revision != expected {
+    if let Some(expected) = input.if_revision
+        && doc.revision != expected
+    {
         return Err(conflict(
             doc,
             "the task changed; read it and reconcile before retrying",

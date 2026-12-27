@@ -19,6 +19,7 @@ pub(super) struct Query<'a> {
     pub page: &'a Arguments,
     pub filters: &'a Filters,
     pub removed: bool,
+    pub details: bool,
 }
 
 pub(super) fn read(
@@ -63,6 +64,7 @@ pub(super) fn read_with(
         page,
         filters,
         removed,
+        details,
     } = query;
     let scope = pagination::scope(
         name,
@@ -71,6 +73,7 @@ pub(super) fn read_with(
             workspace,
             filters,
             removed,
+            details,
             if name == "manager_blocker_list" {
                 manager
             } else {
@@ -193,13 +196,16 @@ fn workspaces(
         page,
         filters,
         removed,
+        details,
         ..
     } = query;
     let bound = start.map_or(Bound::Unbounded, Bound::Excluded);
     let rows=state.workspaces.range::<str,_>((bound,Bound::Unbounded)).filter(|(_,workspace)| {
-                (removed || workspace.removal.is_none()) && filters.matches(&json!({
-                    "state":filters.runtime_state.as_ref().map(|_|workspace_state(state,workspace,manager)),"work":crate::features::task::storage::summary(state,&workspace.id),
-                }))
+                (removed || workspace.removal.is_none())
+                    && branch_matches(state, workspace, filters.branch.as_deref())
+                    && filters.matches(&json!({
+                        "state":filters.runtime_state.as_ref().map(|_|workspace_state(state,workspace,manager)),"work":crate::features::task::storage::summary(state,&workspace.id),
+                    }))
             }).map(|(id,workspace)|(id.as_bytes().to_vec(),workspace));
     let mut result = pagination::collect(
         scope,
@@ -221,11 +227,20 @@ fn workspaces(
             };
             value["live"] = json!(manager.is_some());
             if manager.is_some() {
-                value["state"] = workspace_state(state, workspace, manager);
+                if value["state"] != "recovery_required" {
+                    value["state"] = workspace_state(state, workspace, manager);
+                }
                 value["observation"] = json!("live");
             }
-            workspace_preview(&mut value);
-            Ok(value)
+            if details {
+                workspace_preview(&mut value);
+                Ok(value)
+            } else {
+                if let Some(work) = value.get_mut("work") {
+                    preview(work, "labels", "task_export");
+                }
+                Ok(compact_workspace(state, workspace, &value))
+            }
         },
         "workspace_show",
     )?;
@@ -244,6 +259,140 @@ fn workspaces(
     result["workspaces"] = json!(workspaces);
     result["tombstones"] = json!(tombstones);
     Ok(result)
+}
+
+fn workspace_branches(
+    state: &Registry,
+    workspace: &super::model::Workspace,
+) -> (Option<String>, BTreeMap<String, String>) {
+    let mut per_repo = BTreeMap::new();
+    if let Some(receipt) = &workspace.gate_receipt
+        && let Some(details) = receipt.report["repository_details"].as_object()
+    {
+        for (repo, info) in details {
+            if let Some(branch) = info["branch"].as_str().filter(|b| !b.is_empty()) {
+                per_repo.insert(repo.clone(), branch.to_owned());
+            }
+        }
+    }
+    let primary = workspace
+        .git_receipt
+        .as_ref()
+        .map(|receipt| receipt.branch.as_str())
+        .or_else(|| {
+            workspace
+                .gate_receipt
+                .as_ref()
+                .map(|receipt| receipt.branch.as_str())
+        })
+        .or_else(|| {
+            state
+                .operations
+                .get(&workspace.operation_id)
+                .and_then(|op| op.arguments.as_ref())
+                .and_then(|args| {
+                    args.git
+                        .as_ref()
+                        .map(|git| git.branch.as_str())
+                        .or_else(|| args.gate.as_ref().and_then(|gate| gate.branch.as_deref()))
+                })
+        })
+        .filter(|branch| !branch.is_empty())
+        .map(str::to_owned);
+    (primary, per_repo)
+}
+
+fn branch_matches(
+    state: &Registry,
+    workspace: &super::model::Workspace,
+    wanted: Option<&str>,
+) -> bool {
+    let Some(wanted) = wanted else {
+        return true;
+    };
+    let (primary, per_repo) = workspace_branches(state, workspace);
+    primary.as_deref() == Some(wanted) || per_repo.values().any(|branch| branch == wanted)
+}
+
+fn compact_workspace(state: &Registry, workspace: &super::model::Workspace, view: &Value) -> Value {
+    let (branch, per_repo) = workspace_branches(state, workspace);
+    if workspace.removal.is_some() {
+        let mut row = json!({
+            "id": view["id"],
+            "project_id": view["project_id"],
+            "name": view["name"],
+            "address": view["address"],
+            "provider": view["provider"],
+            "state": view["state"],
+            "checkout": workspace.checkout.path,
+            "created_at": workspace.created_at,
+            "work": view["work"],
+            "removal": view["removal"],
+            "live": view["live"],
+            "observation": view["observation"],
+        });
+        if let Some(branch) = &branch {
+            row["branch"] = json!(branch);
+        }
+        if !per_repo.is_empty()
+            && (branch.is_none() || per_repo.values().any(|b| Some(b) != branch.as_ref()))
+        {
+            row["branches"] = json!(per_repo);
+        }
+        return row;
+    }
+    let mut row = json!({
+        "id": view["id"],
+        "project_id": view["project_id"],
+        "name": view["name"],
+        "address": view["address"],
+        "provider": view["provider"],
+        "state": view["state"],
+        "checkout": {"path": view["checkout"]["path"]},
+        "created_at": view["created_at"],
+        "work": view["work"],
+        "live": view["live"],
+        "observation": view["observation"],
+    });
+    if let Some(branch) = &branch {
+        row["branch"] = json!(branch);
+    }
+    if !per_repo.is_empty()
+        && (branch.is_none() || per_repo.values().any(|b| Some(b) != branch.as_ref()))
+    {
+        row["branches"] = json!(per_repo);
+    }
+    if let Some(preparation) = view.get("preparation").filter(|value| value.is_object()) {
+        let outcome = preparation["outcome"].as_str().unwrap_or("unknown");
+        let mut summary = json!({
+            "outcome": outcome,
+            "operation_id": preparation["operation_id"],
+            "generation_id": preparation["generation_id"],
+        });
+        if outcome != "ready" {
+            if let Some(step) = preparation.get("step") {
+                summary["step"] = step.clone();
+            }
+            if !preparation["blocker"].is_null() {
+                summary["blocker"] = preparation["blocker"].clone();
+            }
+            if let Some(next_actions) = preparation.get("next_actions") {
+                summary["next_actions"] = next_actions.clone();
+            }
+        }
+        row["preparation"] = summary;
+    }
+    for key in [
+        "removing",
+        "diagnostics",
+        "checkout_problem",
+        "reconciliation",
+    ] {
+        if let Some(value) = view.get(key) {
+            row[key] = value.clone();
+        }
+    }
+    row
 }
 
 /// Runtime filters inspect metadata, before any selected workspace view is built.
@@ -670,6 +819,7 @@ mod tests {
                 page: &page,
                 filters: &filters,
                 removed: false,
+                details: false,
             },
             None,
         )
@@ -686,6 +836,7 @@ mod tests {
                 page: &page,
                 filters: &filters,
                 removed: false,
+                details: false,
             },
             None,
         )
@@ -702,6 +853,7 @@ mod tests {
                 page: &page,
                 filters: &filters,
                 removed: false,
+                details: false,
             },
             None,
         )
@@ -716,7 +868,8 @@ mod tests {
                     workspace: None,
                     page: &page,
                     filters: &Filters::default(),
-                    removed: false
+                    removed: false,
+                    details: false,
                 },
                 None
             )
@@ -752,6 +905,7 @@ mod tests {
                     page: &Arguments::default(),
                     filters: &filters,
                     removed: false,
+                    details: false,
                 },
                 None,
             )
@@ -803,6 +957,7 @@ mod tests {
             page: &page,
             filters: &filters,
             removed: false,
+            details: false,
         };
         let first = read(&root, &state, query, None).unwrap();
         assert_eq!(first["items"].as_array().unwrap().len(), 2);
@@ -871,6 +1026,7 @@ mod tests {
             page: &page,
             filters: &Filters::default(),
             removed: false,
+            details: false,
         };
         let start = format!("e{:032x}", 1024);
         let read_page = |state: &Registry| {
@@ -926,6 +1082,7 @@ mod tests {
                 page: &page,
                 filters: &Filters::default(),
                 removed: false,
+                details: false,
             };
             let result = read(Path::new("fixture"), &state, query, Some("manager")).unwrap();
             result["items"].as_array().unwrap().len()
@@ -982,6 +1139,7 @@ mod tests {
                         page: &page,
                         filters: &Filters::default(),
                         removed: false,
+                        details: false,
                     },
                     Some("manager"),
                 )
@@ -1020,5 +1178,157 @@ mod tests {
         assert_eq!(value["runtime"]["services"].as_object().unwrap().len(), 16);
         assert_eq!(value["runtime"]["services_total"], 32);
         assert_eq!(value["runtime"]["services_tool"], "process_list");
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Fixture builds a 25-workspace registry and asserts compact, detailed and branch-filtered responses"
+    )]
+    fn workspace_list_defaults_to_compact_rows_supports_details_and_filters_by_branch() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let root = temp.path().join("profile");
+        let engine = Engine::open(&root).unwrap();
+        let operation = engine
+            .reserve("seed".into(), &checkout, &checkout, &id().unwrap())
+            .unwrap()
+            .0;
+        let mut state = super::super::engine::lock(&engine.store)
+            .unwrap()
+            .state
+            .clone();
+        let seed = state.workspaces[&operation.workspace_id].clone();
+        state.workspaces.clear();
+        let heavy_copies: Vec<Value> = (0..14)
+            .map(|index| {
+                json!({
+                    "pattern": format!("packages/pkg-{index}/node_modules"),
+                    "path": format!("packages/pkg-{index}/node_modules"),
+                    "outcome": "cloned",
+                    "message": "may be stale: copied from an earlier revision"
+                })
+            })
+            .collect();
+        for number in 0..9 {
+            let wid = format!("{number:032x}");
+            let mut workspace = seed.clone();
+            workspace.id = wid.clone();
+            workspace.name = format!("feature-{number}");
+            workspace.provider = "gate".into();
+            workspace.gate_receipt = Some(
+                serde_json::from_value(json!({
+                    "location": workspace.checkout,
+                    "source": temp.path(),
+                    "branch": format!("branch-{number}"),
+                    "repositories": ["private", "public"],
+                    "report": {
+                        "ready": true,
+                        "repository_details": {
+                            "private": {"branch": format!("branch-{number}")},
+                            "public": {"branch": if number == 3 { "special-public-branch".to_owned() } else { format!("branch-{number}") }}
+                        }
+                    }
+                }))
+                .unwrap(),
+            );
+            state.workspaces.insert(wid, workspace);
+        }
+        let view = |workspace: &super::super::model::Workspace| {
+            let mut value = inspection::workspace_view(
+                &root,
+                &state,
+                workspace,
+                &state.operations[&workspace.operation_id],
+            );
+            value["copies"] = json!(heavy_copies);
+            value["paths"] = json!({"data": {"path": "/tmp/example/data"}});
+            value["preparation"] = json!({
+                "outcome": "ready",
+                "workspace_id": workspace.id,
+                "operation_id": workspace.operation_id,
+                "generation_id": "11111111111111111111111111111111",
+                "current_operation_id": workspace.operation_id,
+                "blocker": null,
+                "next_actions": [{"tool": "operation_show"}]
+            });
+            Ok(value)
+        };
+        let compact = read_with(
+            &root,
+            &state,
+            Query {
+                name: "workspace_list",
+                workspace: None,
+                page: &Arguments::default(),
+                filters: &Filters::default(),
+                removed: false,
+                details: false,
+            },
+            Some("manager"),
+            Some(&view),
+        )
+        .unwrap();
+        let detailed = read_with(
+            &root,
+            &state,
+            Query {
+                name: "workspace_list",
+                workspace: None,
+                page: &Arguments::default(),
+                filters: &Filters::default(),
+                removed: false,
+                details: true,
+            },
+            Some("manager"),
+            Some(&view),
+        )
+        .unwrap();
+        let compact_bytes = serde_json::to_vec(&compact).unwrap().len();
+        let detailed_bytes = serde_json::to_vec(&detailed).unwrap().len();
+        assert!(
+            compact_bytes < 10 * 1024 && compact_bytes < detailed_bytes / 2,
+            "compact={compact_bytes}, detailed={detailed_bytes}"
+        );
+        let row = &compact["workspaces"][0];
+        assert_eq!(row["branch"], "branch-0");
+        assert!(row.get("branches").is_none());
+        assert_eq!(row["preparation"]["outcome"], "ready");
+        assert!(row["preparation"].get("next_actions").is_none());
+        for omitted in ["gate_receipt", "copies", "executions", "instances", "paths"] {
+            assert!(row.get(omitted).is_none(), "compact row included {omitted}");
+            assert!(
+                detailed["workspaces"][0].get(omitted).is_some(),
+                "detailed row omitted {omitted}"
+            );
+        }
+        // Workspace 3 has differing per-repo branches, so compact rows expose `branches`.
+        assert_eq!(
+            compact["workspaces"][3]["branches"]["public"],
+            "special-public-branch"
+        );
+        // Branch filter matches both primary branch and per-repository Gate branches.
+        let filtered = read_with(
+            &root,
+            &state,
+            Query {
+                name: "workspace_list",
+                workspace: None,
+                page: &Arguments::default(),
+                filters: &Filters {
+                    branch: Some("special-public-branch".into()),
+                    ..Default::default()
+                },
+                removed: false,
+                details: false,
+            },
+            Some("manager"),
+            Some(&view),
+        )
+        .unwrap();
+        let rows = filtered["workspaces"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "feature-3");
     }
 }

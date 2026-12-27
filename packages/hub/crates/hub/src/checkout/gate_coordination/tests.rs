@@ -2974,3 +2974,73 @@ fn gate_branch_targets_use_unpinned_git_executable_and_keep_saved_format_compati
         ""
     );
 }
+
+#[test]
+fn workspace_list_reports_preparation_ready_matching_operation_show() {
+    let f = Fixture::new();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (operation, _) = engine
+        .reserve_gate_with_content(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &[],
+            &id().unwrap(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    let shown = engine.operation(&operation.id).unwrap();
+    assert_eq!(shown["preparation"]["outcome"], "ready", "{shown}");
+
+    for details in [false, true] {
+        let listed = engine
+            .dispatch(Action::Collection {
+                name: "workspace_list".into(),
+                workspace: None,
+                page: crate::features::pagination::Arguments::default(),
+                filters: crate::features::task::filter::Filters::default(),
+                removed: false,
+                details,
+            })
+            .unwrap();
+        let row = listed["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|workspace| workspace["id"] == operation.workspace_id)
+            .unwrap();
+        assert_eq!(
+            row["preparation"]["outcome"], "ready",
+            "details={details}: {row}"
+        );
+    }
+
+    // Removing the workspace link turns readiness back to unknown.
+    let link = f.target.join(".hub/local/workspace.json");
+    if link.exists() {
+        fs::remove_file(&link).unwrap();
+        let listed = engine
+            .dispatch(Action::Collection {
+                name: "workspace_list".into(),
+                workspace: None,
+                page: crate::features::pagination::Arguments::default(),
+                filters: crate::features::task::filter::Filters::default(),
+                removed: false,
+                details: true,
+            })
+            .unwrap();
+        let row = listed["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|workspace| workspace["id"] == operation.workspace_id)
+            .unwrap();
+        assert_eq!(row["preparation"]["outcome"], "unknown", "{row}");
+        assert_eq!(row["checkout_problem"]["code"], "workspace_link", "{row}");
+    }
+}

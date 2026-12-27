@@ -54,6 +54,102 @@ fn nested_objects_report_the_failing_path() {
 }
 
 #[test]
+fn pattern_length_and_single_bound_diagnostics_state_expected_format() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "request_id": {
+                "type": "string",
+                "minLength": 32,
+                "maxLength": 32,
+                "pattern": "^[0-9a-f]{32}$",
+                "description": "32 lowercase hex digits."
+            },
+            "label": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]+$"
+            },
+            "title": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Non-empty title."
+            },
+            "code": {
+                "type": "string",
+                "minLength": 2,
+                "maxLength": 4
+            },
+            "token": {
+                "type": "string",
+                "minLength": 8,
+                "maxLength": 8,
+                "description": "Eight characters."
+            },
+            "note": {
+                "type": "string",
+                "maxLength": 3
+            },
+            "revision": {
+                "type": "integer",
+                "minimum": 0
+            },
+            "limit": {
+                "type": "integer",
+                "maximum": 100
+            },
+            "tags": {
+                "type": "object",
+                "propertyNames": {"pattern": "^[a-z]+$"}
+            }
+        }
+    });
+    assert_eq!(
+        message(&schema, &json!({"request_id": "z".repeat(32)})),
+        "arguments.request_id must match pattern ^[0-9a-f]{32}$: 32 lowercase hex digits."
+    );
+    let short_id = message(&schema, &json!({"request_id": "abc"}));
+    assert!(
+        short_id.starts_with("arguments.request_id ")
+            && short_id.contains("32 lowercase hex digits."),
+        "{short_id}"
+    );
+    assert_eq!(
+        message(&schema, &json!({"token": "abc"})),
+        "arguments.token must be 8 characters; received 3: Eight characters."
+    );
+    assert_eq!(
+        message(&schema, &json!({"label": "BAD!"})),
+        "arguments.label must match pattern ^[a-z0-9-]+$"
+    );
+    assert_eq!(
+        message(&schema, &json!({"title": ""})),
+        "arguments.title must be at least 1 character; received 0: Non-empty title."
+    );
+    assert_eq!(
+        message(&schema, &json!({"code": "a"})),
+        "arguments.code must be between 2 and 4 characters; received 1"
+    );
+    assert_eq!(
+        message(&schema, &json!({"note": "abcd"})),
+        "arguments.note must be at most 3 characters; received 4"
+    );
+    assert_eq!(
+        message(&schema, &json!({"revision": -1})),
+        "arguments.revision must be at least 0; received -1"
+    );
+    assert_eq!(
+        message(&schema, &json!({"limit": 101})),
+        "arguments.limit must be at most 100; received 101"
+    );
+    let key_error = validate(&schema, &json!({"tags": {"BAD": 1}})).unwrap_err();
+    assert_eq!(key_error.path, "arguments.tags");
+    assert_eq!(
+        key_error.message,
+        "arguments.tags key must match pattern ^[a-z]+$"
+    );
+}
+
+#[test]
 fn unions_keep_unique_nested_errors_and_refuse_ambiguous_matches() {
     for union in ["oneOf", "anyOf"] {
         let mut alternatives = json!({});

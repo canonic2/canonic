@@ -377,6 +377,11 @@ Saved failures remain available in offline `workspace show`, list and operation
 results, where checkout and data observations remain `unobserved`.
 Missing or replaced paths are reported in those observations. `workspace list`
 and `workspace show` do not modify the journal or run project commands.
+With `--json` or over MCP, `workspace list` returns compact workspace summaries
+by default (identity, checkout path, branch, creation time, runtime state, task
+summary and preparation outcome); pass `--details` (`details: true` over MCP)
+for full records, or use `workspace show` for one workspace. Use `--branch`
+(`branch` over MCP) to filter workspaces checked out on a named branch.
 
 `workspace show`, `workspace remove`, `workspace prepare`, `workspace data-reset`
 and the `hub process` commands (`run`, `exec`, `shell`, `stop`, `logs` and `url`)

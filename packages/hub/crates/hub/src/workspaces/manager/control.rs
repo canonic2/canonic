@@ -121,6 +121,7 @@ mod owner {
                             page,
                             filters: &crate::features::task::filter::Filters::default(),
                             removed: false,
+                            details: false,
                         },
                         Some(&self.manager_id),
                     )

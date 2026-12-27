@@ -215,7 +215,7 @@ fn port() -> u16 {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        let workspaces = self.call(&["workspace", "list"]);
+        let workspaces = self.call(&["workspace", "list", "--details"]);
         for workspace in workspaces["workspaces"].as_array().unwrap() {
             let selector = workspace["id"].as_str().unwrap();
             if workspace.get("executions").is_some() {

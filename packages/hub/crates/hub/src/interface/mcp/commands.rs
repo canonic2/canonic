@@ -198,6 +198,7 @@ fn workspaces(name: &str, get: &Arguments<'_>) -> Option<Command> {
                 page: crate::features::pagination::Arguments::from_json(get.0),
                 filters: crate::features::task::filter::Filters::from_json(get.0),
                 removed: get.flag("removed"),
+                details: get.flag("details"),
             },
         },
         "workspace_show" => Command::Workspace {
