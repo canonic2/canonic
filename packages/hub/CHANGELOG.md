@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.95.0
+
+- Breaking change: creating or preparing a workspace now asks once in the terminal or in an MCP host's form before running undecided `after_checkout` commands, and saves the answer under `~/.hub/` for each command, working directory and sandbox. Without a terminal or host form, creation stops with `hook_approval_required` instead of skipping the commands. Run `hub hook approve` to review or change answers, or set `hooks.allow_commands: true` in `hub.local.yml`.
+- `after_checkout` and `before_remove` commands can run for up to 15 minutes (`after_checkout` defaults to 5 minutes), and preparation progress names the running hook.
+- Copied dependency folders (`node_modules`, `.venv`, `venv`, `vendor` and `Pods`) report that an install is needed and name the lockfile when the new checkout's lockfile differs from the copy source's.
+- Recreate one member of a running Compose group with `hub process recreate` or MCP `process_recreate` to apply changed settings or pick up a rebuilt image while leaving other members, named volumes and one-shot jobs untouched.
+- Compose groups run their command dependencies before checking bind mount sources those commands can create, and accept literal container `hostname` values while refusing templates and invalid names.
+- Project state moves to format 24 on first use, and MCP sessions follow MCP `2026-07-28` over worker protocol version 4. Reconnect MCP sessions still running an older Hub.
+- Interactive CLI views and prompts use shared terminal styling for headings, labels, status text and choice rows while keeping JSON and machine output plain.
+- Workspace removal polls return `kept_branches` consistently from the saved removal result, and sessions refusing a background manager handoff read the request before closing so the manager receives the refusal instead of a broken pipe.
+
 ## 0.94.0
 
 - Breaking change: `workspace_list` and `hub workspace list --json` return compact summaries with each workspace's identity, checkout path, branch, creation time, runtime state, task summary and preparation outcome. Pass `details: true` or `--details` for full records, or use `workspace show` for one workspace.

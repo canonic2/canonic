@@ -1,12 +1,21 @@
 # Testrun changelog
 
-## Unreleased
+## 0.30.0
 
-- Device goals check text replacement support before tapping a field. Android
-  checks the field again after focus changes. Partial accessibility trees
-  cannot confirm `gone`. On iOS simulators, check for the next screen instead.
-- Browser goals reject ambiguous downloads and avoid repeating input after
-  an uncertain result.
+### Terminal screen capture and replay
+
+- Capture a deterministic PNG and versioned JSON cell frame from live terminal and command targets with `testrun --target TARGET_ID observe --screenshot` or MCP `observe` with `screenshot: true`, including an image attachment for agents.
+- Save named terminal or command output screenshots in Markdown goals (`screenshot NAME [on terminal]`) and YAML workflows (`terminal: screenshot`, with `output: true` for the most recent command or script), and automatically capture `failure.png` and its frame when a terminal check or interaction fails.
+- Replay local asciinema v2 `.cast` recordings offline with `testrun snapshot render <recording> [--at-ms MS]` without launching the program, and configure terminal grid dimensions, font size, colors and palette under `cli.terminal`.
+
+### Goals and browsers
+
+- Device goals check text replacement support before tapping a field, and Android rechecks the field after focus changes. Partial accessibility trees cannot confirm `gone`; on iOS simulators, check for the next screen instead.
+- Browser goals reject ambiguous downloads and avoid repeating input after an uncertain result.
+
+### Command line
+
+- Share terminal styling roles across Testrun CLI listings and headings while keeping target IDs intact on narrow terminals and preserving machine-readable output.
 
 ## 0.29.0
 
