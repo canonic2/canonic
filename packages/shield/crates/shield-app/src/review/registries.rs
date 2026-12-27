@@ -167,7 +167,7 @@ pub(super) fn catalog(fetcher: &Fetcher, source: &Source) -> Result<Catalog, Err
     if let Some(catalog) = crate::review::registry_trust::catalog(fetcher, source)? {
         return Ok(catalog);
     }
-    if let Some(pin) = catalog_pin(source, option_env!("SHIELD_MAIN_ML_DSA_65_SPKI_HEX")) {
+    if let Some(pin) = catalog_pin(source, option_env!("SHIELD_MAIN_ML_DSA_65_SPKI_HEX"))? {
         return fetcher
             .dual_signed_catalog(source, SystemTime::now(), pin)
             .map_err(|error| acquisition_error(error, true));
@@ -177,8 +177,13 @@ pub(super) fn catalog(fetcher: &Fetcher, source: &Source) -> Result<Catalog, Err
         .map_err(|error| acquisition_error(error, source.is_signed()))
 }
 
-fn catalog_pin<'a>(source: &Source, pin: Option<&'a str>) -> Option<&'a str> {
-    pin.filter(|_| source.identity() == BUILTIN)
+fn catalog_pin<'a>(source: &Source, pin: Option<&'a str>) -> Result<Option<&'a str>, Error> {
+    if source.identity() != BUILTIN {
+        return Ok(None);
+    }
+    pin.filter(|value| !value.is_empty())
+        .map(Some)
+        .ok_or(Error::Invalid("main registry ML-DSA-65 key missing"))
 }
 
 /// Reads one release and checks it against its catalog digest, as UTF-8 text.
