@@ -233,15 +233,20 @@ pub(in crate::workspaces) fn ad_hoc_action(
     compose: Option<&crate::execution::compose::MemberRequest>,
 ) -> Result<(String, Action)> {
     let config = config.map(Path::to_path_buf);
-    let inputs = request(
-        root,
-        Action::CommandInputs {
+    let inputs = match compose.filter(|operation| operation.recreates()) {
+        // The manager reads the target's configuration again, as for a run.
+        Some(operation) => Action::TargetInputs {
+            workspace: workspace.into(),
+            targets: vec![operation.target.clone()],
+            config: config.clone(),
+        },
+        None => Action::CommandInputs {
             workspace: workspace.into(),
             named_command: None,
             config: config.clone(),
         },
-        true,
-    )?;
+    };
+    let inputs = request(root, inputs, true)?;
     let execution = request_id.map_or_else(model::id, |id| Ok(id.to_owned()))?;
     let mut environment = inherited(&inputs["keys"])?;
     crate::features::agents::shield::strip_launch_environment(&mut environment);

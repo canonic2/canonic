@@ -327,6 +327,42 @@ pub(super) fn inspect_until(
     )
 }
 
+/// The group's exact objects and states, without checking container settings.
+#[cfg(unix)]
+pub(super) fn inventory(plan: &Plan, command: &Command, deadline: Instant) -> Result<Receipt> {
+    inspect_inner(
+        plan,
+        command,
+        Budget::until(deadline),
+        Inspection::Ownership,
+    )
+    .map(|(receipt, _)| receipt)
+}
+
+/// The group's container for `service`, whatever its settings are.
+#[cfg(unix)]
+pub(super) fn member(
+    plan: &Plan,
+    command: &Command,
+    service: &str,
+    deadline: Instant,
+) -> Result<Option<Object>> {
+    let budget = Budget::until(deadline);
+    budget.verify_engine(plan, command)?;
+    for value in inventory_until(plan, command, "container", budget)? {
+        let object = object(&value, "container")?;
+        owned(plan, &object, false)?;
+        if object
+            .labels
+            .get("com.docker.compose.service")
+            .is_some_and(|name| name == service)
+        {
+            return Ok(Some(object));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Inspection {
@@ -361,6 +397,7 @@ fn inspect_objects(
         ..Receipt::default()
     };
     let mut containers = BTreeSet::new();
+    let mut unconfirmed = BTreeSet::new();
     let mut healthy_containers = BTreeSet::new();
     let mut published = BTreeSet::new();
     let completed = super::resolve::completed_services(&plan.model);
@@ -394,10 +431,15 @@ fn inspect_objects(
                 "unexpected Compose service or replica",
             ));
         };
+        if plan.replacing.contains(service) {
+            unconfirmed.insert(object.id);
+            continue;
+        }
         let label = replica_status(service, scale, number);
         if matches!(inspection, Inspection::Readiness) {
             verify_shared_memory(&label, &spec["shm_size"], &value)?;
             verify_hardening(&label, spec, &value["HostConfig"])?;
+            verify_hostname(&label, &spec["hostname"], &value["Config"]["Hostname"])?;
             super::tmpfs::verify(&label, spec, &value)?;
         }
         if let Some(reason) = pending(
@@ -437,7 +479,12 @@ fn inspect_objects(
             let label = replica_status(service, scale, number);
             healthy &= healthy_containers.contains(&label);
             if !receipt.statuses.contains_key(&label) {
-                receipt.pending.insert(label, "container missing".into());
+                let reason = if plan.replacing.contains(service) {
+                    "container not recreated"
+                } else {
+                    "container missing"
+                };
+                receipt.pending.insert(label, reason.into());
             }
         }
         if healthy {
@@ -448,10 +495,10 @@ fn inspect_objects(
         let object = object(&value, "network")?;
         owned(plan, &object, false)?;
         verify_network_effects(plan, &object, &value)?;
-        if value["Containers"]
-            .as_object()
-            .is_some_and(|m| m.keys().any(|id| !receipt.containers.contains_key(id)))
-        {
+        if value["Containers"].as_object().is_some_and(|m| {
+            m.keys()
+                .any(|id| !receipt.containers.contains_key(id) && !unconfirmed.contains(id))
+        }) {
             return Err(Error::new(
                 "compose_foreign_membership",
                 "network contains an unowned container",
@@ -549,7 +596,18 @@ fn verify_hardening(member: &str, spec: &Value, host: &Value) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn replica_status(service: &str, count: u16, number: u16) -> String {
+fn verify_hostname(member: &str, expected: &Value, observed: &Value) -> Result<()> {
+    if expected.is_null() || expected == observed {
+        return Ok(());
+    }
+    Err(Error::new(
+        "compose_hostname_mismatch",
+        format!("Compose member {member} expected hostname {expected}. Docker reports {observed}."),
+    ))
+}
+
+#[cfg(unix)]
+pub(super) fn replica_status(service: &str, count: u16, number: u16) -> String {
     if count == 1 {
         service.to_owned()
     } else {
@@ -867,6 +925,20 @@ pub(super) fn preflight(
             ));
         }
     }
+    check_external_networks(plan, command, budget)?;
+    check_volumes(
+        plan,
+        command,
+        Budget {
+            cancelled,
+            check: EngineCheck::Startup,
+            ..Budget::cleanup()
+        },
+    )
+}
+
+#[cfg(unix)]
+fn check_external_networks(plan: &Plan, command: &Command, budget: Budget<'_>) -> Result<()> {
     for (_, resource) in external_resources(&plan.model["networks"]) {
         let name = resource["name"]
             .as_str()
@@ -878,15 +950,35 @@ pub(super) fn preflight(
             ));
         }
     }
-    check_volumes(
-        plan,
-        command,
-        Budget {
-            cancelled,
-            check: EngineCheck::Startup,
-            ..Budget::cleanup()
-        },
-    )
+    Ok(())
+}
+
+/// Requires the networks and volumes of a live group. Compose would create a missing
+/// one again, so a member would lose its data or its neighbors.
+#[cfg(unix)]
+pub(super) fn check_live_resources(
+    plan: &Plan,
+    command: &Command,
+    receipt: &Receipt,
+    live: &Receipt,
+    deadline: Instant,
+) -> Result<()> {
+    for name in resource_names(&plan.model["networks"]) {
+        if !live.networks.values().any(|network| network.name == name) {
+            return Err(Error::new(
+                "compose_network_missing",
+                format!(
+                    "Network {name} of this group is missing. Stop its execution and start the target again."
+                ),
+            ));
+        }
+    }
+    let budget = Budget::until(deadline);
+    check_external_networks(plan, command, budget)?;
+    // The group's own volumes must match the receipts it has for them by now.
+    let mut plan = plan.clone();
+    plan.volumes.clone_from(&receipt.volumes);
+    check_volumes(&plan, command, budget)
 }
 
 fn named_exists(
@@ -1426,6 +1518,22 @@ fn remove_container(
         &|| false,
     )?;
     Ok(())
+}
+
+/// Stops and removes one exact member container by `deadline`, extended by the
+/// container's own stop grace period. The caller verified the engine.
+#[cfg(unix)]
+pub(super) fn remove_member(
+    plan: &Plan,
+    command: &Command,
+    object: &Object,
+    deadline: Instant,
+) -> Result<()> {
+    let mut budget = Budget {
+        call: CLEANUP_CALL,
+        ..Budget::until(deadline)
+    };
+    remove_container(plan, command, object, &mut budget)
 }
 
 /// Removes one receipted network within the cleanup pass's `budget`.

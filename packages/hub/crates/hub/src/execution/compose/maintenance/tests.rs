@@ -1,6 +1,8 @@
 //! Container operation effects at the Docker subprocess boundary, without a daemon.
 #![cfg(test)]
 
+mod recreation;
+
 use super::Step as ComposeStep;
 use super::*;
 use serde_json::json;
@@ -150,6 +152,42 @@ fn save_recovery_generation(
     service
 }
 
+const GROUP: &str = "11111111111111111111111111111111";
+const OPERATION: &str = "22222222222222222222222222222222";
+
+/// Saves a live group and one of its operations, as recovery finds them. Returns
+/// the private folder of each.
+fn save_group_and_operation(
+    state: &Path,
+    checkout: &crate::workspaces::model::Binding,
+    group: (&Command, &Plan, &Receipt),
+    operation: &Maintenance,
+) -> (PathBuf, PathBuf) {
+    let (command, plan, receipt) = group;
+    let store = storage::Store::open(state).unwrap();
+    let save = |generation: &str, name: &str, compose, maintenance| {
+        let plan = serde_json::from_value(json!({
+            "version":3,"root_id":store.root_id,"workspace_id":"workspace",
+            "generation_id":generation,"checkout":checkout,"services":{(name):{
+                "command":command,"job":false,"dependencies":{},"deadline_ms":1000,
+                "compose":compose,"maintenance":maintenance,
+            }},
+        }))
+        .unwrap();
+        save_recovery_generation(&store, plan, name)
+    };
+    let source = save(GROUP, "stack", Some(plan), None);
+    let directory = save(OPERATION, "command", None, Some(operation));
+    let report = json!({"generation_id":GROUP,"service":"stack","guard":{"pid":0,"birth_seconds":0,"birth_micros":0},
+        "phase":"running","members":[],"cleaned":false,"issues":[],"compose":receipt});
+    storage::atomic(
+        &source.join("report.json"),
+        &storage::encode(&report).unwrap(),
+    )
+    .unwrap();
+    (source, directory)
+}
+
 #[test]
 fn compose_restart_recovery_revalidates_replaced_docker_before_releasing_the_group() {
     let root = assert_fs::TempDir::new().unwrap();
@@ -157,46 +195,19 @@ fn compose_restart_recovery_revalidates_replaced_docker_before_releasing_the_gro
     let checkout = root.join("checkout");
     storage::directory(&checkout).unwrap();
     let checkout = storage::binding(&checkout).unwrap();
-    let store = storage::Store::open(&root.join("state")).unwrap();
-    let source_id = "11111111111111111111111111111111";
     let operation = Maintenance {
-        generation: source_id.into(),
+        generation: GROUP.into(),
         target: "stack".into(),
         service: Some("api".into()),
         steps: vec![Step::Restart { wait_ready: false }],
+        recreation: None,
     };
-    let plan = |generation, name: &str, compose, maintenance| {
-        serde_json::from_value(
-            json!({"version":3,"root_id":store.root_id,"workspace_id":"workspace",
-            "generation_id":generation,"checkout":checkout,"services":{(name):{
-                "command":group.command,"job":false,"dependencies":{},"deadline_ms":1000,
-                "compose":compose,"maintenance":maintenance
-            }}}),
-        )
-        .unwrap()
-    };
-    let source = save_recovery_generation(
-        &store,
-        plan(source_id, "stack", Some(&group.plan), None),
-        "stack",
+    let (source, directory) = save_group_and_operation(
+        &root.join("state"),
+        &checkout,
+        (&group.command, &group.plan, &group.receipt),
+        &operation,
     );
-    let directory = save_recovery_generation(
-        &store,
-        plan(
-            "22222222222222222222222222222222",
-            "command",
-            None,
-            Some(&operation),
-        ),
-        "command",
-    );
-    let report = json!({"generation_id":source_id,"service":"stack","guard":{"pid":0,"birth_seconds":0,"birth_micros":0},
-        "phase":"running","members":[],"cleaned":false,"issues":[],"compose":group.receipt});
-    storage::atomic(
-        &source.join("report.json"),
-        &storage::encode(&report).unwrap(),
-    )
-    .unwrap();
     let restart = directory.join("restart-operation.json");
     let intent = Restart {
         container,
@@ -235,6 +246,7 @@ fn compose_pause_resume_are_idempotent_and_lost_replies_retain_exact_intents() {
         target: "stack".into(),
         service: None,
         steps: vec![Step::Pause],
+        recreation: None,
     };
     let run = |operation: &Maintenance| {
         control(
@@ -288,6 +300,7 @@ fn compose_pause_result_waits_for_the_monitor_to_save_the_confirmed_state() {
         target: "stack".into(),
         service: None,
         steps: vec![Step::Pause],
+        recreation: None,
     };
     // An unreadable saved report cannot fail a settled pause either.
     storage::atomic(&root.join("report.json"), b"not a report").unwrap();
@@ -350,6 +363,7 @@ fn compose_restart_result_waits_for_the_monitor_to_save_the_passing_check() {
         target: "stack".into(),
         service: Some("api".into()),
         steps,
+        recreation: None,
     };
     // A sequence that changed no container state has nothing to wait for.
     let soon = Instant::now() + Duration::from_secs(10);
@@ -393,6 +407,7 @@ fn compose_pause_crash_refusal_and_stopped_recovery_release_cleanup() {
         target: "stack".into(),
         service: None,
         steps: vec![Step::Pause],
+        recreation: None,
     };
     assert!(
         control(
@@ -437,6 +452,7 @@ fn compose_resume_checks_health_before_unpausing_and_controls_validate_selection
         target: "stack".into(),
         service: Some("api".into()),
         steps: vec![Step::Resume { wait_ready: true }],
+        recreation: None,
     };
     assert_eq!(
         control(
@@ -457,11 +473,23 @@ fn compose_resume_checks_health_before_unpausing_and_controls_validate_selection
         service,
         steps,
     };
+    let recreate = || Step::Recreate { wait_ready: false };
     assert!(request(None, vec![Step::Pause]).validate().is_ok());
     assert!(
-        request(None, vec![Step::Exec(vec!["true".into()])])
+        request(Some("api".into()), vec![recreate()])
             .validate()
-            .is_err()
+            .is_ok()
+    );
+    for step in [Step::Exec(vec!["true".into()]), recreate()] {
+        assert!(request(None, vec![step]).validate().is_err());
+    }
+    assert!(
+        request(
+            Some("api".into()),
+            vec![recreate(), Step::Exec(vec!["true".into()])]
+        )
+        .validate()
+        .is_err()
     );
     assert!(
         request(

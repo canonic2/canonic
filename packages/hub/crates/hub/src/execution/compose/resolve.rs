@@ -3,7 +3,9 @@
 use super::engine::endpoint_for_admission;
 #[cfg(all(test, target_os = "macos"))]
 use super::engine::probe;
-use super::{Command, Error, GENERATION, Input, OWNER, Plan, Result, Source, Value, storage};
+use super::{
+    Command, DeferredBind, Error, GENERATION, Input, OWNER, Plan, Result, Source, Value, storage,
+};
 use crate::execution::process::model::PortLease;
 use crate::features::configuration::model::{
     Compose, ComposeEffect, ComposePort, ComposeReadiness, Isolation, Port, Service,
@@ -71,6 +73,8 @@ pub(crate) fn freeze(
         source: None,
         snapshots: None,
         snapshot_digests: BTreeMap::new(),
+        deferred: BTreeSet::new(),
+        replacing: BTreeSet::new(),
         engine: String::new(),
         require_health,
         selected_health,
@@ -130,6 +134,7 @@ pub(crate) fn freeze(
         files,
         cache: storage::binding(Path::new(cache))?,
         group: group.into(),
+        commands: Vec::new(),
     });
     Ok(plan)
 }
@@ -221,7 +226,14 @@ pub(super) fn resolve(
         _ => None,
     };
     lease_publications(&plan.model, service, ports, allocate, &mut check_warnings)?;
-    validate_model(plan, command, service, ports, check_warnings.as_deref_mut())?;
+    validate_model(
+        plan,
+        command,
+        service,
+        &source.commands,
+        ports,
+        check_warnings.as_deref_mut(),
+    )?;
     super::inputs::snapshot(plan, &private, directory)?;
     // Installed Compose's canonical JSON already escapes literal dollars for reuse.
     // Preserve that representation rather than escaping the model a second time.
@@ -494,7 +506,7 @@ fn validate(
     service: &Service,
     ports: &BTreeMap<String, PortLease>,
 ) -> Result<()> {
-    validate_model(plan, command, service, ports, None)
+    validate_model(plan, command, service, &[], ports, None)
 }
 
 #[expect(
@@ -505,6 +517,7 @@ fn validate_model(
     plan: &mut Plan,
     command: &Command,
     service: &Service,
+    commands: &[String],
     ports: &BTreeMap<String, PortLease>,
     mut check_warnings: Option<&mut BTreeSet<String>>,
 ) -> Result<()> {
@@ -594,6 +607,7 @@ fn validate_model(
                 "pull_policy",
                 "working_dir",
                 "user",
+                "hostname",
                 "init",
                 "read_only",
                 "stop_grace_period",
@@ -640,6 +654,7 @@ fn validate_model(
             }
         }
         validate_hardening(spec, &field)?;
+        validate_hostname(spec, &field)?;
         allowed_effects(spec, service, &field, &mut adaptations, &mut check_warnings)?;
         if let Some(deploy) = spec.get("deploy") {
             fields(deploy, &["mode", "replicas"], &format!("{field}/deploy"))?;
@@ -841,12 +856,13 @@ fn validate_model(
                             target,
                         ));
                     }
-                    // Existing checkout inputs only. Owned state mounts are added explicitly below.
-                    let root = if Path::new(source).starts_with(&command.cwd.path) {
-                        command.cwd.path.clone()
-                    } else if let Some(root) =
-                        owned.filter(|root| Path::new(source).starts_with(root))
-                    {
+                    let local = Path::new(source)
+                        .starts_with(&command.cwd.path)
+                        .then(|| command.cwd.path.clone())
+                        .or(owned);
+                    // A command that completes first can create a path in these.
+                    let preparable = local.is_some() && !commands.is_empty();
+                    let root = if let Some(root) = local {
                         root
                     } else if let Some(root) =
                         external_bind_root(service, command, Path::new(source))
@@ -893,7 +909,18 @@ fn validate_model(
                         .map_err(|error| bind_context(error, &field, source, target))?;
                         PathBuf::from(source)
                     };
-                    pin(plan, Path::new(source), &root).map_err(|mut error| {
+                    pin(plan, Path::new(source), &root).or_else(|error| {
+                        if !preparable || error.code != "compose_input_missing" {
+                            return Err(error);
+                        }
+                        if let Some(warnings) = check_warnings.as_deref_mut() {
+                            warnings.insert(format!(
+                                "{field}/volumes/bind/source: {source} is missing. Hub checks it again before the target starts, once these commands complete: {}",
+                                commands.join(", ")
+                            ));
+                        }
+                        defer(plan, Path::new(source), &root, commands)
+                    }).map_err(|mut error| {
                         error.message = if error.code == "compose_input_missing" {
                             format!(
                                 "{field} bind source {source}, mounted at {target}, is missing. Prepare this path in the workspace before running the Compose target."
@@ -1271,6 +1298,37 @@ fn validate_hardening(spec: &Value, field: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Longest hostname the Linux kernel stores for a container.
+const MAX_HOSTNAME: usize = 64;
+
+/// Accepts only a hostname Docker stores exactly as written, so inspection can
+/// compare the container's own value with the frozen model.
+fn validate_hostname(spec: &Value, field: &str) -> Result<()> {
+    let Some(value) = spec.get("hostname") else {
+        return Ok(());
+    };
+    let label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    if value
+        .as_str()
+        .is_some_and(|name| name.len() <= MAX_HOSTNAME && name.split('.').all(label))
+    {
+        return Ok(());
+    }
+    Err(Error::new(
+        "compose_unsupported",
+        format!(
+            "{field}/hostname: expected a literal hostname of at most {MAX_HOSTNAME} characters, made of dot-separated labels with letters, digits and inner hyphens. Write the resolved name, or omit hostname to use Docker's default."
+        ),
+    ))
 }
 
 fn capability_name(value: &Value) -> Option<&str> {
@@ -1704,6 +1762,34 @@ fn publications(
 }
 
 pub(super) fn pin(plan: &mut Plan, path: &Path, root: &Path) -> Result<()> {
+    plan.inputs.push(input(path, root)?);
+    Ok(())
+}
+
+/// Leaves a missing bind source for the guard to check when the group starts.
+/// A link among its existing folders would redirect it, so that refuses here.
+fn defer(plan: &mut Plan, path: &Path, root: &Path, commands: &[String]) -> Result<()> {
+    path.ancestors()
+        .find(|path| path.symlink_metadata().is_ok())
+        .filter(|existing| input(existing, root).is_ok())
+        .ok_or_else(redirected)?;
+    plan.deferred.insert(DeferredBind {
+        path: path.into(),
+        root: root.into(),
+        commands: commands.to_vec(),
+    });
+    Ok(())
+}
+
+fn redirected() -> Error {
+    Error::new(
+        "compose_path",
+        "Compose input escapes or redirects its declared root",
+    )
+}
+
+/// The identity of one existing input inside `root`.
+pub(super) fn input(path: &Path, root: &Path) -> Result<Input> {
     let canonical = path.canonicalize().map_err(|cause| {
         let code = if cause.kind() == std::io::ErrorKind::NotFound {
             "compose_input_missing"
@@ -1715,10 +1801,7 @@ pub(super) fn pin(plan: &mut Plan, path: &Path, root: &Path) -> Result<()> {
         error
     })?;
     if !canonical.starts_with(root) || canonical != path {
-        return Err(Error::new(
-            "compose_path",
-            "Compose input escapes or redirects its declared root",
-        ));
+        return Err(redirected());
     }
     let metadata = std::fs::symlink_metadata(&canonical)?;
     if !metadata.is_file() && !metadata.is_dir() {
@@ -1727,12 +1810,11 @@ pub(super) fn pin(plan: &mut Plan, path: &Path, root: &Path) -> Result<()> {
             "Compose inputs must be regular files or directories",
         ));
     }
-    plan.inputs.push(Input {
+    Ok(Input {
         path: canonical,
         device: metadata.dev(),
         inode: metadata.ino(),
-    });
-    Ok(())
+    })
 }
 
 /// Production cache roots are STATE/workspaces/ID/cache. Protect the entire

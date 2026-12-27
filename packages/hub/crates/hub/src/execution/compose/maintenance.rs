@@ -1,7 +1,10 @@
 //! Finite commands on exact owned containers, serialized with group cleanup.
 
+use super::recreate::Recreation;
 #[cfg(unix)]
-use super::{Command, Object, Plan, Receipt, Report, process, resources, storage};
+use super::{
+    Command, Members, Object, Plan, Receipt, Report, process, recreate, resources, storage,
+};
 #[cfg(any(unix, test))]
 use super::{Error, Result};
 use crate::features::configuration::model::ComposeStep as ConfiguredStep;
@@ -24,6 +27,9 @@ pub(crate) struct Maintenance {
     pub(crate) target: String,
     pub(crate) service: Option<String>,
     pub(crate) steps: Vec<Step>,
+    /// The member's settings for [`Step::Recreate`], frozen at admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recreation: Option<Recreation>,
 }
 
 /// Private execution request. Group controls need no member selector; commands do.
@@ -42,6 +48,7 @@ pub(crate) enum Step {
     ExecAuto(Vec<String>),
     ExecDirect(Vec<String>),
     Restart { wait_ready: bool },
+    Recreate { wait_ready: bool },
     Pause,
     Resume { wait_ready: bool },
 }
@@ -55,6 +62,16 @@ impl From<&ConfiguredStep> for Step {
                 wait_ready: *wait_ready,
             },
         }
+    }
+}
+
+#[cfg(unix)]
+impl Request {
+    /// Whether this operation applies a member's current configuration.
+    pub(crate) fn recreates(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step, Step::Recreate { .. }))
     }
 }
 
@@ -72,14 +89,10 @@ impl Request {
                 .map_err(|(_, message)| Error::new("compose_service", message))?;
         }
         for step in &self.steps {
-            if matches!(
-                step,
-                Step::Exec(_) | Step::ExecAuto(_) | Step::ExecDirect(_) | Step::Restart { .. }
-            ) && self.service.is_none()
-            {
+            if !matches!(step, Step::Pause | Step::Resume { .. }) && self.service.is_none() {
                 return Err(Error::new(
                     "compose_service",
-                    "exec and restart require a member",
+                    "exec, restart and recreate require a member",
                 ));
             }
             if let Step::Exec(argv) | Step::ExecAuto(argv) | Step::ExecDirect(argv) = step {
@@ -87,15 +100,16 @@ impl Request {
                     .map_err(|(_, message)| Error::new("compose_operation", message))?;
             }
         }
-        if self
-            .steps
-            .iter()
-            .any(|step| matches!(step, Step::Pause | Step::Resume { .. }))
-            && self.steps.len() != 1
+        if self.steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::Pause | Step::Resume { .. } | Step::Recreate { .. }
+            )
+        }) && self.steps.len() != 1
         {
             return Err(Error::new(
                 "compose_operation",
-                "pause/resume must be a single control step",
+                "pause, resume and recreate must be the only step",
             ));
         }
         Ok(())
@@ -150,12 +164,13 @@ struct PauseIntent {
 }
 
 #[cfg(unix)]
-struct Group {
-    plan: Plan,
-    command: Command,
+pub(super) struct Group {
+    /// The group's plan with the current settings of its recreated members.
+    pub(super) plan: Plan,
+    pub(super) command: Command,
     checkout: PathBuf,
-    directory: PathBuf,
-    receipt: Receipt,
+    pub(super) directory: PathBuf,
+    pub(super) receipt: Receipt,
     probe: Option<crate::execution::process::model::Probe>,
 }
 
@@ -210,7 +225,7 @@ impl Maintenance {
         }
         let directory = path.parent().expect("source generation").join(&self.target);
         let report: Report = storage::decode(&storage::read(&directory.join("report.json"))?)?;
-        let receipt = report
+        let mut receipt = report
             .compose
             .ok_or_else(|| Error::new("compose_not_running", "source has no container receipts"))?;
         if !receipt.sealed || !receipt.creation_settled {
@@ -219,8 +234,10 @@ impl Maintenance {
                 "source is not a settled live group",
             ));
         }
+        let members = Members::load(&directory)?;
+        members.admit(&mut receipt);
         Ok(Group {
-            plan,
+            plan: members.apply(&plan).into_owned(),
             command: service.command,
             checkout: source.checkout.path,
             directory,
@@ -259,10 +276,11 @@ pub(super) fn lock_group(directory: &Path, cancelled: &impl Fn() -> bool) -> Res
 pub(super) fn pending(directory: &Path) -> Result<()> {
     if std::fs::read_dir(directory)?.any(|entry| {
         entry.map_or(true, |entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("maintenance-owner-")
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // An operation has no effects before its blocker has its final name, so
+            // a write that was cut short owns nothing.
+            name.starts_with("maintenance-owner-") && !name.ends_with(".pending")
         })
     }) {
         return Err(Error::new(
@@ -274,7 +292,7 @@ pub(super) fn pending(directory: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn blocker(group: &Group, directory: &Path) -> PathBuf {
+pub(super) fn blocker(group: &Group, directory: &Path) -> PathBuf {
     group.directory.join(format!(
         "maintenance-owner-{}",
         directory
@@ -286,7 +304,7 @@ fn blocker(group: &Group, directory: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn retire_local(group: &Group, directory: &Path, receipt: &Path) -> Result<()> {
+pub(super) fn retire_local(group: &Group, directory: &Path, receipt: &Path) -> Result<()> {
     for path in [blocker(group, directory), receipt.to_path_buf()] {
         match std::fs::remove_file(path) {
             Ok(()) => {}
@@ -331,7 +349,7 @@ impl Group {
             })
     }
 
-    fn state(&self, container: &Object, deadline: Instant) -> Result<serde_json::Value> {
+    pub(super) fn state(&self, container: &Object, deadline: Instant) -> Result<serde_json::Value> {
         self.plan
             .engine_with_timeout(&self.command, call(deadline)?)?;
         Ok(resources::diagnostic_containers(
@@ -380,7 +398,7 @@ fn call(deadline: Instant) -> Result<Duration> {
 /// operation's deadline, with a fresh bounded budget per Docker call and no
 /// cancellation, so remote effects are always reconciled.
 #[cfg(unix)]
-fn recovery() -> Instant {
+pub(super) fn recovery() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
@@ -432,14 +450,13 @@ pub(crate) fn run_maintenance(
         }
         stopped.get() || Instant::now() >= deadline
     };
-    let group = operation.group(directory);
-    let held = group
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|g| lock_group(&g.directory, &cancelled));
+    let held = operation
+        .group(directory)
+        .and_then(|group| lock_group(&group.directory, &cancelled));
     let result = (|| {
-        let group = group.as_ref().map_err(Clone::clone)?;
-        let _held = held.as_ref().map_err(Clone::clone)?;
+        held.as_ref().map_err(Clone::clone)?;
+        // The operation that held the lock before this one can have recreated a member.
+        let group = &operation.group(directory)?;
         pending(&group.directory)?;
         let cancelled = || cancelled() || group.stopping();
         if cancelled() {
@@ -450,42 +467,9 @@ pub(crate) fn run_maintenance(
         }
         report.phase = "running".into();
         save(directory, report)?;
-        let (code, restarted) = if operation
-            .steps
-            .iter()
-            .any(|step| matches!(step, Step::Pause | Step::Resume { .. }))
-        {
-            let code = control(group, operation, directory, deadline, &cancelled)?;
-            (code, None)
-        } else {
-            let container = group.container(
-                operation
-                    .service
-                    .as_deref()
-                    .ok_or_else(|| Error::new("compose_service", "member required"))?,
-            )?;
-            perform_steps(
-                group,
-                &container,
-                directory,
-                &operation.steps,
-                deadline,
-                &cancelled,
-                || {
-                    if !report
-                        .issues
-                        .iter()
-                        .any(|issue| issue == DIRECT_EXEC_FALLBACK)
-                    {
-                        report.issues.push(DIRECT_EXEC_FALLBACK.into());
-                        save(directory, report)?;
-                    }
-                    Ok(())
-                },
-            )?
-        };
+        let (code, started) = perform(group, operation, directory, report, deadline, &cancelled)?;
         if code == 0 {
-            await_observation(group, operation, restarted.as_deref(), deadline, &cancelled);
+            await_observation(group, operation, started.as_deref(), deadline, &cancelled);
         }
         Ok(code)
     })();
@@ -517,6 +501,64 @@ pub(crate) fn run_maintenance(
     }
     .into();
     save(directory, report)
+}
+
+/// Returns the operation's exit code and the start Docker confirmed for a restarted
+/// or recreated member.
+#[cfg(unix)]
+fn perform(
+    group: &Group,
+    operation: &Maintenance,
+    directory: &Path,
+    report: &mut Report,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(i32, Option<String>)> {
+    match operation.steps.as_slice() {
+        [Step::Pause | Step::Resume { .. }] => {
+            return Ok((
+                control(group, operation, directory, deadline, cancelled)?,
+                None,
+            ));
+        }
+        [Step::Recreate { wait_ready }] => {
+            let started = recreate::recreate(
+                group,
+                operation,
+                directory,
+                *wait_ready,
+                deadline,
+                cancelled,
+            )?;
+            return Ok((0, Some(started)));
+        }
+        _ => {}
+    }
+    let container = group.container(
+        operation
+            .service
+            .as_deref()
+            .ok_or_else(|| Error::new("compose_service", "member required"))?,
+    )?;
+    perform_steps(
+        group,
+        &container,
+        directory,
+        &operation.steps,
+        deadline,
+        cancelled,
+        || {
+            if !report
+                .issues
+                .iter()
+                .any(|issue| issue == DIRECT_EXEC_FALLBACK)
+            {
+                report.issues.push(DIRECT_EXEC_FALLBACK.into());
+                save(directory, report)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Returns the last exit code and the start Docker confirmed for the last restart.
@@ -581,7 +623,7 @@ fn perform_steps(
                 )?);
                 continue;
             }
-            Step::Pause | Step::Resume { .. } => {
+            Step::Pause | Step::Resume { .. } | Step::Recreate { .. } => {
                 return Err(Error::new(
                     "compose_operation",
                     "controls cannot be mixed with member commands",
@@ -644,7 +686,11 @@ fn direct_unverified(error: &Error) -> Error {
 /// Checks the deadline before cancellation, because the operation's
 /// cancellation also reports an expired deadline.
 #[cfg(unix)]
-fn interrupted(deadline: Instant, cancelled: &impl Fn() -> bool, operation: &str) -> Result<()> {
+pub(super) fn interrupted(
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+    operation: &str,
+) -> Result<()> {
     if Instant::now() >= deadline {
         return Err(Error::new(
             "compose_timeout",
@@ -662,7 +708,7 @@ fn interrupted(deadline: Instant, cancelled: &impl Fn() -> bool, operation: &str
 
 /// Polls start at 250 ms and double up to 5 s while the observation is unchanged.
 #[cfg(unix)]
-fn backoff(interval: Duration, changed: bool) -> Duration {
+pub(super) fn backoff(interval: Duration, changed: bool) -> Duration {
     if changed {
         Duration::from_millis(250)
     } else {
@@ -673,7 +719,7 @@ fn backoff(interval: Duration, changed: bool) -> Duration {
 /// Waits `interval`, returning early at the deadline or on cancellation, which
 /// is checked every 250 ms.
 #[cfg(unix)]
-fn pause(interval: Duration, deadline: Instant, cancelled: &impl Fn() -> bool) {
+pub(super) fn pause(interval: Duration, deadline: Instant, cancelled: &impl Fn() -> bool) {
     let until = (Instant::now() + interval).min(deadline);
     loop {
         let left = until.saturating_duration_since(Instant::now());
@@ -856,31 +902,31 @@ const OBSERVATION_WAIT: Duration = Duration::from_secs(30);
 
 /// Asks the group's monitor for a fresh observation and waits until its saved
 /// receipt shows every selected member in the state the operation's last pause,
-/// resume or restart left it in, so the result reports the state Docker
-/// confirmed. `restarted` is the start confirmed for the last restart. An
-/// operation that only ran commands returns at once. The containers
-/// have already changed: a monitor that stops, cannot be asked, or does not
-/// answer in time, and a saved report that cannot be read, leave the result to
-/// the monitor's next observation instead of failing the operation.
+/// resume, restart or recreation left it in, so the result reports the state
+/// Docker confirmed. `started` is the start confirmed for a restarted or
+/// recreated member. An operation that only ran commands returns at once. The
+/// containers have already changed: a monitor that stops, cannot be asked, or
+/// does not answer in time, and a saved report that cannot be read, leave the
+/// result to the monitor's next observation instead of failing the operation.
 #[cfg(unix)]
 fn await_observation(
     group: &Group,
     operation: &Maintenance,
-    restarted: Option<&str>,
+    started: Option<&str>,
     deadline: Instant,
     cancelled: &impl Fn() -> bool,
 ) {
     let Some(change) = operation.steps.iter().rev().find(|step| {
-        matches!(
+        !matches!(
             step,
-            Step::Pause | Step::Resume { .. } | Step::Restart { .. }
+            Step::Exec(_) | Step::ExecAuto(_) | Step::ExecDirect(_)
         )
     }) else {
         return;
     };
     let shows = |status: &super::ContainerStatus| match change {
-        Step::Restart { wait_ready } => {
-            status.started_at.as_deref() == restarted
+        Step::Restart { wait_ready } | Step::Recreate { wait_ready } => {
+            status.started_at.as_deref() == started
                 && (!wait_ready || status.health.as_deref() == Some("healthy"))
         }
         step => status.paused == matches!(step, Step::Pause),
@@ -1109,18 +1155,18 @@ fn missing_shell(stderr: &[u8]) -> bool {
             || stderr.contains("executable file not found"))
 }
 
-/// Runs the Docker call that submits a member command. A failure's own stderr
-/// goes to the operation's private log, which the public error points to.
+/// Runs the Docker call that submits a member command or recreates a member. A
+/// failure's own stderr goes to the operation's private log, which the public
+/// error points to.
 #[cfg(unix)]
-fn submit(
+pub(super) fn submit(
     group: &Group,
     directory: &Path,
     args: &[&str],
-    deadline: Instant,
+    timeout: Duration,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
     let started = Instant::now();
-    let timeout = call(deadline)?;
     let (_, stderr, status) = process::exited(
         &group.command,
         &group.plan.endpoint,
@@ -1187,7 +1233,7 @@ fn execute(
         &seconds,
     ];
     invocation.extend(argv.iter().map(String::as_str));
-    submit(group, directory, &invocation, deadline, cancelled)?;
+    submit(group, directory, &invocation, call(deadline)?, cancelled)?;
     let mut interval = Duration::ZERO;
     let mut last = String::new();
     let code = loop {
@@ -1256,7 +1302,7 @@ fn capture(group: &Group, remote: &Remote, directory: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn save_output(directory: &Path, stream: &str, bytes: &[u8]) -> Result<()> {
+pub(super) fn save_output(directory: &Path, stream: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let path = directory.join(format!("{stream}.log"));
     if path.exists() {
@@ -1322,7 +1368,11 @@ fn recover_pause(group: &Group, directory: &Path) -> Result<()> {
 pub(crate) fn recover_maintenance(operation: &Maintenance, directory: &Path) -> Result<()> {
     let restart = directory.join("restart-operation.json");
     let path = directory.join(CONTAINER_OPERATION);
-    if !directory.join("pause-operation.json").exists() && !restart.exists() && !path.exists() {
+    if !directory.join("pause-operation.json").exists()
+        && !restart.exists()
+        && !directory.join(recreate::OPERATION).exists()
+        && !path.exists()
+    {
         return Ok(());
     }
     let mut group = operation.group(directory)?;
@@ -1332,6 +1382,7 @@ pub(crate) fn recover_maintenance(operation: &Maintenance, directory: &Path) -> 
         group.command = command;
     }
     recover_pause(&group, directory)?;
+    recreate::recover(&group, operation, directory)?;
     if restart.exists() {
         let intent: Restart = storage::decode(&storage::read(&restart)?)?;
         let (live, _) = resources::inspect(&group.plan, &group.command)?;

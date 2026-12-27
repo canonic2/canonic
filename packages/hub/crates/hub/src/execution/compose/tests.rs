@@ -59,9 +59,10 @@ fn older_adapter_reports_cannot_discard_sealed_manager_receipts() {
         escaped_members: Vec::new(),
         sandbox: None,
     };
+    let directory = assert_fs::TempDir::new().unwrap();
     let mut current = previous.clone();
     current.compose = None;
-    retain_report(&mut current, Some(&previous)).unwrap();
+    retain_report(&mut current, Some(&previous), directory.path()).unwrap();
     assert_eq!(current.compose, Some(receipt));
     let mut replacement = current.compose.as_ref().unwrap().containers["exact-id"].clone();
     replacement.id = "replacement-id".into();
@@ -70,13 +71,48 @@ fn older_adapter_reports_cannot_discard_sealed_manager_receipts() {
         .as_mut()
         .unwrap()
         .containers
-        .insert(replacement.id.clone(), replacement);
+        .insert(replacement.id.clone(), replacement.clone());
     assert_eq!(
-        retain_report(&mut current, Some(&previous))
+        retain_report(&mut current, Some(&previous), directory.path())
             .unwrap_err()
             .code,
         "compose_receipt_mismatch"
     );
+
+    // The group's record of a recreated member names the exact container that
+    // replaced the saved one, even when the guard never reported it.
+    let mut members = Members::default();
+    let retired = previous.compose.as_ref().unwrap().containers["exact-id"].clone();
+    members.begin(
+        "api",
+        &serde_json::json!({}),
+        &[],
+        [retired].into_iter(),
+        None,
+    );
+    members.confirm("api", &replacement);
+    members.save(directory.path()).unwrap();
+    let recreated = BTreeMap::from([(replacement.id.clone(), replacement)]);
+    for mut report in [current, previous.clone()] {
+        retain_report(&mut report, Some(&previous), directory.path()).unwrap();
+        assert_eq!(report.compose.unwrap().containers, recreated);
+    }
+
+    // Cleanup found the replacement of a member that recreation never confirmed.
+    let retired = previous.compose.as_ref().unwrap().containers["exact-id"].clone();
+    let mut members = Members::default();
+    members.begin(
+        "api",
+        &serde_json::json!({}),
+        &[],
+        [retired].into_iter(),
+        None,
+    );
+    members.save(directory.path()).unwrap();
+    let mut cleaned = previous.clone();
+    cleaned.compose.as_mut().unwrap().containers = recreated.clone();
+    retain_report(&mut cleaned, Some(&previous), directory.path()).unwrap();
+    assert_eq!(cleaned.compose.unwrap().containers, recreated);
 }
 
 #[cfg(target_os = "macos")]
@@ -119,6 +155,8 @@ fn engine_change_unavailability_and_remote_endpoints_refuse() {
         generation: "generation".into(),
         model: Value::Null,
         inputs: Vec::new(),
+        deferred: std::collections::BTreeSet::new(),
+        replacing: std::collections::BTreeSet::new(),
         volumes: BTreeMap::new(),
     };
     assert_eq!(

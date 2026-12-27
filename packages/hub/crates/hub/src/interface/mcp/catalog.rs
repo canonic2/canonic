@@ -271,6 +271,7 @@ pub(super) const ORDER: &[&str] = &[
     "process_run",
     "process_exec",
     "process_restart",
+    "process_recreate",
     "process_pause",
     "process_resume",
     "process_stop",
@@ -1202,6 +1203,34 @@ fn process_restart() -> Tool {
     )
 }
 
+fn process_recreate() -> Tool {
+    tool(
+        "process_recreate",
+        "Replace one owned Compose container with one that has the current configuration, leaving other members running.",
+        &[
+            workspace(),
+            ("execution", text("Live execution owning the group.")),
+            ("target", text("Owned Compose target.")),
+            ("service", text("Internal Compose service name.")),
+            (
+                "wait_ready",
+                flag("Wait for the new container's health check to pass."),
+            ),
+            (
+                "timeout_ms",
+                integer(1, 3_600_000, "Operation deadline; none by default."),
+            ),
+            (
+                "output_bytes",
+                integer(0, 262_144, "Bytes per output tail; defaults to 16384."),
+            ),
+            request_id(),
+            config(),
+        ],
+        &["execution", "target", "service"],
+    )
+}
+
 fn process_control(resume: bool) -> Tool {
     let mut properties = vec![
         workspace(),
@@ -1332,6 +1361,7 @@ fn process_work() -> Vec<Tool> {
             &["command"],
         ),
         process_restart(),
+        process_recreate(),
         process_control(false),
         process_control(true),
         process_stop(),

@@ -92,6 +92,7 @@ Opening that address over HTTP should return `ready`.
 `--detach` returns execution and startup
 operation IDs after local admission. Selected Docker models resolve before
 admission. A missing input names its path so you can prepare it in the checkout.
+A command the group depends on can [create a bind source](#create-a-bind-source-before-the-group-starts).
 Image provisioning and readiness continue under the manager. MCP callers can set
 `wait_ms` on a detached `process_run` to wait for readiness or completion.
 Inspect `hub operation show ID` and `hub workspace show -w WORKSPACE` for the outcome and port
@@ -157,6 +158,7 @@ and `hub process logs --operation NODE_OPERATION_ID`. Both operations work while
 the group is recovering or degraded. They verify the frozen engine and exact
 container receipts and serialize with other operations on the group and its stop.
 Restart preserves container identity and does not rebuild its image or recreate it.
+To apply changed settings, [recreate the member](#recreate-one-member-after-a-configuration-change).
 `--wait-ready` requires an enabled container health check and waits for a new
 container start followed by a passing check. Without it, restart waits for the
 new start to be running. It does not use the group's startup readiness budget.
@@ -173,6 +175,65 @@ MCP `process_exec` accepts `execution`, `target`, `service` and `command`;
 `process_restart` accepts `execution`, `target`, `service` and `wait_ready`.
 These operations have no deadline unless you set one with `--timeout-ms` or
 the MCP `timeout_ms`. MCP `process_restart` accepts at most one hour.
+
+## Recreate one member after a configuration change
+
+After changing one member's settings, such as an environment variable of a
+PostgreSQL exporter, replace only its container:
+
+```sh
+hub process recreate --execution EXECUTION_ID --target docker-dev --service exporter --wait-ready
+```
+
+Hub reads the project's current configuration, including the environment your
+shell supplies, and creates the container from it. The other members keep
+running, named volumes keep their data, and one-shot jobs don't run again. If
+the settings didn't change, Hub still replaces the container, which picks up a
+rebuilt image. Later status, logs, `exec`, restart and cleanup use the new
+container.
+
+Before it stops the old container, Hub checks the new settings, the group's
+ownership receipts, networks and volumes, and the files the member mounts, and
+builds or pulls its image. The members it depends on must already be running,
+healthy or completed, as its `depends_on` requires. Hub reports
+`compose_dependency` when one isn't, and never starts it for you. A failure in
+any of these checks leaves the old container running.
+
+Recreation applies the settings of one long-running member with one replica:
+
+| Change | What happens |
+| --- | --- |
+| Environment, image, build, command, health check, hostname and other settings of the member itself | Applied. |
+| Its ports, networks, dependencies, mounts, Compose secrets or configs, or replica count | Refused before anything stops. [Replace the group](#stop-restart-and-interrupted-work). |
+| Another member's settings, or the target's settings and dependencies in `hub.yml` | Not applied. The operation's log names them. |
+| Secrets Hub delivers to the member, or delivered when the group started | Refused with `compose_recreate_secrets`. Replace the group. |
+
+A file or folder that was replaced at the same path is mounted again. Values you
+passed to `process run` with `--set-env` aren't remembered, so put a value the
+member needs in the configuration or your shell.
+
+Without `--wait-ready`, the command returns once the new container is running.
+With it, the command also waits for the container's health check, which must be
+enabled. There is no deadline unless you set `--timeout-ms`. If the new container
+stops or becomes unhealthy, the command fails and saves its recent output with
+the operation. Correct the cause and recreate the member again. When Docker
+can't create the new container, the member stays absent and the group is reported
+as not ready until you do.
+
+Recreate members of one group one at a time. A recreation that was still waiting
+when another one changed the group reports `compose_recreate_stale` and changes
+nothing. Run it again.
+
+When recreation leaves nothing else unapplied, the next `hub process run` with
+the same configuration reuses the group. A changed value that also reaches a
+command the group depends on, such as one every target inherits, isn't applied
+to that command. The next run then reports `service_conflict`.
+
+Groups started by a Hub version without this command must be stopped and started
+once before their members can be recreated.
+
+MCP `process_recreate` accepts `execution`, `target`, `service`, `wait_ready` and
+`timeout_ms`, up to one hour.
 
 ## Pause and resume
 
@@ -379,6 +440,14 @@ For `security_opt`, use `no-new-privileges`, `no-new-privileges=true` or
 `no-new-privileges:true`. When supplying a value, use lowercase `true`.
 Hub refuses other security options and spellings such as `True` and `1`.
 
+Set `hostname: db.internal` on a Compose service to give its container a fixed
+hostname. Use letters, digits and inner hyphens in dot-separated labels, up to
+64 characters in all. Compose variables work when they resolve to such a name.
+Hub refuses other values with `compose_unsupported`. During startup and
+monitoring it checks the hostname Docker reports, and a difference reports
+`compose_hostname_mismatch`. The name is set inside the container. Other members
+still reach it by its service name.
+
 `files` is ordered; `profiles` selects optional Compose profiles. Relative build
 and mount paths use the first source file's directory. Hub freezes declared
 Compose files at admission and saves the resolved private model before launching
@@ -423,10 +492,12 @@ Anonymous mounts declared in Compose become workspace-scoped named volumes.
 Local builds
 support checkout-contained contexts, Dockerfiles, build args and targets. Omit
 `image` for local builds so Hub assigns a workspace-bound tag; explicit shared
-tags refuse. Build inputs and bind sources must exist before start planning;
-setup commands cannot change the frozen model. Bind sources must already exist inside
+tags refuse. Build inputs must exist before start planning, and setup commands
+cannot change the frozen model. Bind sources must be inside
 the checkout or Hub's owned config/data/cache
-roots. Short bind syntax works for existing paths because Hub disables host
+roots and exist before planning. A command the group depends on can
+[create a missing one](#create-a-bind-source-before-the-group-starts).
+Short bind syntax works for existing paths because Hub disables host
 path creation in the resolved model. Allowlist specific shared host paths
 under `allow_external_binds` and mount them read-only. Hub checks the
 canonical path and refuses symlink redirection.
@@ -507,6 +578,44 @@ environment. To supply interpolation-only values with those prefixes, use
 Admission checks that the installed Compose preserves literal dollar values
 through config resolution and JSON replay; an incompatible result refuses.
 
+### Create a bind source before the group starts
+
+A command can create a file or folder that the group mounts. Make the group
+depend on the command with `completed`:
+
+```yaml
+version: 2
+commands:
+  deps:
+    command: [yarn, install]
+  prepare:
+    command: [yarn, prepare-database]
+    depends_on: {deps: completed}
+services:
+  stack:
+    kind: compose
+    docker_context: desktop-linux
+    files: [compose.yaml]
+    depends_on: {prepare: completed}
+```
+
+In a fresh checkout, `hub process run stack` runs `deps`, then `prepare`, then
+starts `stack`. Hub checks the missing bind source again before it creates any
+container. If the commands didn't create it, the target fails with
+`compose_input_missing`, naming the path and the commands that ran. Without such
+a command, a missing bind source refuses the run before anything starts.
+
+On later runs the path already exists, and Hub expects the same file or folder
+when the group starts. Have the command update its contents. Deleting and
+creating the path again fails the target with `compose_input_changed`.
+
+If you replace the path while the group is running, its containers keep the old
+one. Recreate each member that mounts it, or start a new group.
+
+The path must be inside the checkout or Hub's owned roots. This applies to bind
+sources only: Compose files, build contexts, env files, and secret and config
+files must exist when you start the run.
+
 ## Name your Compose projects
 
 Set a project-wide prefix in `hub.yml` to recognize your groups in Docker Desktop
@@ -537,7 +646,8 @@ volume names, including volumes created with a custom prefix.
 
 ## Stop, restart and interrupted work
 
-To apply an image or Compose model change to a running stack, run
+To apply a change to one member's settings, [recreate that member](#recreate-one-member-after-a-configuration-change).
+To apply any other image or Compose model change to a running stack, run
 `hub process stop --execution EXECUTION_ID --check-replacement` before the new
 `hub process run`. For MCP, pass `execution` and `check_replacement: true` to
 `process_stop`. Hub resolves the incoming model while the old generation is

@@ -313,6 +313,19 @@ impl Graph {
         }
     }
 
+    /// Commands that complete before `target` starts, in dependency order. Every
+    /// edge to a command waits for its completion, so indirect ones count too.
+    pub fn preceding_commands<'a>(&'a self, target: &str) -> impl Iterator<Item = &'a str> {
+        let mut closure = BTreeSet::new();
+        if let Some((name, _)) = self.nodes.get_key_value(target) {
+            self.collect(name, &mut closure);
+            closure.remove(name.as_str());
+        }
+        self.order.iter().map(String::as_str).filter(move |name| {
+            closure.contains(name) && self.nodes[*name].kind == TargetKind::Command
+        })
+    }
+
     pub fn visible_ports(&self, name: &str) -> Result<&BTreeSet<String>, Error> {
         self.visible_ports
             .get(name)

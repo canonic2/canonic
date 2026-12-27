@@ -5,6 +5,7 @@ use super::*;
 
 #[cfg(target_os = "macos")]
 mod proxy;
+mod recreation;
 mod routing;
 
 struct ComposeRuntime(Runtime, std::sync::Mutex<Option<Value>>);

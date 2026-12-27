@@ -100,7 +100,8 @@ retry after addressing the cause without duplicating work from the rejected run.
 For changed launch inputs, Hub shows the fields that differ with their values
 redacted. Restore inputs that match the running service, or stop its owning
 executions and start a replacement. Use a [checked replacement](compose.md#stop-restart-and-interrupted-work)
-when applying Compose configuration changes. To reload code in a running Compose
+when applying Compose configuration changes, or [recreate one member](compose.md#recreate-one-member-after-a-configuration-change)
+when only its settings changed. To reload code in a running Compose
 member using its existing configuration, use an [execution-specific restart](compose.md#build-and-restart-one-application).
 If readiness or cleanup blocks reuse, the error points to the blocking generation's
 operation so you can follow it before retrying.
@@ -223,6 +224,7 @@ ID while the manager continues the restart. Use `hub operation show ID` to follo
 request with the same `--request-id`. Start a new execution to apply launch
 configuration changes or obtain fresh launch-time secret inputs. To restart a
 Compose member, [include its service name](compose.md#build-and-restart-one-application).
+To apply a member's changed settings, [recreate it](compose.md#recreate-one-member-after-a-configuration-change).
 
 ### Use ports published by a Docker tool
 

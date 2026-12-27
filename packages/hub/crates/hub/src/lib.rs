@@ -648,6 +648,7 @@ fn streams(command: &Command) -> bool {
         cli::ProcessCommand::Run { .. }
         | cli::ProcessCommand::Exec { .. }
         | cli::ProcessCommand::Restart { .. }
+        | cli::ProcessCommand::Recreate { .. }
         | cli::ProcessCommand::Pause { .. }
         | cli::ProcessCommand::Resume { .. } => true,
         cli::ProcessCommand::Logs { follow, .. } => *follow,

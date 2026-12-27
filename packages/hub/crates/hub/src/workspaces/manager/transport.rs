@@ -38,6 +38,8 @@ const PROCESS_LIST_RUNNING: &str = "hub-process-list-running-v1";
 const AGENT_TERMINAL_KIND: &str = "hub-agent-terminal-kind-v1";
 /// The manager runs an exec in a folder below the checkout root.
 const EXEC_CWD: &str = "hub-exec-cwd-v1";
+/// The manager recreates one Compose member from the current configuration.
+const MEMBER_RECREATE: &str = "hub-member-recreate-v1";
 const EXACT_WORKSPACE: &str = "hub-exact-workspace-v1";
 /// The manager computes removal and data-reset inventories using unpinned Gate
 /// Git targets and archived generation temporary folders.
@@ -2170,7 +2172,7 @@ fn begin_compatible_execution(
         let (manager, requires) = requirements()?;
         envelope.requires = requires;
         fit_agent_kind(envelope, &manager, agent_kind.as_ref());
-        require_exec_cwd(envelope, &manager)?;
+        require_command_capability(envelope, &manager)?;
         Ok::<_, Error>(manager)
     };
     let mut manager = select(envelope)?;
@@ -2186,7 +2188,7 @@ fn begin_compatible_execution(
     }
     if refreshed(&opened, root, &mut envelope.requires[0]) {
         // Another manager now serves; these fields fit only its capabilities.
-        if agent_kind.is_some() || selects_exec_cwd(envelope) {
+        if agent_kind.is_some() || command_capability(envelope).is_some() {
             manager = select(envelope)?;
         }
         opened = deliver(envelope);
@@ -2219,24 +2221,35 @@ fn fit_agent_kind(envelope: &mut Request, manager: &Identity, kind: Option<&Valu
     }
 }
 
-fn selects_exec_cwd(envelope: &Request) -> bool {
-    envelope.payload.pointer("/action/input/cwd").is_some()
+/// The capability a command needs from its manager, with what a manager without
+/// it can't do.
+fn command_capability(envelope: &Request) -> Option<(&'static str, &'static str)> {
+    let input = envelope.payload.pointer("/action/input")?;
+    if input.get("cwd").is_some() {
+        Some((EXEC_CWD, "run a command in a chosen folder"))
+    } else if input.pointer("/compose/steps/0/recreate").is_some() {
+        Some((MEMBER_RECREATE, "recreate a Compose member"))
+    } else {
+        None
+    }
 }
 
-/// Requires the capability an exec's `cwd` needs. Running at the checkout root
-/// instead would run the command somewhere the caller did not ask for, so an
-/// earlier manager refuses before anything is sent.
-fn require_exec_cwd(envelope: &mut Request, manager: &Identity) -> Result<()> {
-    if !selects_exec_cwd(envelope) {
+/// Requires the capability a command needs. Leaving the option out instead
+/// would do something the caller did not ask for, so an earlier manager
+/// refuses before anything is sent.
+fn require_command_capability(envelope: &mut Request, manager: &Identity) -> Result<()> {
+    let Some((capability, missing)) = command_capability(envelope) else {
         return Ok(());
-    }
-    if !manager.capabilities.iter().any(|cap| cap == EXEC_CWD) {
+    };
+    if !manager.capabilities.iter().any(|cap| cap == capability) {
         return Err(upgrade_refusal(
             manager,
-            "this manager is from an earlier Hub that can't run a command in a chosen folder; run hub manager drain or let its work finish, then retry",
+            &format!(
+                "this manager is from an earlier Hub that can't {missing}; run hub manager drain or let its work finish, then retry"
+            ),
         ));
     }
-    envelope.requires.push(EXEC_CWD.into());
+    envelope.requires.push(capability.into());
     Ok(())
 }
 

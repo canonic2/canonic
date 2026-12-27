@@ -366,7 +366,15 @@ pub(crate) fn build_node(
         .as_ref()
         .or_else(|| recipe.services.get(node.target))
         .ok_or_else(|| Error::new("target_missing", "hub.yml has no such target"))?;
-    build_selected(context, recipe, client, owned, Some((node, service)))
+    let mut plan = build_selected(context, recipe, client, owned, Some((node, service)))?;
+    if let Some(compose) = plan
+        .services
+        .get_mut(node.target)
+        .and_then(|service| service.compose.as_mut())
+    {
+        compose.set_preceding_commands(graph.preceding_commands(node.target));
+    }
+    Ok(plan)
 }
 
 #[expect(
@@ -680,6 +688,7 @@ fn build_selected(
                             target: compose.target.clone(),
                             service: Some(compose.service.clone()),
                             steps,
+                            recreation: None,
                         })
                     })
                     .transpose()?,

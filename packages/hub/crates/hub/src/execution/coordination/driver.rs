@@ -889,7 +889,11 @@ impl Engine {
                 errors.push("process_receipt_mismatch".into());
                 continue;
             }
-            compose::retain_report(&mut report, observation.report.as_ref())?;
+            compose::retain_report(
+                &mut report,
+                observation.report.as_ref(),
+                &generation_folder.join(name),
+            )?;
             match recover_guard(observation, &mut report, &mut errors) {
                 Ok(processes) => diagnostics.push(json!({"target":name,"processes":processes})),
                 Err(error) => {
