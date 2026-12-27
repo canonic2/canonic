@@ -204,12 +204,7 @@ pub(super) fn parse(command: &str, args: &[Word]) -> Result<Option<PageStep>, St
         "expect" if args.first().is_some_and(|word| word.is("notification")) => return Ok(None),
         "expect" => parse_expect(args)?,
         "screenshot" => match args {
-            [name]
-                if simple_name(&name.text)
-                    && !name.text.eq_ignore_ascii_case(FAILURE_SCREENSHOT) =>
-            {
-                PageStep::Screenshot(name.text.clone())
-            }
+            [name] if screenshot_name(&name.text) => PageStep::Screenshot(name.text.clone()),
             _ => {
                 return Err(format!(
                     "`screenshot` takes a name of letters, digits, `-` and `_`, other than `{FAILURE_SCREENSHOT}`"
@@ -481,6 +476,10 @@ pub(super) fn simple_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub(super) fn screenshot_name(name: &str) -> bool {
+    simple_name(name) && !name.eq_ignore_ascii_case(FAILURE_SCREENSHOT)
 }
 
 /// A `press` key as a browser spells it. The names and `Ctrl-` prefixes a

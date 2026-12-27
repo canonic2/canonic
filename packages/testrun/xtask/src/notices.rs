@@ -253,6 +253,10 @@ pub fn stage_notices(package: &Path, stage: &Path, crates: &[Value]) -> Result<V
         if let Some(license) = item["license_file"].as_str() {
             files.insert(root.join(license));
         }
+        // The font files carry their own notices in addition to the Rust wrapper's.
+        if name == "dejavu" {
+            files.insert(root.join("assets/dejavu-fonts-ttf-2.37/LICENSE"));
+        }
         let folder = PathBuf::from("licenses").join(format!("{name}-{version}"));
         let mut notices = Vec::new();
         for file in &files {

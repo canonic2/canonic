@@ -226,13 +226,17 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             page,
             cursor,
             limit,
+            screenshot,
         } if program_target(input) => {
             if profile.is_some() || page.is_some() {
                 return Some(Err(Error::invalid(
-                    "Program observe takes --cursor and --limit",
+                    "Program observe takes --cursor, --limit and --screenshot",
                 )));
             }
             let mut args = json!({});
+            if *screenshot {
+                args["screenshot"] = json!(true);
+            }
             if let Some(cursor) = cursor {
                 args["cursor"] = json!(cursor);
             }
@@ -240,6 +244,13 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
                 args["limit"] = json!(limit);
             }
             ("observe", args)
+        }
+        Action::Observe {
+            screenshot: true, ..
+        } => {
+            return Some(Err(Error::invalid(
+                "--screenshot needs a terminal or command --target",
+            )));
         }
         Action::Observe {
             cursor: Some(_), ..

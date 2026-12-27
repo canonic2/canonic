@@ -1,5 +1,5 @@
 //! Adapt structured driver requests to the same sessions and evidence as Markdown.
-use super::super::{Failure, Kind, Launch, Runner, WaitCondition};
+use super::super::{Failure, Kind, Launch, Runner, Showing, WaitCondition};
 use crate::goal::page::{self, Address, Message, Opened, PageStep};
 use canonic_driver_kit::command::{Command, Selector, Surface};
 use canonic_driver_kit::element::Element;
@@ -50,7 +50,7 @@ fn sample(key: &str, item: bool) -> Value {
         "state" => json!("visible"),
         "within" => json!([]),
         "frame" => Value::Null,
-        "accept" => json!(true),
+        "accept" | "output" => json!(true),
         _ => json!("x"),
     }
 }
@@ -72,6 +72,7 @@ const TERMINAL_OPERATIONS: &[&str] = &[
     "resize",
     "expect",
     "wait_exit",
+    "screenshot",
     "read",
     "close",
 ];
@@ -107,6 +108,11 @@ enum Terminal {
     WaitExit {
         code: i32,
     },
+    Screenshot {
+        name: String,
+        #[serde(default)]
+        output: bool,
+    },
     Read {},
     Close {},
 }
@@ -127,6 +133,7 @@ fn terminal_command(operation: &str, args: Value) -> Result<Terminal, String> {
         Terminal::Click { text, nth } => !text.is_empty() && *nth != Some(0),
         Terminal::Expect { text } => !text.is_empty(),
         Terminal::Press { keys } => !keys.is_empty(),
+        Terminal::Screenshot { name, .. } => page::screenshot_name(name),
         _ => true,
     };
     valid.then_some(command).ok_or_else(invalid)
@@ -206,11 +213,7 @@ fn decode(
             url: Address::Exact(url),
             within: Some(timeout),
         },
-        Command::Screenshot { name }
-            if page::simple_name(&name) && !name.eq_ignore_ascii_case(page::FAILURE_SCREENSHOT) =>
-        {
-            PageStep::Screenshot(name)
-        }
+        Command::Screenshot { name } if page::screenshot_name(&name) => PageStep::Screenshot(name),
         Command::Goto { url } => PageStep::Goto(url),
         Command::Reload {} => PageStep::Reload,
         Command::Relaunch {} => PageStep::Relaunch,
@@ -277,7 +280,7 @@ impl Runner<'_> {
             Driver::Browser => Surface::Browser,
             Driver::Device => Surface::Device,
         };
-        self.using_page = true;
+        self.showing = Showing::Page;
         let command =
             decode(surface, operation, args, timeout).map_err(|e| self.failure(line, e))?;
         if !matches!(
@@ -333,7 +336,6 @@ impl Runner<'_> {
         timeout: Duration,
     ) -> Result<Value, Box<Failure>> {
         let line = self.line;
-        let invalid = || self.failure(line, "Invalid terminal operation or arguments");
         let command =
             terminal_command(operation, args).map_err(|message| self.failure(line, message))?;
         if let Terminal::Open { argv, cols, rows } = command {
@@ -350,6 +352,17 @@ impl Runner<'_> {
             .await?;
             return Ok(Value::Null);
         }
+        if let Terminal::Screenshot { name, output } = command {
+            let kind = if output {
+                Kind::Command
+            } else {
+                Kind::Terminal
+            };
+            self.program_picture(line, &name, kind).await?;
+            return Ok(Value::Null);
+        }
+        self.showing = Showing::Terminal;
+        let invalid = || self.failure(line, "Invalid terminal operation or arguments");
         let program = self
             .program(Kind::Terminal)
             .cloned()
@@ -386,7 +399,9 @@ impl Runner<'_> {
                 json!({"action":"click","text":text,"nth":nth})
             }
             Terminal::Resize { cols, rows } => json!({"action":"resize","cols":cols,"rows":rows}),
-            Terminal::Open { .. } => unreachable!("handled at launch"),
+            Terminal::Open { .. } | Terminal::Screenshot { .. } => {
+                unreachable!("handled before dispatch")
+            }
         };
         self.act(line, Kind::Terminal, action).await
     }
@@ -405,6 +420,7 @@ mod tests {
                 "press" => json!({"keys":["Enter"]}),
                 "resize" => json!({"cols":80,"rows":24}),
                 "wait_exit" => json!({"code":0}),
+                "screenshot" => json!({"name":"picked"}),
                 _ => json!({}),
             };
             assert!(terminal_command(op, args).is_ok(), "{op}");

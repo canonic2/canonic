@@ -9,6 +9,7 @@
 //! sessions in-process through the same [`Session`] type.
 
 pub(crate) mod binary;
+pub(crate) mod capture;
 pub(crate) mod command;
 pub(crate) mod config;
 pub(crate) mod keys;
@@ -552,6 +553,7 @@ impl Session {
                         cols,
                         rows,
                         shared.clone(),
+                        context.project.config.terminal,
                     )?)
                 }
                 Kind::Mcp => Driver::Mcp(
@@ -703,9 +705,29 @@ impl Session {
     }
 
     /// A fresh observation with at most `limit` bytes of output.
-    fn observe(&self, output: Output<'_>, limit: usize) -> Result<Value> {
+    fn observe(
+        &self,
+        output: Output<'_>,
+        limit: usize,
+        capture: bool,
+    ) -> Result<(Value, Option<(capture::Frame, u64)>)> {
         self.touch();
+        if capture && self.kind == Kind::Mcp {
+            return Err(Error::invalid(
+                "Only terminal and command targets have a screenshot",
+            ));
+        }
+        let mut frame = None;
         let mut state = self.shared.lock();
+        if capture && self.kind == Kind::Command {
+            let log = &state.transcript;
+            frame = Some(capture::synthetic(
+                &log.stdout,
+                &log.stderr,
+                &log.pipe_overflow,
+                self.context.project.config.terminal,
+            )?);
+        }
         let newest_since = |since: u64| {
             let newest = state.transcript.tail_start(limit);
             (newest.max(since), newest > since)
@@ -715,7 +737,12 @@ impl Session {
             Output::Newest => newest_since(1),
             Output::Unreturned => newest_since(state.returned),
         };
-        let read = state.read_for_result(after, limit);
+        // An unsuccessful capture must not consume output for the next wait.
+        let read = if capture {
+            state.transcript.read(after, limit)
+        } else {
+            state.read_for_result(after, limit)
+        };
         let mut observation = json!({
             "targetId":self.id,"kind":self.kind,"state":self.state_of(&state),
             "output":{"text":read.text,"entries":read.entries,"truncatedBefore":read.skipped || left_out,"more":read.more},
@@ -725,12 +752,16 @@ impl Session {
         });
         drop(state);
         match &self.driver {
-            Driver::Terminal(terminal) => observation["screen"] = terminal.screen(),
+            Driver::Terminal(terminal) => {
+                let (screen, picture) = terminal.screen(capture)?;
+                observation["screen"] = screen;
+                frame = picture;
+            }
             Driver::Mcp(client) => observation["mcp"] = client.status(),
             Driver::Command(_) => {}
         }
         self.recorder.observed(&observation);
-        Ok(observation)
+        Ok((observation, frame.map(|f| (f, read.next))))
     }
 
     fn state_of(&self, state: &State) -> &'static str {
@@ -810,7 +841,7 @@ impl Session {
             }
         };
         let output = cursor.map_or(Output::Unreturned, Output::After);
-        let mut observation = self.observe(output, limit)?;
+        let (mut observation, _) = self.observe(output, limit, false)?;
         let (outcome, exit) = {
             let state = self.shared.lock();
             let outcome = match (&matched, &state.exit) {
@@ -1111,7 +1142,21 @@ impl Owners {
                 let output = args["cursor"]
                     .as_str()
                     .map_or(Output::Newest, Output::After);
-                session.observe(output, read_limit(&args))
+                let (mut observation, frame) =
+                    session.observe(output, read_limit(&args), args["screenshot"] == true)?;
+                if let Some((frame, next)) = frame {
+                    let mut screenshot = frame.save().await?;
+                    let mut state = session.shared.lock();
+                    state.returned = state.returned.max(next);
+                    if let Some(attachment) = screenshot
+                        .as_object_mut()
+                        .and_then(|fields| fields.remove("attachment"))
+                    {
+                        observation["attachment"] = attachment;
+                    }
+                    observation["screenshot"] = screenshot;
+                }
+                Ok(observation)
             }
             "program_wait" => {
                 let session = self.get(&args)?;

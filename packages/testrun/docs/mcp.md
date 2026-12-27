@@ -57,6 +57,8 @@ missing or stale. Unsupported requests are refused before input is sent. See the
 [CLI guide](cli.md) for target selection and shared command behavior, and the
 [browser guide](browser.md) for engine-specific support. For command, terminal
 and MCP-server programs, see [Test command-line programs](cli-targets.md).
+For a terminal or command, request `observe` with `screenshot: true` for
+[an attached image and saved frame](cli-targets.md#capture-terminal-evidence).
 
 For a mobile action, use `status` with its `actionId` for the full outcome.
 Use `status` with `targetId` and `history: true` to page through retained action

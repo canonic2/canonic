@@ -151,7 +151,7 @@ pub async fn run(input: CommandLine) -> Result<()> {
         }
         Command::Snapshot(command) => {
             single_target(targets)?;
-            super::suites::snapshot(command, machine)
+            super::suites::snapshot(command, machine).await
         }
         Command::Build(command) => {
             run_build_command(command, single_target(targets)?, machine).await

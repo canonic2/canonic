@@ -21,6 +21,8 @@ pub(crate) struct CliConfig {
     pub(crate) fixtures: BTreeMap<String, FixtureSpec>,
     #[serde(default)]
     pub(crate) environment: EnvironmentSpec,
+    #[serde(default)]
+    pub(crate) terminal: super::capture::Profile,
     /// Goal locations for projects that do not set `goals.paths`.
     pub(crate) goals: Option<Vec<String>>,
     /// Project placeholders: `[NAME]` → regular expression.
@@ -301,6 +303,7 @@ pub(crate) fn schema(local: bool) -> Value {
             "binaries":{"type":"object","maxProperties":32,"additionalProperties":binary},
             "fixtures":{"type":"object","maxProperties":256,"additionalProperties":fixture},
             "environment":environment,
+            "terminal":super::capture::Profile::schema(),
             "goals":goal_paths(),
             "redact":{"type":"object","maxProperties":64,"additionalProperties":text()},
             "suite":suite,

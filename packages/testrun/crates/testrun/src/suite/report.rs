@@ -159,7 +159,17 @@ fn media(evidence: &crate::goal::run::Evidence) -> Vec<(String, &[u8])> {
         casts.map(|(index, cast)| (format!("terminal-{}.cast", index + 1), cast.as_bytes()));
     let pictures = evidence.screenshots.iter();
     let pictures = pictures.map(|shot| (format!("{}.png", shot.name), shot.png.as_slice()));
-    casts.chain(pictures).collect()
+    let mut frames: Vec<_> = evidence
+        .screenshots
+        .iter()
+        .filter_map(|shot| {
+            shot.frame
+                .as_deref()
+                .map(|bytes| (format!("{}.frame.json", shot.name), bytes))
+        })
+        .collect();
+    frames.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    casts.chain(pictures).chain(frames).collect()
 }
 
 /// Removes the evidence an earlier run wrote to `folder`, and the folder when
@@ -217,6 +227,9 @@ pub(crate) fn link_evidence(summary: &mut Value, dir: &Path, entries: &[Entry]) 
                 .find(|shot| shot.name.eq_ignore_ascii_case(name));
             if let Some(shot) = shot {
                 review["screenshotPath"] = json!(evidence.join(format!("{}.png", shot.name)));
+                if shot.frame.is_some() {
+                    review["framePath"] = json!(evidence.join(format!("{}.frame.json", shot.name)));
+                }
             }
         }
     }
@@ -633,6 +646,7 @@ mod tests {
         kept.screenshots
             .push(crate::goal::run::browser::Screenshot {
                 name: "saved".into(),
+                frame: Some(b"{}".to_vec()),
                 png: b"png".to_vec(),
             });
         passed.result.evidence = Some(kept);
@@ -650,6 +664,9 @@ mod tests {
         write(dir.path(), &entries, &summary).unwrap();
         let file = dir.path().join("evidence/goals_page.md/saved.png");
         assert_eq!(std::fs::read(&file).unwrap(), b"png");
+        let frame = file.with_extension("frame.json");
+        assert_eq!(summary["goals"][0]["reviews"][0]["framePath"], json!(frame));
+        assert_eq!(std::fs::read(frame).unwrap(), b"{}");
         // The question points at the picture it is about, by the step's name.
         assert_eq!(
             summary["goals"][0]["reviews"][0]["screenshotPath"],
@@ -681,6 +698,7 @@ mod tests {
                 casts: vec!["{}".into()],
                 screenshots: vec![crate::goal::run::browser::Screenshot {
                     name: "failure".into(),
+                    frame: None,
                     png: b"png".to_vec(),
                 }],
                 ..Default::default()

@@ -66,6 +66,9 @@ tar = { version = "0.4", default-features = false }
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
 portable-pty = "0.9"
 vt100 = "0.18"
+dejavu = "=2.37.0"
+fontdue = { version = "0.9", default-features = false, features = ["std"] }
+unicode-normalization = "0.1"
 tempfile = "3.27"
 
 [target.'cfg(unix)'.dependencies]

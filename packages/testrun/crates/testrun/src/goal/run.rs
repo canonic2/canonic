@@ -12,6 +12,7 @@ pub(crate) mod browser;
 mod checks;
 mod mcp;
 mod mobile;
+mod pictures;
 pub(super) mod workflow;
 
 use super::arguments::Mask;
@@ -232,6 +233,14 @@ pub(crate) struct SnapshotCounts {
     pub(crate) updated: u32,
 }
 
+/// Surface to capture if the current step fails.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Showing {
+    Nothing,
+    Page,
+    Terminal,
+}
+
 /// Which program's output `stdout`, `stderr` and `exit` read.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Latest {
@@ -279,8 +288,7 @@ struct Runner<'a> {
     ended: std::collections::HashSet<String>,
     browsers: browser::Browsers,
     devices: mobile::Devices,
-    /// Whether the step that is running uses a page.
-    using_page: bool,
+    showing: Showing,
     latest: Latest,
     last_run: Option<(usize, command::Outcome)>,
     exit_checked: bool,
@@ -357,9 +365,21 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
             format!("The goal did not finish within {} s", timeout.as_secs()),
         ))),
     };
+    if matches!(outcome, Err(Stop::Failed(_))) && runner.showing == Showing::Terminal {
+        // A close can restore the main screen. Freeze the visible one first.
+        if let Err(reason) = runner
+            .program_picture(runner.line, super::page::FAILURE_SCREENSHOT, Kind::Terminal)
+            .await
+        {
+            runner.keep_transcript(&format!(
+                "Terminal screenshot skipped ({})\n",
+                reason.message
+            ));
+        }
+    }
     programs.stop(&mut runner).await;
     if let Err(Stop::Failed(failure)) = &mut outcome
-        && runner.using_page
+        && runner.showing == Showing::Page
     {
         runner.page_evidence(failure).await;
     }
@@ -428,7 +448,7 @@ impl<'a> Runner<'a> {
                 &options.signing_root,
                 options.signing_config.as_deref(),
             )),
-            using_page: false,
+            showing: Showing::Nothing,
             latest: Latest::None,
             last_run: None,
             exit_checked: true,
@@ -565,7 +585,7 @@ impl Runner<'_> {
         if let Some(plan) = workflow {
             ran_all = self.run_workflow(plan, reviews, programs).await?;
         }
-        self.using_page = false;
+        self.showing = Showing::Nothing;
         self.settle_exit()?;
         // Pages and apps close before programs that might be serving them.
         self.devices
@@ -721,7 +741,11 @@ impl Runner<'_> {
         self.ended.insert(session.id.clone());
         self.collect_session(program);
         let tail = self.session_tail(session, TRANSCRIPT_BYTES);
-        let cast = session.shared.lock().transcript.cast();
+        let cast = if self.goal.mask.is_empty() && self.project.config.redact.is_empty() {
+            session.shared.lock().transcript.cast()
+        } else {
+            None
+        };
         self.keep_transcript(&format!("--- {}\n{tail}\n", session.id));
         if let Some(cast) = cast {
             self.evidence.casts.push(cast);
@@ -921,18 +945,43 @@ impl Runner<'_> {
     )]
     async fn step(&mut self, step: &Step) -> Result<(), Stop> {
         let line = step.line;
-        self.using_page = match &step.kind {
-            StepKind::Page(_) => true,
-            StepKind::Click(_) | StepKind::Press(_) | StepKind::Close => {
-                self.browsers.on_page() || self.devices.on_device()
+        let page = self.browsers.on_page() || self.devices.on_device();
+        self.showing = match &step.kind {
+            StepKind::Page(super::page::PageStep::Screenshot(_)) if !page => Showing::Nothing,
+            StepKind::Page(_) => Showing::Page,
+            StepKind::Click(_) | StepKind::Press(_) | StepKind::Close if page => Showing::Page,
+            StepKind::Text {
+                stream: Stream::Screen,
+                ..
             }
-            _ => false,
+            | StepKind::Type(_)
+            | StepKind::Press(_)
+            | StepKind::Click(_)
+            | StepKind::Paste(_)
+            | StepKind::Resize { .. } => Showing::Terminal,
+            StepKind::Signal(_) if self.current == Some(Kind::Terminal) => Showing::Terminal,
+            StepKind::Exit(_)
+                if self.current == Some(Kind::Terminal) && self.latest == Latest::Session =>
+            {
+                Showing::Terminal
+            }
+            _ => Showing::Nothing,
         };
         match &step.kind {
+            StepKind::Page(super::page::PageStep::Screenshot(name)) if !page => {
+                let kind = match self.latest {
+                    Latest::Run => Kind::Command,
+                    Latest::Session if self.current == Some(Kind::Terminal) => Kind::Terminal,
+                    _ => return Err(self.failure(
+                        line, "Select a terminal, run a command or open a page before taking a screenshot",
+                    ).into()),
+                };
+                self.program_picture(line, name, kind).await?;
+            }
             StepKind::Page(step) => self.page_step(line, step).await?,
-            StepKind::Click(element) if self.using_page => self.click_on(line, element).await?,
-            StepKind::Press(keys) if self.using_page => self.press_on(line, keys).await?,
-            StepKind::Close if self.using_page => self.close_page(line).await?,
+            StepKind::Click(element) if page => self.click_on(line, element).await?,
+            StepKind::Press(keys) if page => self.press_on(line, keys).await?,
+            StepKind::Close if page => self.close_page(line).await?,
             StepKind::Skip(reason) => {
                 return Err(Stop::Skipped(
                     reason.clone().unwrap_or_else(|| "skipped".into()),
@@ -1378,6 +1427,9 @@ impl Runner<'_> {
             WaitCondition::Notification(_) => self.session(line, Kind::Mcp)?,
             _ => self.current(line)?.session,
         };
+        if session.kind == Kind::Terminal {
+            self.showing = Showing::Terminal;
+        }
         self.wait_for(line, &session, condition, within).await
     }
 
@@ -1754,6 +1806,67 @@ steps:
             "acme-help"
         );
         assert_eq!(default_snapshot_name(&["--".into()]), "command");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn terminal_capture_keeps_markdown_workflow_and_failure_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("goals")).unwrap();
+        let steps = "terminal --size 40x10 /bin/sh -c 'echo Ready; read input'\nwait text Ready\nscreenshot selected\nscreen contains Missing\n";
+        std::fs::write(root.join("goals/terminal.md"), crate::goal::document(steps)).unwrap();
+        std::fs::write(
+            root.join("goals/pipe.md"),
+            crate::goal::document("run /bin/echo ready\nscreenshot output\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("goals/view.yml"),
+            r#"version: 1
+permissions: [run, terminal]
+steps:
+  - {id: launch, terminal: open, with: {argv: [/bin/echo, Ready]}}
+  - {id: ready, terminal: expect, with: {text: Ready}}
+  - {id: picture, terminal: screenshot, with: {name: view}}
+  - {id: pipe, run: [/bin/echo, Ready]}
+  - {id: output, terminal: screenshot, with: {name: command, output: true}}
+  - {id: missing, terminal: expect, with: {text: Missing}, timeout_ms: 300}
+"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("goals/mixed.md"), crate::goal::document("terminal /bin/echo Ready\nwait text Ready\nrun /bin/echo Other\nwait text Missing within 100ms\n")).unwrap();
+        let report = crate::suite::run(crate::suite::Request {
+            root: root.clone(),
+            keep_failed: false,
+            report_dir: Some(root.join("report")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(report["counts"]["failed"], 3, "{report:#}");
+        for (file, source) in [
+            ("mixed.md/failure", "emulated"),
+            ("terminal.md/selected", "emulated"),
+            ("terminal.md/failure", "emulated"),
+            ("view.yml/view", "emulated"),
+            ("view.yml/command", "synthetic"),
+            ("view.yml/failure", "emulated"),
+            ("pipe.md/output", "synthetic"),
+        ] {
+            let path = root.join(format!("report/evidence/goals_{file}"));
+            let data = std::fs::read(path.with_extension("frame.json"))
+                .unwrap_or_else(|e| panic!("{file}: {e} {report:#}"));
+            let frame: Value = serde_json::from_slice(&data).unwrap();
+            assert_eq!(frame["source"], source);
+            assert_eq!(frame["version"], 1);
+            assert_eq!(
+                frame["cells"][0]["text"].as_str().unwrap().to_lowercase(),
+                "r"
+            );
+            let png = image::open(path.with_extension("png")).unwrap();
+            assert_eq!(u64::from(png.width()), frame["cols"].as_u64().unwrap() * 8);
+        }
     }
 
     #[cfg(unix)]

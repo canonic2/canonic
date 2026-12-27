@@ -355,6 +355,9 @@ pub enum Action {
         /// Program targets: read output after this nextCursor.
         #[arg(long)]
         cursor: Option<String>,
+        /// Terminal or command target: save a PNG and an inspectable frame.
+        #[arg(long)]
+        screenshot: bool,
         /// Program targets: maximum output bytes (default 16384).
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=262144))]
         limit: Option<u64>,
@@ -1087,6 +1090,14 @@ pub(super) enum SuiteCommand {
 
 #[derive(Subcommand)]
 pub(super) enum SnapshotCommand {
+    /// Render an asciinema v2 recording locally without running the program.
+    Render {
+        /// A .cast recording with output and optional resize events.
+        recording: std::path::PathBuf,
+        /// Stop at this elapsed millisecond. Defaults to the end.
+        #[arg(long)]
+        at_ms: Option<u64>,
+    },
     /// Promote pending snapshots of the selected goals.
     Accept {
         #[command(flatten)]

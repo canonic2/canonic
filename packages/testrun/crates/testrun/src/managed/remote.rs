@@ -75,6 +75,7 @@ fn prepare_requirements(name: &str, args: &Value, message: &mut Value) {
             "program_wait" if compact || args.get("limit").is_some() => {
                 Some(wire::PROGRAM_WAIT_RESULT)
             }
+            "program_observe" if args["screenshot"] == true => Some(wire::PROGRAM_SCREENSHOT),
             _ => None,
         };
         if let Some(capability) = result_options {
@@ -1082,6 +1083,26 @@ mod tests {
         }
         assert!(wire::CAPABILITIES.contains(&wire::PROGRAM_CONNECT_RESULT));
         assert!(wire::CAPABILITIES.contains(&wire::BROWSER_DOWNLOAD_CHOICE));
+    }
+
+    #[test]
+    fn terminal_capture_negotiates_manager_support_only_when_requested() {
+        for screenshot in [false, true] {
+            let mut message = json!({});
+            prepare_requirements(
+                "program_observe",
+                &json!({"screenshot":screenshot}),
+                &mut message,
+            );
+            assert_eq!(
+                message["requires"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(wire::PROGRAM_SCREENSHOT)),
+                screenshot
+            );
+        }
+        assert!(wire::CAPABILITIES.contains(&wire::PROGRAM_SCREENSHOT));
     }
 
     #[test]

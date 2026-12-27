@@ -241,6 +241,7 @@ pub(crate) struct Outcome {
     pub(crate) leftovers: Vec<crate::isolation::group::Leftover>,
     pub(crate) timed_out: bool,
     pub(crate) truncated: bool,
+    pub(crate) pipe_overflow: [Vec<u8>; 2],
 }
 
 impl Outcome {
@@ -313,6 +314,7 @@ pub(crate) async fn run_until_cancelled(
         leftovers: exit.leftovers,
         timed_out,
         truncated: state.transcript.truncated,
+        pipe_overflow: state.transcript.pipe_overflow.clone(),
     })
 }
 

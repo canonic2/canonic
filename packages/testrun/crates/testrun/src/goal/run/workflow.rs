@@ -61,7 +61,7 @@ impl Runner<'_> {
                 }
                 Event::Dispatch(mut request) => {
                     self.line = request.line;
-                    self.using_page = false;
+                    self.showing = super::Showing::Nothing;
                     let deadline = request.deadline_ms.map_or(self.deadline, |ms| {
                         self.deadline.min(start + Duration::from_millis(ms))
                     });

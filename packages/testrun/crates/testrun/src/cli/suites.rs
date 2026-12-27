@@ -84,8 +84,15 @@ fn github(report: &serde_json::Value) {
     }
 }
 
-pub(super) fn snapshot(command: SnapshotCommand, machine: bool) -> Result<()> {
-    let SnapshotCommand::Accept { location, names } = command;
-    let accepted = crate::suite::accept(&request(&location)?, &names)?;
-    print_result(accepted, machine, "Accepted snapshots")
+pub(super) async fn snapshot(command: SnapshotCommand, machine: bool) -> Result<()> {
+    match command {
+        SnapshotCommand::Accept { location, names } => {
+            let accepted = crate::suite::accept(&request(&location)?, &names)?;
+            print_result(accepted, machine, "Accepted snapshots")
+        }
+        SnapshotCommand::Render { recording, at_ms } => {
+            let frame = crate::program::capture::replay::read(&recording, at_ms)?;
+            print_result(frame.save().await?, machine, "Replayed terminal")
+        }
+    }
 }
