@@ -1,5 +1,9 @@
 # Driver Kit changelog
 
+## 0.2.0
+
+- **Breaking:** the optional `mcp` feature requires MCP Kit 0.37. Its `From<canonic_mcp_kit::page::Error>` conversion for `Error` uses MCP Kit's pagination error type, so callers enabling `mcp` must depend on MCP Kit 0.37 as well.
+
 ## 0.1.0
 
 - Use `canonic-driver-kit` or depend directly on

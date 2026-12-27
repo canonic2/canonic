@@ -8,7 +8,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.102"
 publish = ["crates-io"]
@@ -16,9 +16,9 @@ license-file = "LICENSE"
 repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
-canonic-driver-kit-core = { path = "crates/driver-kit-core", version = "=0.1.0" }
-canonic-driver-kit-browser = { path = "crates/driver-kit-browser", version = "=0.1.0" }
-canonic-driver-kit-device = { path = "crates/driver-kit-device", version = "=0.1.0" }
+canonic-driver-kit-core = { path = "crates/driver-kit-core", version = "=0.2.0" }
+canonic-driver-kit-browser = { path = "crates/driver-kit-browser", version = "=0.2.0" }
+canonic-driver-kit-device = { path = "crates/driver-kit-device", version = "=0.2.0" }
 
 canonic-mcp-kit = { path = "../mcp-kit", version = "0.37.0" }
 regex = "1.13"
