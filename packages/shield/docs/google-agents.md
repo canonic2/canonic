@@ -144,8 +144,31 @@ server entries and settings.
 Auto mode can still ask about a command that Shield approved. Antigravity
 reviews each command that needs to run outside its own terminal sandbox, and
 asks when it judges the command risky or irreversible, such as `gate push` or
-`git push`. To run such a command without that prompt, allow it in
-`~/.gemini/antigravity-cli/settings.json`:
+`git push`.
+If Shield's history shows Allow for the same command, a second Shield
+rule won't change that review.
+
+To let Shield answer the ordinary prompt, start Antigravity in its
+`default` mode with the terminal sandbox enabled. Use the same settings
+when resuming a conversation. Replace `ID` with the conversation ID.
+
+```sh
+agy --settings '{"agentMode":"","enableTerminalSandbox":true}'
+agy --settings '{"agentMode":"","enableTerminalSandbox":true}' --conversation ID
+```
+
+These [session settings](https://antigravity.google/docs/settings/?tab=cli)
+apply only to that launch. On macOS with Antigravity CLI 1.6.4, commands
+approved by Shield ran without a second prompt in fresh and resumed
+conversations. Explicit native Ask and Deny rules still applied. Antigravity
+can ask about commands Shield leaves to it.
+
+Default mode skips auto mode's extra risk review. If a Shield rule allows
+all forms of `git push`, a force push can run without confirmation. Use a
+narrow Allow or an explicit Ask for commands you want to confirm.
+
+If you prefer to stay in auto mode, you can allow a command prefix in
+your global `~/.gemini/antigravity-cli/settings.json`:
 
 ```json
 {
@@ -169,7 +192,7 @@ Shield. Where Shield is set up, its Ask and Deny decisions still apply.
 | Capability | Gemini CLI | Antigravity CLI |
 | --- | --- | --- |
 | Shared policy, setup/repair/removal, explicit MCP identity | Supported | Supported |
-| Native Allow/Ask/Deny | Verified on 0.67.0 and 0.73.0, including interactive Ask | Verified on 1.5.1, 1.5.27 (headless only) and 1.5.28, including interactive Ask and `force_ask` overriding native `permissions.allow` on 1.5.28 |
+| Native Allow/Ask/Deny | Verified on 0.67.0 and 0.73.0, including interactive Ask | Verified on 1.5.1, 1.5.27 (headless only), 1.5.28 (interactive Ask and `force_ask` overriding native `permissions.allow`) and 1.6.4 (interactive command decisions in default mode) |
 | Policy confirmation | Native 0.67.0 and 0.73.0 omit MCP form capability | Native 1.5.1 and 1.5.28 (`v1.0.0`) lack usable MCP forms; Shield reports `approval_unavailable` immediately |
 | Skills and current-session files | Editable skills; read-only session outputs | Editable skills and session scratch folder; read-only session outputs and MCP tool schemas |
 | Session grants | Supported; untested in a live session | Supported; untested in a live session |
