@@ -1,6 +1,6 @@
 //! Readiness and submission decisions over one snapshot of a retained terminal.
 use crate::terminal::{
-    Observation, Provider, Question, TerminalBusy,
+    Layout, Observation, Provider, Rendered, TerminalBusy,
     stream::{NOT_OBSERVABLE, Screen, Tracker},
 };
 use std::time::{Duration, Instant};
@@ -41,10 +41,9 @@ pub struct Input<'a> {
     pub base: u64,
     pub changed: Option<Instant>,
     pub delivering: bool,
-    /// The rendered screen shows a question that the provider's
-    /// [`TerminalScreen::question`](crate::terminal::TerminalScreen::question)
-    /// can read. Without a rendered screen, `false`.
-    pub question: bool,
+    /// The screen that `output` leaves, when the caller renders it. Only
+    /// providers with a [`Provider::screen`] read it.
+    pub rendered: Option<Rendered>,
     pub unavailable: Option<NotReady>,
 }
 
@@ -71,15 +70,7 @@ impl Input<'_> {
                 .codex_input_ready(now)
                 .unwrap_or(Err(TerminalBusy::Working)),
             Observation::Screen(codec) => {
-                let ready = codec.input_ready(self.output, self.tracker.running());
-                // Moving a question's highlight redraws only that, so its
-                // latest update shows no marker while it is still on screen.
-                if self.question
-                    && matches!(ready, Err(TerminalBusy::Running | TerminalBusy::Unknown))
-                {
-                    return Err(TerminalBusy::Prompt);
-                }
-                ready
+                codec.shown(self.output, self.tracker.running(), self.rendered.as_ref())
             }
             Observation::None => Err(TerminalBusy::Unknown),
         }
@@ -104,12 +95,14 @@ impl Input<'_> {
                 .map_err(NotReady::Screen),
             Observation::Screen(_) => {
                 let ready = self.shown(now);
-                // A spinner can redraw continuously while a turn runs.
-                if !matches!(ready, Err(TerminalBusy::Working | TerminalBusy::Running))
-                    && self
-                        .changed
-                        .is_some_and(|at| now.duration_since(at) < QUIET)
-                {
+                let changed = match ready {
+                    // A spinner can redraw continuously while a turn runs.
+                    Err(TerminalBusy::Working | TerminalBusy::Running) => None,
+                    // Claude Code blinks the tool call above an open dialog.
+                    Err(TerminalBusy::Prompt) => self.tracker.dialog_since().or(self.changed),
+                    _ => self.changed,
+                };
+                if changed.is_some_and(|at| now.duration_since(at) < QUIET) {
                     return Err(NotReady::Changing("the terminal screen is still changing"));
                 }
                 ready.map_err(NotReady::Screen)
@@ -118,24 +111,8 @@ impl Input<'_> {
         }
     }
 
-    /// Classify the screen using a rendered question in place of the input's
-    /// question flag. This distinguishes consecutive questions across redraws.
-    #[must_use]
-    pub fn screen_with_question(
-        mut self,
-        now: Instant,
-        question: Option<&Question>,
-    ) -> Option<Screen> {
-        self.question = question.is_some();
-        let mut screen = self.screen(now)?;
-        if let (Screen::Attention { kind, id, .. }, Some(question)) = (&mut screen, question) {
-            *kind = "question";
-            *id = Some(question.id());
-        }
-        Some(screen)
-    }
-
-    /// A changing screen yields no new classification.
+    /// A changing screen yields no new classification. A rendered question
+    /// carries its ID, which tells consecutive questions apart.
     #[must_use]
     pub fn screen(&self, now: Instant) -> Option<Screen> {
         let codec = match self.provider.integration().observation {
@@ -148,15 +125,32 @@ impl Input<'_> {
             }
             Observation::Screen(codec) => codec,
         };
+        let rendered = self.rendered.as_ref();
+        let layout = rendered.and_then(|screen| codec.layout(screen));
         Some(match self.ready(now) {
             Ok(()) => Screen::Idle {
-                interrupted: codec.interrupted(self.output),
+                interrupted: match layout {
+                    Some(Layout::InputBox { interrupted, .. }) => interrupted,
+                    _ => codec.interrupted(self.output),
+                },
             },
-            Err(NotReady::Screen(TerminalBusy::Prompt)) => Screen::Attention {
-                kind: codec.prompt_kind(self.output),
-                id: None,
-                excerpt: codec.excerpt(self.output),
-            },
+            Err(NotReady::Screen(TerminalBusy::Prompt)) => {
+                let question = rendered.and_then(|screen| codec.question(&screen.text));
+                // The latest output can hold a part of the dialog or none of
+                // it. A kind that changes with it would announce the same
+                // prompt again.
+                let prompt = match &layout {
+                    Some(Layout::Dialog(text)) => text.as_bytes(),
+                    _ => self.output,
+                };
+                Screen::Attention {
+                    kind: question
+                        .as_ref()
+                        .map_or_else(|| codec.prompt_kind(prompt), |_| "question"),
+                    id: question.map(|question| question.id()),
+                    excerpt: codec.excerpt(prompt),
+                }
+            }
             Err(NotReady::Screen(TerminalBusy::Working)) => Screen::Working,
             Err(NotReady::Screen(TerminalBusy::Running)) => Screen::Running,
             Err(NotReady::Changing(_)) => return None,
@@ -182,6 +176,7 @@ impl Provider {
 
     /// Suppress stale readiness after a message was submitted.
     pub fn submitted(self, tracker: &mut Tracker, now: Instant) {
+        tracker.input_sent(now);
         if let Some(until) = self.report_grace(now) {
             tracker.codex_submitted(until);
         }

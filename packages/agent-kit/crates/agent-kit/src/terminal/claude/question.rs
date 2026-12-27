@@ -91,6 +91,11 @@ fn is_control(line: &str) -> bool {
         .any(|marker| line.contains(marker))
 }
 
+/// Whether a line starts a numbered option.
+pub(super) fn is_option(line: &str) -> bool {
+    Row::parse(line).is_some()
+}
+
 /// A numbered option's first line.
 struct Row<'a> {
     number: usize,

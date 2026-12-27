@@ -68,7 +68,9 @@ impl<'a> Keyboard<'a> {
     }
 
     fn press(&self, key: &[u8]) -> Result<()> {
-        self.0.send(DATA, key).map_err(|_| input_outcome_unknown())
+        let sent = self.0.send(DATA, key).map_err(|_| input_outcome_unknown());
+        self.0.state().tracker.input_sent(Instant::now());
+        sent
     }
 }
 
@@ -81,7 +83,8 @@ impl Drop for Keyboard<'_> {
 impl Terminal {
     /// The question on the current screen.
     pub(super) fn question(&self, state: &State) -> Option<Question> {
-        self.screen_observer()?.question(&state.display.screen())
+        self.screen_observer()?
+            .question(&state.display.rendered().text)
     }
 
     /// Polls until `done` or the timeout; returns whether it was `done`.

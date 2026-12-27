@@ -52,6 +52,55 @@ impl TerminalBusy {
     }
 }
 
+/// A terminal's current screen, as a terminal emulator renders its output.
+/// Both texts hold the visible rows, one line each, without trailing spaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rendered {
+    pub text: String,
+    /// The same rows with spaces in place of what is drawn faint.
+    pub bright: String,
+}
+
+impl Rendered {
+    /// Builds a screen from its rows of cells: the text of each, empty for a
+    /// blank one, and whether it is drawn faint. Leave out the second cell of
+    /// a wide character.
+    pub fn from_rows<'a, R>(rows: impl IntoIterator<Item = R>) -> Self
+    where
+        R: IntoIterator<Item = (&'a str, bool)>,
+    {
+        let mut screen = Self::default();
+        for row in rows {
+            let (mut text, mut bright) = (String::new(), String::new());
+            for (cell, faint) in row {
+                let cell = if cell.is_empty() { " " } else { cell };
+                text.push_str(cell);
+                bright.push_str(if faint { " " } else { cell });
+            }
+            for (lines, row) in [(&mut screen.text, text), (&mut screen.bright, bright)] {
+                lines.push_str(row.trim_end());
+                lines.push('\n');
+            }
+        }
+        screen
+    }
+}
+
+/// What ends a rendered screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// The text of an open dialog that asks for a decision.
+    Dialog(String),
+    /// The box that takes the next message. No dialog is open while it shows.
+    InputBox {
+        /// Whether the agent waits for a new turn, or `None` when only the
+        /// latest output can tell.
+        ready: Option<std::result::Result<(), TerminalBusy>>,
+        /// Whether the turn above the box was interrupted.
+        interrupted: bool,
+    },
+}
+
 /// Screen classification for a terminal the caller can positively observe.
 pub trait TerminalScreen: Sync {
     fn progress_report_max(&self) -> usize;
@@ -70,6 +119,46 @@ pub trait TerminalScreen: Sync {
     fn question(&self, screen: &str) -> Option<Question> {
         let _ = screen;
         None
+    }
+    /// The dialog or the input box that ends `screen`, or `None` when it shows
+    /// neither for certain.
+    fn layout(&self, screen: &Rendered) -> Option<Layout> {
+        let _ = screen;
+        None
+    }
+    /// What the terminal shows after `output`, its recent bytes, which leave
+    /// `screen` where the caller renders them. An update draws only what
+    /// changed, so the latest one can leave out a dialog or an input box that
+    /// is still on screen.
+    ///
+    /// # Errors
+    /// The terminal shows anything but an idle agent.
+    fn shown(
+        &self,
+        output: &[u8],
+        running: bool,
+        screen: Option<&Rendered>,
+    ) -> std::result::Result<(), TerminalBusy> {
+        let latest = self.input_ready(output, running);
+        let Some(screen) = screen else {
+            return latest;
+        };
+        match self.layout(screen) {
+            Some(Layout::Dialog(_)) => Err(TerminalBusy::Prompt),
+            // A box that looks idle never outweighs a latest update that
+            // reads as running.
+            Some(Layout::InputBox {
+                ready: Some(ready), ..
+            }) if ready == Err(TerminalBusy::Working) || latest != Err(TerminalBusy::Running) => {
+                ready
+            }
+            None if matches!(latest, Err(TerminalBusy::Running | TerminalBusy::Unknown))
+                && self.question(&screen.text).is_some() =>
+            {
+                Err(TerminalBusy::Prompt)
+            }
+            _ => latest,
+        }
     }
 }
 

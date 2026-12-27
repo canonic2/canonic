@@ -302,6 +302,70 @@ read -r never
 }
 
 #[test]
+fn a_terminal_that_redraws_only_changed_cells_shows_its_turn_and_prompt() {
+    use canonic_agent_kit::terminal::{ScreenWatch, Transition};
+
+    // As Claude Code 2.1.358 draws a turn in auto mode: the mode line and the
+    // rules appear once, and each update draws only what differs.
+    let (dir, agent) = agent(
+        Provider::Claude,
+        r"
+stty raw -echo
+printf '\033[?1049h\033[2J\033[H\r\n──────────\r\n❯ \r\n──────────\r\n  ⏵⏵ auto mode on (shift+tab to cycle)\033[3;3H'
+dd bs=1 count=19 >/dev/null 2>&1
+printf '\033[H\r✽ Elucidating…\r\033[2B❯ \033[3;3H'
+while [ ! -e finish ]; do sleep 0.05; done
+printf '\033[H\r✻ Baked for 7s · done 2:28 PM\r\033[2B❯ \033[24;1H\033[3;3H'
+printf '\033[H\r\033[2B❯ \033[7mr\033[0;2mun the tests\033[0m\033[3;3H'
+while [ ! -e ask ]; do sleep 0.05; done
+printf '\033[H\r\033[2B  Bash command\033[K\r\n  Do you want to proceed?\033[K\r\n  ❯ 1. Yes\033[K\r\n  Esc to cancel\033[K'
+while :; do
+  printf '\033[H\r⏺ Bash\033[K'; sleep 0.2
+  printf '\033[H\r  Bash\033[K'; sleep 0.2
+done
+",
+    );
+    let mut terminal = agent.start().unwrap();
+    let mut watch = ScreenWatch::default();
+    assert!(matches!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { .. })
+    ));
+    terminal.message("Review").unwrap();
+    let start = Instant::now();
+    while terminal.poll().unwrap() != Some(Screen::Working) {
+        assert!(start.elapsed() < LIMIT);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(terminal.observe(&mut watch).unwrap(), [] as [Transition; 0]);
+    fs::write(dir.path().join("finish"), "").unwrap();
+    // A suggested next message in the input box is not a draft.
+    assert_eq!(
+        terminal.wait(LIMIT).unwrap(),
+        Some(Screen::Idle { interrupted: false })
+    );
+    assert_eq!(
+        terminal.observe(&mut watch).unwrap(),
+        [Transition::TurnSettled { interrupted: false }]
+    );
+    fs::write(dir.path().join("ask"), "").unwrap();
+    let start = Instant::now();
+    while !matches!(terminal.poll().unwrap(), Some(Screen::Attention { .. })) {
+        assert!(start.elapsed() < LIMIT);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The tool call blinks above the dialog for as long as it is open.
+    assert!(matches!(
+        terminal.observe(&mut watch).unwrap().as_slice(),
+        [Transition::NeedsInput { kind: "approval", id: None, excerpt }]
+            if excerpt.contains("Do you want to proceed?")
+    ));
+    assert_eq!(terminal.message("Continue").unwrap_err().code, "agent_busy");
+    terminal.stop();
+    assert_reaped(dir.path());
+}
+
+#[test]
 fn large_terminal_paste_survives_a_slow_reader_without_replay() {
     let (dir, agent) = agent(
         Provider::Codex,
