@@ -37,14 +37,20 @@ use serde_json::{Value, json};
 use std::{borrow::Cow, collections::HashSet};
 
 pub mod auth;
+mod continuation;
+pub use continuation::Continuations;
+mod policy;
 pub use auth::{
     AuthorizationError, BearerToken, Grant, Operation, Rejection, ResourceOptions, ResourceServer,
     ScopePolicy, TokenVerifier,
 };
+pub use policy::{EndpointPolicy, PolicyError, PublicOperation};
 #[cfg(feature = "http-server")]
 pub mod server;
+#[cfg(feature = "tower")]
+pub use server::tower;
 #[cfg(feature = "http-server")]
-pub use server::{HttpAuthorization, HttpOptions, Shutdown, serve};
+pub use server::{HttpAuthorization, HttpOptions, Shutdown, serve, serve_with_policy};
 
 #[cfg(test)]
 mod tests;
@@ -124,6 +130,7 @@ pub enum EndpointError {
 /// Prepared endpoint rules, validated once and shared by every request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
+    policy: policy::Policy,
     path: String,
     origins: HashSet<String>,
     max_body_bytes: usize,
@@ -224,6 +231,7 @@ impl Endpoint {
             return Err(EndpointError::MetadataPath);
         }
         Ok(Self {
+            policy: policy::Policy::default(),
             path: options.path,
             origins: options.allowed_origins.into_iter().collect(),
             max_body_bytes: options.max_body_bytes,
@@ -269,6 +277,21 @@ impl Endpoint {
     /// # Errors
     /// Returns the complete response to write instead of reading the body.
     pub fn check_head(&self, head: &RequestHead<'_>) -> Result<(), Response> {
+        self.checked_bearer(head).map(|_| ())
+    }
+
+    fn checked_bearer<'a>(
+        &self,
+        head: &RequestHead<'a>,
+    ) -> Result<Option<BearerToken<'a>>, Response> {
+        self.admit_head(head).map_err(|mut response| {
+            self.apply_cors(head, &mut response);
+            response
+        })
+    }
+
+    fn admit_head<'a>(&self, head: &RequestHead<'a>) -> Result<Option<BearerToken<'a>>, Response> {
+        self.check_host(head)?;
         let path = request_path(head.target);
         if let Some(server) = &self.authorization
             && server.metadata_paths().any(|metadata| metadata == path)
@@ -279,14 +302,20 @@ impl Endpoint {
             return Err(Response::empty(404));
         }
         self.check_origin(head)?;
+        if self.policy.cors && head.method == "OPTIONS" {
+            return Err(Self::preflight(head));
+        }
         if head.method != "POST" {
             let mut response = Response::empty(405);
-            response.headers.push(("Allow", "POST".into()));
+            let methods = if self.policy.cors {
+                "POST, OPTIONS"
+            } else {
+                "POST"
+            };
+            response.headers.push(("Allow", methods.into()));
             return Err(response);
         }
-        if let Some(server) = &self.authorization {
-            server.bearer(head)?;
-        }
+        let bearer = self.bearer(head)?;
         let json = matches!(field(head.headers, "content-type"), Field::One(value)
             if media_type(value).eq_ignore_ascii_case("application/json"));
         if !json {
@@ -295,7 +324,7 @@ impl Endpoint {
         if !accepts_both(head.headers) {
             return Err(Response::empty(406));
         }
-        Ok(())
+        Ok(bearer)
     }
 
     /// Checks a declared body length before the body is read.
@@ -322,9 +351,17 @@ impl Endpoint {
     /// before acting on the request.
     #[must_use]
     pub fn receive(&self, head: &RequestHead<'_>, body: &[u8]) -> Exchange {
+        let mut exchange = self.receive_inner(head, body);
+        if let Exchange::Respond(response) = &mut exchange {
+            self.apply_cors(head, response);
+        }
+        exchange
+    }
+
+    fn receive_inner(&self, head: &RequestHead<'_>, body: &[u8]) -> Exchange {
         if let Err(response) = self
-            .check_head(head)
-            .and_then(|()| self.check_length(body.len()))
+            .admit_head(head)
+            .and_then(|_| self.check_length(body.len()))
         {
             return Exchange::Respond(response);
         }
@@ -334,6 +371,13 @@ impl Endpoint {
         let (id, method, params) = match rpc::classify_with_id(value) {
             Ok(Message::Request { id, method, params }) => (id, method, params),
             Ok(Message::Notification { method, params }) => {
+                // Unlike requests, notifications have no mirrored method or
+                // name check. Public request headers cannot authorize one.
+                if let Some(server) = &self.authorization
+                    && let Err(challenge) = server.bearer(head)
+                {
+                    return Exchange::Respond(challenge);
+                }
                 return Exchange::Notification { method, params };
             }
             Err((id, error)) => {

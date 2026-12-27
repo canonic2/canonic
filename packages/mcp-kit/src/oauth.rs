@@ -12,15 +12,18 @@
 //! assertions from trusted enterprise identity providers (Enterprise-Managed
 //! Authorization). Nothing here opens sockets or threads.
 
+mod access;
 mod assertion;
 mod client;
 mod client_assertion;
+mod documents;
 mod flow;
 mod jose;
 pub mod store;
 mod token;
 mod wire;
 
+pub use access::{JwtError, JwtVerifier};
 pub use assertion::{
     ASSERTION_CLOCK_SKEW, AssertionDecision, ENTERPRISE_MANAGED_AUTHORIZATION_EXTENSION,
     ID_JAG_PROFILE, ID_JAG_TYPE, IdentityAssertion, IdentityAssertions, JWT_BEARER_GRANT,
@@ -34,6 +37,7 @@ pub use client::{
     MAX_REDIRECT_URIS, MAX_URI_BYTES, RegisteredClient,
 };
 pub use client_assertion::JWT_CLIENT_ASSERTION_TYPE;
+pub use documents::{ClientDocuments, DocumentError};
 pub use store::{
     AccessRecord, AssertionRecord, CapacityError, ClientAssertionPool, CodeRecord, CodeTake,
     Digest, FamilyRecord, GrantStore, MemoryStore, PendingRecord, Rotated, Rotation, StoreError,

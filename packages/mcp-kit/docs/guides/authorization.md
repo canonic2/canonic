@@ -98,6 +98,62 @@ loopback hosts, for development.
 
 `ResourceServer::new` returns an `AuthorizationError` naming the invalid field.
 
+## Allow public operations
+
+By default a protected endpoint requires a bearer token for every POST.
+To permit selected calls without a token, install an
+[endpoint policy](http.md#check-host-and-allow-browser-clients).
+
+```rust,ignore
+use canonic_mcp_kit::http::{EndpointPolicy, PublicOperation};
+
+let policy = EndpointPolicy {
+    public: vec![
+        PublicOperation::Discovery,
+        PublicOperation::ToolList,
+        PublicOperation::Tool("acme_status".into()),
+    ],
+    ..EndpointPolicy::default()
+};
+```
+
+Each exception is independent. Public listing exposes all compatible
+definitions unless you configure [tool visibility](pagination.md#select-tools-for-a-caller).
+Keep handler checks for privileged arguments or data. The anonymous call
+receives no grant. Notifications always require a token on a protected
+endpoint. Supplied credentials still go through verification and scope
+checks, even for a public operation.
+
+An independent runtime can call `endpoint.verify(&head, &verifier, policy)`
+before reading the body, then `endpoint.receive` to validate the request
+against its headers. For asynchronous verification, call `check_head`,
+extract `endpoint.bearer(&head)`, verify any token and use `check_grant`.
+Apply operation scopes to every verified grant before dispatch.
+
+## Verify signed JWT access tokens
+
+Enable `authorization-server` to use `oauth::JwtVerifier` without running an
+issuer. Pin a public JSON Web Key Set from a trusted source and the exact
+issuer and signing algorithm for your resource.
+
+```rust,ignore
+use canonic_mcp_kit::oauth::{JwtVerifier, SigningAlgorithm};
+let verifier = JwtVerifier::new(
+    &resource_server, "https://login.example.com", SigningAlgorithm::Es256, &trusted_jwks,
+)?;
+let protection = HttpAuthorization::new(resource_server, std::sync::Arc::new(verifier));
+```
+
+The issuer must be listed by the resource server. The verifier accepts
+signed [RFC 9068 access tokens](https://www.rfc-editor.org/rfc/rfc9068.html)
+with type `at+jwt` or `application/at+jwt`. It checks the signature, exact
+issuer, resource audience, issue and expiry times, any not-before time,
+subject, client ID, token ID and space-separated scopes. It refuses
+sender-constrained tokens and token-provided key material. Clock checks
+use the server clock without a grace interval. Your application supplies
+key updates and any revocation check. Keep authorization and scope policy
+in place after verification.
+
 ## Verify tokens
 
 Implement `TokenVerifier`. Return a `Grant` for a genuine token, and report the

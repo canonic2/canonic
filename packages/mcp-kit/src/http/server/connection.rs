@@ -6,13 +6,10 @@
 
 use super::{
     Event, Last, MAX_HEADER_BYTES, MAX_HEADER_FIELDS, MAX_REQUEST_LINE_BYTES, Mailbox, Shared,
+    admission::{Target, Work},
 };
-use crate::{
-    http::{
-        Admitted, Exchange, Form, Grant, RequestHead, Response, SSE_KEEP_ALIVE, is_token,
-        sse_event, status_for,
-    },
-    rpc,
+use crate::http::{
+    Admitted, Form, Grant, RequestHead, Response, SSE_KEEP_ALIVE, is_token, sse_event,
 };
 use std::{
     collections::VecDeque,
@@ -33,11 +30,6 @@ struct Request {
     target: String,
     headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
-    /// The verified grant, when authorization is configured.
-    grant: Option<Arc<Grant>>,
-    /// The request is for the embedded authorization server.
-    #[cfg_attr(not(feature = "authorization-server"), allow(dead_code))]
-    oauth: bool,
 }
 
 /// Why reading stopped.
@@ -64,7 +56,7 @@ pub(super) fn handle(stream: &TcpStream, shared: &Arc<Shared>) {
     if stream.set_nonblocking(false).is_err() {
         return;
     }
-    let request = match read_request(stream, shared) {
+    let (request, target) = match read_request(stream, shared) {
         Ok(request) => request,
         Err(Failure::Close) => return,
         Err(Failure::Respond(response)) => {
@@ -74,48 +66,25 @@ pub(super) fn handle(stream: &TcpStream, shared: &Arc<Shared>) {
     };
     let headers = request.fields();
     let head = request.head(&headers);
-    #[cfg(feature = "authorization-server")]
-    if let Some(server) = shared.oauth.as_ref().filter(|_| request.oauth) {
-        let response = server.handle(&head, &request.body);
-        let _ = write_response(stream, &response, false, shared.write_timeout);
-        return;
-    }
-    match shared.endpoint.receive(&head, &request.body) {
-        Exchange::Respond(response) => {
-            let _ = write_response(stream, &response, false, shared.write_timeout);
+    let mut writer = Writer {
+        cors: shared.endpoint.cors(&head),
+        stream,
+        timeout: shared.write_timeout,
+        streaming: false,
+        last_write: Instant::now(),
+    };
+    match target.receive(shared, &head, &request.body) {
+        Err(response) => {
+            let _ = writer.respond(response);
         }
-        Exchange::Notification { method, params } => {
-            // A notification refused for its scopes is neither accepted nor routed.
-            if let (Some(server), Some(grant), Some(policy)) = (
-                shared.endpoint.authorization(),
-                &request.grant,
-                &shared.policy,
-            ) && let Err(response) =
-                server.check_notification(&method, &params, grant, &**policy)
-            {
-                let _ = write_response(stream, &response, false, shared.write_timeout);
-                return;
-            }
-            let _ = write_response(stream, &Response::accepted(), false, shared.write_timeout);
-            if shared.notifications.contains(&method) {
-                shared.send(Event::Notification(
-                    rpc::notification(&method, params),
-                    request.grant,
-                ));
+        Ok(Work::Notification(event)) => {
+            let _ = writer.respond(Response::accepted());
+            if let Some(event) = event {
+                shared.send(event);
             }
         }
-        Exchange::Request(admitted) => {
-            let scopes = match (
-                shared.endpoint.authorization(),
-                &request.grant,
-                &shared.policy,
-            ) {
-                (Some(server), Some(grant), Some(policy)) => {
-                    server.check_scopes(&admitted, grant, &**policy)
-                }
-                _ => Ok(()),
-            };
-            exchange(stream, shared, admitted, request.grant.clone(), scopes);
+        Ok(Work::Request(admitted, grant, scopes)) => {
+            exchange(writer, shared, admitted, grant, scopes);
         }
     }
 }
@@ -175,7 +144,7 @@ impl Request {
     }
 }
 
-fn read_request(stream: &TcpStream, shared: &Shared) -> Result<Request, Failure> {
+fn read_request(stream: &TcpStream, shared: &Shared) -> Result<(Request, Target), Failure> {
     let deadline = Instant::now() + shared.read_timeout;
     let mut reader = BufReader::new(stream);
     let line = read_line(&mut reader, MAX_REQUEST_LINE_BYTES, deadline)?;
@@ -201,8 +170,6 @@ fn read_request(stream: &TcpStream, shared: &Shared) -> Result<Request, Failure>
         target: target.to_owned(),
         headers: read_headers(&mut reader, deadline)?,
         body: Vec::new(),
-        grant: None,
-        oauth: false,
     };
     let headers = request.fields();
     let field = |name: &'static str| {
@@ -211,6 +178,10 @@ fn read_request(stream: &TcpStream, shared: &Shared) -> Result<Request, Failure>
             .filter(move |(field, _)| field.eq_ignore_ascii_case(name))
             .map(|(_, value)| *value)
     };
+    shared
+        .endpoint
+        .check_host(&request.head(&headers))
+        .map_err(Failure::Respond)?;
     let length = field("content-length").collect::<Vec<_>>();
     if field("transfer-encoding").next().is_some() {
         if crate::http::request_path(&request.target) == shared.endpoint.path {
@@ -222,58 +193,24 @@ fn read_request(stream: &TcpStream, shared: &Shared) -> Result<Request, Failure>
         return Err(Failure::status(if length.is_empty() { 501 } else { 400 }));
     }
     let expect = field("expect").collect::<Vec<_>>();
-    #[cfg(feature = "authorization-server")]
-    if shared
-        .oauth
-        .as_ref()
-        .is_some_and(|server| server.routes(&request.target))
-    {
-        // Authorization server routes: an optional body within its bound.
-        let length = if length.is_empty() {
-            0
-        } else {
-            content_length(&length)?
-        };
-        if length > crate::oauth::MAX_INTERACTION_BODY_BYTES {
-            return Err(Failure::status(413));
-        }
-        continue_if_expected(stream, &expect, shared.write_timeout)?;
-        drop(headers);
-        request.oauth = true;
-        request.body = read_body(&mut reader, length, deadline)?;
-        return Ok(request);
-    }
     let head = request.head(&headers);
-    shared
-        .endpoint
-        .check_head(&head)
-        .map_err(Failure::Respond)?;
-    // Verified before the body is read, so an unauthenticated client cannot
-    // make the server read or buffer one.
-    let grant = match (shared.endpoint.authorization(), &shared.verifier) {
-        (Some(server), Some(verifier)) => {
-            let token = server.bearer(&head).map_err(Failure::Respond)?;
-            let outcome = verifier.verify(token, server.resource());
-            let grant = server
-                .check_grant(outcome, shared.policy.as_deref())
-                .map_err(Failure::Respond)?;
-            Some(Arc::new(grant))
-        }
-        _ => None,
+    let target = shared.check(&head).map_err(Failure::Respond)?;
+    let length = match &target {
+        Target::Mcp(_) if length.is_empty() => return Err(Failure::status(411)),
+        #[cfg(feature = "authorization-server")]
+        Target::OAuth if length.is_empty() => 0,
+        _ => content_length(&length)?,
     };
-    if length.is_empty() {
-        return Err(Failure::status(411));
-    }
-    let length = content_length(&length)?;
-    shared
-        .endpoint
-        .check_length(length)
-        .map_err(Failure::Respond)?;
+    target
+        .check_length(shared, length)
+        .map_err(|mut response| {
+            shared.endpoint.apply_cors(&head, &mut response);
+            Failure::Respond(response)
+        })?;
     continue_if_expected(stream, &expect, shared.write_timeout)?;
     drop(headers);
-    request.grant = grant;
     request.body = read_body(&mut reader, length, deadline)?;
-    Ok(request)
+    Ok((request, target))
 }
 
 /// The value of exactly one `Content-Length` field.
@@ -416,8 +353,8 @@ fn fill<'a>(reader: &'a mut BufReader<&TcpStream>, deadline: Instant) -> Result<
 
 /// Hands `admitted` to the dispatcher and writes its response.
 fn exchange(
-    stream: &TcpStream,
-    shared: &Arc<Shared>,
+    mut writer: Writer<'_>,
+    shared: &Shared,
     admitted: Admitted,
     grant: Option<Arc<Grant>>,
     scopes: Result<(), Response>,
@@ -434,12 +371,7 @@ fn exchange(
     }) {
         return;
     }
-    let mut writer = Writer {
-        stream,
-        timeout: shared.write_timeout,
-        streaming: false,
-        last_write: Instant::now(),
-    };
+    let stream = writer.stream;
     let mut discarded = 0;
     let mut events = VecDeque::new();
     loop {
@@ -465,6 +397,7 @@ fn exchange(
 }
 
 struct Writer<'a> {
+    cors: crate::http::policy::Cors,
     stream: &'a TcpStream,
     timeout: Duration,
     streaming: bool,
@@ -481,38 +414,26 @@ impl Writer<'_> {
         ended: bool,
         keep_alive: Duration,
     ) -> io::Result<bool> {
-        if form == Form::Json {
+        if form == Form::Json
+            || (!self.streaming
+                && events.is_empty()
+                && last.as_ref().is_some_and(Last::keeps_status))
+        {
             events.clear();
             let Some(last) = last else {
                 return Ok(false);
             };
-            let (response, interim) = match last {
-                Last::Reply(bytes, code) => (Response::reply(bytes, code), None),
-                Last::Interim(bytes, interim) => (Response::reply(bytes, None), Some(interim)),
-                Last::Response(response) => (response, None),
-            };
-            self.respond(&response)?;
+            let (response, interim) = last.into_response();
+            self.respond(response)?;
             if let Some(interim) = interim {
                 interim.mark_delivered();
             }
             return Ok(true);
         }
-        if !self.streaming && events.is_empty() {
-            // A refusal or error before any event keeps its own status.
-            match last {
-                Some(Last::Response(response)) => {
-                    self.respond(&response)?;
-                    return Ok(true);
-                }
-                Some(Last::Reply(bytes, Some(code))) if status_for(code) != 200 => {
-                    self.respond(&Response::reply(bytes, Some(code)))?;
-                    return Ok(true);
-                }
-                _ => {}
-            }
-        }
         if !self.streaming && (!events.is_empty() || last.is_some()) {
-            write_response(self.stream, &Response::stream(), true, self.timeout)?;
+            let mut response = Response::stream();
+            self.cors.apply(&mut response);
+            write_response(self.stream, &response, true, self.timeout)?;
             self.streaming = true;
         }
         for event in events.drain(..) {
@@ -538,8 +459,9 @@ impl Writer<'_> {
         Ok(false)
     }
 
-    fn respond(&mut self, response: &Response) -> io::Result<()> {
-        write_response(self.stream, response, false, self.timeout)
+    fn respond(&mut self, mut response: Response) -> io::Result<()> {
+        self.cors.apply(&mut response);
+        write_response(self.stream, &response, false, self.timeout)
     }
 
     fn send(&mut self, bytes: &[u8]) -> io::Result<()> {

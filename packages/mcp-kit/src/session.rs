@@ -533,6 +533,18 @@ impl Session {
 
     /// Processes one parsed message. [`Session::receive`] parses frames strictly first.
     pub fn receive_value(&mut self, value: Value) -> Inbound {
+        self.receive_with_grant(value, None)
+    }
+
+    /// Processes one parsed message with the verified grant for this request's
+    /// tool visibility. An independent HTTP runtime must still authenticate
+    /// the request and enforce operation scopes and grant expiry itself.
+    /// The session retains no grant between messages.
+    pub fn receive_with_grant(
+        &mut self,
+        value: Value,
+        grant: Option<&crate::http::Grant>,
+    ) -> Inbound {
         if self.configuration_error.is_some() {
             return Inbound::Fatal {
                 reply: self.frame_error(
@@ -551,7 +563,7 @@ impl Session {
             Err((id, error)) => Inbound::Reply(self.frame_error(id, &error)),
             Ok(Message::Response { id, outcome }) => self.response(id, outcome),
             Ok(Message::Notification { method, params }) => self.notification(method, params),
-            Ok(Message::Request { id, method, params }) => self.request(id, &method, params),
+            Ok(Message::Request { id, method, params }) => self.request(id, &method, params, grant),
         }
     }
 
@@ -798,7 +810,13 @@ impl Session {
         }
     }
 
-    fn request(&mut self, id: Value, method: &str, params: Value) -> Inbound {
+    fn request(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+        grant: Option<&crate::http::Grant>,
+    ) -> Inbound {
         // Keep protocol routes/prefixes in sync with reserved_extension_name and
         // the independent RESERVED_EXTENSION_NAMES cases in session/tests.rs.
         if self.outstanding.contains(&id.to_string()) {
@@ -821,7 +839,7 @@ impl Session {
         .iter()
         .any(|key| meta.get(*key).is_some())
         {
-            return self.metadata_request(id, method, params);
+            return self.metadata_request(id, method, params, grant);
         }
         if !self.options.legacy_protocols {
             return Inbound::Reply(rpc::failure(
@@ -864,16 +882,16 @@ impl Session {
                 let Some(client) = &self.client else {
                     return reply(RpcError::new(rpc::SERVER_ERROR, "Server not initialized"));
                 };
-                match self.catalog.list_page_for_client(
-                    &params,
-                    &client.protocol_version,
-                    self.legacy_apps(),
-                ) {
+                match self
+                    .catalog
+                    .view(&client.protocol_version, self.legacy_apps(), grant)
+                    .and_then(|view| view.list_page(&params))
+                {
                     Ok(result) => Inbound::Reply(rpc::success(id, result)),
                     Err(error) => reply(error),
                 }
             }
-            "tools/call" => self.tool_call(id, &params, false, self.legacy_apps()),
+            "tools/call" => self.tool_call(id, &params, false, self.legacy_apps(), grant),
             _ if method.starts_with("completion/") => self.completion_request(id, method, &params),
             _ if method.starts_with("prompts/") => self.prompt_request(id, method, &params),
             "resources/list" | "resources/templates/list" | "resources/read" => {
@@ -896,25 +914,35 @@ impl Session {
         }
     }
 
-    fn tool_call(&mut self, id: Value, params: &Value, modern: bool, apps: bool) -> Inbound {
+    fn tool_call(
+        &mut self,
+        id: Value,
+        params: &Value,
+        modern: bool,
+        apps: bool,
+        grant: Option<&crate::http::Grant>,
+    ) -> Inbound {
         let call = match ToolCall::from_params(params) {
             Ok(call) => call,
             Err(error) => return Inbound::Reply(rpc::failure(id, &error)),
         };
-        let Some(_) = self.catalog.result_schema(&call.name).filter(|output| {
-            (modern || output.legacy_compatible())
-                && (apps
-                    || !self
-                        .catalog
-                        .get(&call.name)
-                        .and_then(|tool| tool.ui.as_ref())
-                        .is_some_and(crate::ToolUi::app_only))
-        }) else {
+        let version = if modern {
+            crate::modern::PROTOCOL_VERSION
+        } else {
+            self.client
+                .as_ref()
+                .map_or("", |client| client.protocol_version.as_str())
+        };
+        let visible = self
+            .catalog
+            .view(version, apps, grant)
+            .is_ok_and(|view| view.get(&call.name).is_some());
+        if !visible {
             return Inbound::Reply(rpc::failure(
                 id,
                 &RpcError::new(rpc::INVALID_PARAMS, "Unknown tool"),
             ));
-        };
+        }
         let validation = self.catalog.validate_arguments(&call.name, &call.arguments);
         self.outstanding.insert(id.to_string());
         match validation {
@@ -1029,7 +1057,39 @@ impl Session {
         self.options.skills.as_ref()
     }
 
-    fn metadata_request(&mut self, id: Value, method: &str, params: Value) -> Inbound {
+    fn cache_override(
+        &self,
+        method: &str,
+        uri: &str,
+        options: &crate::ModernOptions,
+    ) -> Option<crate::CachePolicy> {
+        // Bundled skill content uses the Skills policy; generated content is a
+        // consumer read, as for any handler-served resource.
+        let skills = self.options.skills.as_ref();
+        let generated = skills.is_some_and(|skills| skills.dynamic_namespace(uri));
+        match method {
+            "tools/list" if self.catalog.restricted() => Some(crate::CachePolicy::default()),
+            "resources/read" if self.options.apps.is_some() && crate::apps::is_ui(uri) => {
+                Some(self.options.apps_cache)
+            }
+            "resources/list" if skills.is_some() => {
+                Some(options.resources_cache.merged(options.skills_cache))
+            }
+            "resources/read" if skills.is_some_and(|skills| skills.owns(uri)) && !generated => {
+                Some(options.skills_cache)
+            }
+            "resources/directory/read" if generated => Some(options.reads_cache),
+            _ => None,
+        }
+    }
+
+    fn metadata_request(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+        grant: Option<&crate::http::Grant>,
+    ) -> Inbound {
         let failure = |error: RpcError| Inbound::Reply(rpc::failure(id.clone(), &error));
         let Some(version) = params["_meta"][crate::modern::VERSION_KEY]
             .as_str()
@@ -1059,7 +1119,7 @@ impl Session {
                     meta.remove(key);
                 }
             }
-            return self.request(id, method, legacy);
+            return self.request(id, method, legacy, grant);
         }
         let Some(options) = self
             .options
@@ -1072,24 +1132,7 @@ impl Session {
                     .with_data(json!({"requested":version,"supported":self.supported_versions()})),
             );
         };
-        // Bundled skill content uses the Skills policy; generated content is a
-        // consumer read, as for any handler-served resource.
         let uri = params["uri"].as_str().unwrap_or_default();
-        let skills = self.options.skills.as_ref();
-        let generated = skills.is_some_and(|skills| skills.dynamic_namespace(uri));
-        let cache_override = match method {
-            "resources/read" if self.options.apps.is_some() && crate::apps::is_ui(uri) => {
-                Some(self.options.apps_cache)
-            }
-            "resources/list" if skills.is_some() => {
-                Some(options.resources_cache.merged(options.skills_cache))
-            }
-            "resources/read" if skills.is_some_and(|skills| skills.owns(uri)) && !generated => {
-                Some(options.skills_cache)
-            }
-            "resources/directory/read" if generated => Some(options.reads_cache),
-            _ => None,
-        };
         let context = match crate::RequestContext::parse_prepared(
             &params,
             options,
@@ -1103,7 +1146,7 @@ impl Session {
                 })
                 .flatten(),
             self.identity.clone(),
-            cache_override,
+            self.cache_override(method, uri, options),
         ) {
             Ok(context) => context,
             Err(error) => return failure(error),
@@ -1116,7 +1159,7 @@ impl Session {
         let event = if method.starts_with("subscriptions/") {
             self.listen(id.clone(), method, &params)
         } else {
-            self.modern_request(id.clone(), method, params, &context)
+            self.modern_request(id.clone(), method, params, &context, grant)
         };
         match event {
             Inbound::Reply(mut reply) => {
@@ -1140,6 +1183,7 @@ impl Session {
         method: &str,
         mut params: Value,
         context: &Arc<crate::RequestContext>,
+        grant: Option<&crate::http::Grant>,
     ) -> Inbound {
         let failure = |error: RpcError| Inbound::Reply(rpc::failure(id.clone(), &error));
         // New modern routes/prefixes also belong in reserved_extension_name and
@@ -1202,15 +1246,19 @@ impl Session {
             }
         }
         match method {
-            "tools/list" => match self.catalog.list_page_for_client(
-                &params,
-                crate::modern::PROTOCOL_VERSION,
-                context.supports_apps(),
-            ) {
+            "tools/list" => match self
+                .catalog
+                .view(
+                    crate::modern::PROTOCOL_VERSION,
+                    context.supports_apps(),
+                    grant,
+                )
+                .and_then(|view| view.list_page(&params))
+            {
                 Ok(result) => Inbound::Reply(rpc::success(id, result)),
                 Err(error) => failure(error),
             },
-            "tools/call" => self.tool_call(id, &params, true, context.supports_apps()),
+            "tools/call" => self.tool_call(id, &params, true, context.supports_apps(), grant),
             "resources/list" | "resources/templates/list" | "resources/read" => {
                 let event = self.resource_request(id, method, params);
                 match event {

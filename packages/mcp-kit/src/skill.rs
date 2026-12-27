@@ -27,6 +27,8 @@ pub const MAX_FILES: usize = 512;
 pub const MAX_SKILL_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum prepared directories across static skill namespaces.
 pub const MAX_DIRECTORIES: usize = 4096;
+pub(crate) const MAX_STORED_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_STORED_FILES: usize = 4096;
 const ENTRY_BYTES: usize = 256 * 1024;
 const PAGE_BYTES: usize = 1024 * 1024;
 
@@ -40,7 +42,7 @@ struct ByteBudgets {
 impl ByteBudgets {
     const DEFAULT: Self = Self {
         skill: MAX_SKILL_BYTES,
-        stored: 64 * 1024 * 1024,
+        stored: MAX_STORED_BYTES,
         metadata: 8 * 1024 * 1024,
     };
 }
@@ -382,7 +384,7 @@ impl SkillCatalog {
                 }
                 previous.clone()
             } else {
-                if self.files.len() == 4096 {
+                if self.files.len() == MAX_STORED_FILES {
                     return Err(SkillError::Limit("distinct files"));
                 }
                 self.raw_bytes += file.bytes.len();
@@ -460,7 +462,10 @@ impl SkillCatalog {
                 let mut segments = uri[root.len() + 1..].split('/').peekable();
                 while let Some(segment) = segments.next() {
                     let child = format!("{parent}/{segment}");
-                    let mut resource = Resource::new(&child, decode(segment).unwrap_or_default());
+                    let mut resource = Resource::new(
+                        &child,
+                        resource::decode_segment(segment).unwrap_or_default(),
+                    );
                     if segments.peek().is_some() {
                         resource.mime_type = Some(resource::DIRECTORY_MIME_TYPE.into());
                     } else {
@@ -590,7 +595,7 @@ impl SkillCatalog {
                 .uri
                 .strip_prefix(uri)
                 .and_then(|rest| rest.strip_prefix('/'))
-                .and_then(decode)
+                .and_then(resource::decode_segment)
                 .is_some_and(|segment| {
                     !segment.is_empty()
                         && segment != "."
@@ -759,21 +764,6 @@ fn named<'a>(root: &str, frontmatter: &'a Value) -> Result<&'a str, SkillError> 
     Ok(name)
 }
 
-/// Decodes one percent-encoded URI path segment; `None` for malformed escapes or UTF-8.
-fn decode(segment: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(segment.len());
-    let mut input = segment.bytes();
-    while let Some(byte) = input.next() {
-        if byte == b'%' {
-            let hex = [input.next()?, input.next()?];
-            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
-        } else {
-            bytes.push(byte);
-        }
-    }
-    String::from_utf8(bytes).ok()
-}
-
 fn document_size(files: &BTreeMap<String, StoredFile>, uri: &str) -> u64 {
     files.get(uri).map_or(0, |file| file.bytes.len() as u64)
 }
@@ -833,7 +823,7 @@ fn representation(file: &SkillFile) -> (bool, String) {
     (text, mime)
 }
 
-fn canonical_root(root: &str) -> Result<String, SkillError> {
+pub(crate) fn canonical_root(root: &str) -> Result<String, SkillError> {
     resource::validate_uri(root)?;
     if !root.contains("://") || root.ends_with('/') || root.contains(['?', '#', '\\']) {
         return Err(SkillError::Address(root.into()));

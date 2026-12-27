@@ -3,7 +3,7 @@
 Skills publish workflows alongside your server's tools. A host discovers the
 workflow's metadata and file manifest, then reads `SKILL.md` and supporting
 files through resource URIs. Your program chooses and bundles the bytes; the
-library validates and serves them without opening files or executing scripts.
+core validates and serves them without opening files or executing scripts.
 
 Use this for product usage workflows. Host activation and user approval remain
 host responsibilities. Reading a file does not activate its instructions or
@@ -39,6 +39,28 @@ metadata and returns its exact content.
 The example is offline after dependencies are acquired. It does not require
 the source tree when the compiled executable runs. Its packaging test checks
 that its manifest enumerates the complete source directory.
+
+## Load a skills directory
+
+With the `files` feature, prepare a catalog directly from a directory that
+contains only skills intended for publication. For example, put a skill
+named `status` at `workflows/status/SKILL.md` and any references under
+`workflows/status/`.
+
+```rust,ignore
+let skills = canonic_mcp_kit::files::FileRoot::open("workflows")?
+    .skills("skill://acme")?;
+options.session.skills = Some(std::sync::Arc::new(skills));
+```
+
+The loader takes a snapshot at startup. Every immediate child must be a
+skill directory. Each includes all its regular files recursively. The
+loader sorts names, rejects hidden entries and links, and applies the
+[file path limits](resources.md#serve-files-from-a-directory) and normal
+manifest and byte limits. UTF-8 files without NUL bytes become text.
+Other files become binary. A malformed `SKILL.md` or inaccessible entry
+fails the entire load. Reload explicitly to pick up disk changes.
+Use explicit definitions below for custom MIME types or selective inclusion.
 
 ## Construct a catalog
 

@@ -116,7 +116,7 @@ impl Runtime {
         self.next += 1;
         let mut message = admitted.message.clone();
         message["id"] = json!(self.next);
-        let reply = match self.session.receive_value(message) {
+        let reply = match self.session.receive_with_grant(message, Some(&grant)) {
             Inbound::Tool { id, .. } => {
                 assert!(self.session.finish(&id));
                 rpc::success(admitted.id, json!({"subject": grant.subject()}))

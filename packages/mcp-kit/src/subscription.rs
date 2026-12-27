@@ -1,5 +1,8 @@
 //! Bounded subscription policy, explicit filters and consumer-owned change events.
 
+mod bus;
+pub use bus::{Bus, BusError, Delivery, MemoryBus, Registration};
+
 use crate::{Catalog, PromptCatalog, ResourceCatalog, RpcError, json, resource, rpc};
 use serde::Serialize;
 use serde_json::Value;

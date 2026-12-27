@@ -56,6 +56,8 @@ See the [example source](examples/skills.rs), or follow the
 
 ## Highlights
 
+- [Register a typed tool](docs/guides/router.md) with the `typed-tools`
+  feature to derive argument and result schemas from Rust models.
 - **Tools and content:** validated argument/result schemas, resources, templates,
   prompts, skills and optional MCP Apps.
 - **User interaction:** confirmation, structured input and URL consent, with
@@ -97,9 +99,9 @@ Skills discovery uses the modern path; legacy clients can read the bundled
 files as ordinary resources.
 
 The shared transports are newline-delimited JSON-RPC over stdio and, with the
-`http-server` feature, Streamable HTTP for `2026-07-28` only. For an
-asynchronous runtime or another transport, drive the core directly and own
-its scheduling and connection lifetime; the `http` exchange checks HTTP
+`http-server` feature, Streamable HTTP for `2026-07-28` only. Enable `tower`
+to mount a service in a Tokio application. For another transport, drive
+the core directly and own its scheduling and connection lifetime. The `http` exchange checks HTTP
 requests for your own server. See [driving the session](docs/guides/session.md)
 and [serving over HTTP](docs/guides/http.md).
 
@@ -111,6 +113,8 @@ authority by itself.
 ## Documentation
 
 - [Quick start](docs/getting-started.md) builds a server with one tool.
+- [Test a server in memory](docs/guides/testing.md) shows how to send requests
+  and observe replies without redirecting the standard streams.
 - [Stdio](docs/guides/stdio.md) and [HTTP](docs/guides/http.md) show how to run a
   driver and configure request handling.
 - [Authorization](docs/guides/authorization.md) shows how to protect HTTP access

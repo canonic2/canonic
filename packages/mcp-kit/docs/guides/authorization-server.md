@@ -142,6 +142,22 @@ sends `access_denied`.
 
 ## Clients
 
+For a fixed set of trusted Client ID Metadata Documents, use
+`oauth::ClientDocuments` as the resolver. Supply each document and any
+separate public key set from your own trusted configuration.
+
+```rust,ignore
+let mut documents = canonic_mcp_kit::oauth::ClientDocuments::default();
+documents.insert("https://desktop.example.com/client.json", &document, None)?;
+let server = server.with_resolver(std::sync::Arc::new(documents));
+```
+
+If a private-key client declares `jwks_uri`, pass `Some(&public_jwks)`
+as the last argument. Inline keys need no separate key set. The resolver
+requires exact client and key URLs, refuses duplicate clients and performs
+no network access. The server still checks its own allowed algorithms and
+grant settings for document clients.
+
 **Pre-registered.** List them in `clients`. A public client (`ClientAuth::None`)
 sends only its `client_id`. A secret-based client (`SecretBasic` or `SecretPost`)
 has a secret of at least 32 bytes, which the library keeps as a hash. It may

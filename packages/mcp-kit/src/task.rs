@@ -361,6 +361,14 @@ impl Status {
 }
 
 impl Snapshot {
+    #[cfg(feature = "task-runtime")]
+    pub(crate) fn allows_modes(&self, form: bool, url: bool) -> bool {
+        self.questions.as_ref().map_or_else(
+            || self.pending_key().is_none() || form,
+            |questions| questions.allows_modes(form, url),
+        )
+    }
+
     pub(crate) fn completed_result(&self) -> Option<&Value> {
         (self.status == Status::Completed).then(|| &self.payload["result"])
     }
@@ -747,6 +755,11 @@ fn restore_input(value: &Value, kind: Option<&Value>) -> Result<State, TaskError
 pub struct InputResponses(Value);
 
 impl InputResponses {
+    #[cfg(feature = "task-runtime")]
+    pub(crate) fn values(&self) -> &Value {
+        &self.0
+    }
+
     /// Validates the map before any consumer dispatch. Unknown keys remain opaque objects.
     ///
     /// # Errors
@@ -864,6 +877,11 @@ pub(crate) fn method(method: &str) -> bool {
 pub struct InputHistory(std::collections::BTreeSet<String>);
 
 impl InputHistory {
+    #[cfg(all(unix, feature = "durable-tasks"))]
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.0.contains(key)
+    }
+
     /// Restores bounded history and refuses duplicate or malformed keys.
     ///
     /// # Errors

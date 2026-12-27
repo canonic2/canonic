@@ -598,17 +598,27 @@ impl ResourceServer {
         if !for_us {
             return Err(invalid(Some("The token was not issued for this resource")));
         }
-        if grant
-            .expires_at
-            .is_some_and(|expires_at| expires_at <= SystemTime::now())
-        {
-            return Err(invalid(Some("The token has expired")));
-        }
+        self.check_expiry(&grant)?;
         if !Self::covers(&grant, &self.required, policy) {
             let scope = self.required.join(" ");
             return Err(self.challenge(403, Some("insufficient_scope"), None, Some(&scope)));
         }
         Ok(grant)
+    }
+
+    pub(super) fn check_expiry(&self, grant: &Grant) -> Result<(), Response> {
+        if grant
+            .expires_at
+            .is_some_and(|expiry| expiry <= SystemTime::now())
+        {
+            return Err(self.challenge(
+                401,
+                Some("invalid_token"),
+                Some("The token has expired"),
+                self.challenge_scope.as_deref(),
+            ));
+        }
+        Ok(())
     }
 
     /// Checks an admitted request against the operation's scope requirement.

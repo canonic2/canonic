@@ -75,6 +75,11 @@ impl Session {
         }
         let (method, uri) = match change {
             Change::Tools(catalog) => {
+                if self.catalog.restricted() && !catalog.restricted() {
+                    return Err(ConfigurationError(
+                        "a restricted catalog requires a visibility policy on replacement".into(),
+                    ));
+                }
                 crate::apps::validate_configuration(&catalog, self.options.apps.as_deref())?;
                 self.catalog = catalog;
                 ("notifications/tools/list_changed", None)

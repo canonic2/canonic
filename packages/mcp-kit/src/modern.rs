@@ -285,6 +285,8 @@ pub struct RequestContext {
     cache: Option<CachePolicy>,
     tasks: Option<crate::task::TaskOptions>,
     task_id: Option<String>,
+    #[cfg(feature = "task-runtime")]
+    pub(crate) producer: Option<String>,
     result_schema: Option<crate::ResultSchema>,
 }
 
@@ -374,6 +376,10 @@ impl RequestContext {
             server,
             cache: cache.map(|cache| cache_override.unwrap_or(cache)),
             tasks: tasks.cloned(),
+            #[cfg(feature = "task-runtime")]
+            producer: (method == "tools/call")
+                .then(|| params["name"].as_str().map(str::to_owned))
+                .flatten(),
             result_schema,
             task_id: crate::task::method(method)
                 .then(|| params["taskId"].as_str().map(str::to_owned))

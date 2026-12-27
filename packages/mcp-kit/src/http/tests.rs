@@ -6,6 +6,144 @@ use std::sync::Arc;
 
 const ACCEPT: &[u8] = b"application/json, text/event-stream";
 
+#[test]
+fn host_policy_is_independent_of_origin_and_checks_absolute_targets() {
+    let endpoint = endpoint()
+        .with_policy(EndpointPolicy {
+            allowed_hosts: vec!["ACME.test:9000".into(), "[::1]".into()],
+            ..EndpointPolicy::default()
+        })
+        .unwrap();
+    let request = |target, extra: &[(&str, &[u8])]| {
+        endpoint.check_head(&RequestHead {
+            method: "POST",
+            target,
+            headers: &headers("tools/list", extra),
+        })
+    };
+    let host = ("Host", b"acme.test:9000".as_slice());
+    request("/mcp", &[host]).unwrap();
+    request("https://acme.test:9000/mcp", &[host]).unwrap();
+    request("/mcp", &[("Host", b"[::1]")]).unwrap();
+    for failure in [
+        request("/mcp", &[]),
+        request("/mcp", &[host, host]),
+        request("/mcp", &[("Host", b"acme.test")]),
+        request("/mcp", &[("X-Forwarded-Host", host.1)]),
+        request("/mcp", &[host, ("Origin", b"https://evil.example")]),
+        request("https://other.test/mcp", &[host]),
+    ] {
+        assert_eq!(failure.unwrap_err().status, 403);
+    }
+}
+
+#[test]
+fn cors_preflight_is_explicit_and_scoped_to_post_and_known_headers() {
+    let enabled = endpoint()
+        .with_policy(EndpointPolicy {
+            cors: true,
+            ..EndpointPolicy::default()
+        })
+        .unwrap();
+    let preflight = |endpoint: &Endpoint, target, method: &[u8], requested: &[u8]| {
+        endpoint
+            .check_head(&RequestHead {
+                method: "OPTIONS",
+                target,
+                headers: &[
+                    ("Origin", b"https://app.example.com"),
+                    ("Access-Control-Request-Method", method),
+                    ("Access-Control-Request-Headers", requested),
+                ],
+            })
+            .unwrap_err()
+    };
+    assert_eq!(
+        preflight(&endpoint(), "/mcp", b"POST", b"content-type").status,
+        405
+    );
+    assert_eq!(
+        preflight(&enabled, "/other", b"POST", b"content-type").status,
+        404
+    );
+    assert_eq!(
+        preflight(&enabled, "/mcp", b"DELETE", b"content-type").status,
+        403
+    );
+    assert_eq!(preflight(&enabled, "/mcp", b"POST", b"X-Other").status, 403);
+    let ok = preflight(
+        &enabled,
+        "/mcp",
+        b"POST",
+        b"authorization, Content-Type, Mcp-Param-Region",
+    );
+    assert_eq!(ok.status, 204);
+    assert_eq!(ok.body, Vec::<u8>::new());
+    assert!(
+        ok.headers
+            .iter()
+            .any(|(k, v)| *k == "Access-Control-Allow-Methods" && v == "POST")
+    );
+}
+
+#[test]
+fn anonymous_exception_requires_matching_request_headers_and_body() {
+    let server = ResourceServer::new(ResourceOptions::new(
+        "https://acme.test/mcp",
+        vec!["https://login.acme.test".into()],
+    ))
+    .unwrap();
+    let endpoint = Endpoint::new(EndpointOptions {
+        authorization: Some(server),
+        ..EndpointOptions::default()
+    })
+    .unwrap()
+    .with_policy(EndpointPolicy {
+        public: vec![PublicOperation::Tool("public".into())],
+        ..EndpointPolicy::default()
+    })
+    .unwrap();
+    let fields = headers("tools/call", &[(NAME_HEADER, b"public")]);
+    let head = RequestHead {
+        method: "POST",
+        target: "/mcp",
+        headers: &fields,
+    };
+    assert!(endpoint.bearer(&head).unwrap().is_none());
+    let valid = body(json!(1), "tools/call", json!({"name":"public"}));
+    assert!(matches!(
+        endpoint.receive(&head, &valid),
+        Exchange::Request(_)
+    ));
+    let hidden = body(json!(1), "tools/call", json!({"name":"hidden"}));
+    assert_eq!(refusal(&endpoint.receive(&head, &hidden)).0, 400);
+    let forged =
+        serde_json::to_vec(&rpc::notification("notifications/changed", json!({}))).unwrap();
+    assert_eq!(refusal(&endpoint.receive(&head, &forged)).0, 401);
+    let query = RequestHead {
+        target: "/mcp?access_token=ignored",
+        ..head
+    };
+    assert_eq!(endpoint.check_head(&query).unwrap_err().status, 400);
+    let fields = headers(
+        "tools/call",
+        &[
+            (NAME_HEADER, b"public"),
+            ("Authorization", b"Basic invalid"),
+        ],
+    );
+    assert_eq!(
+        endpoint
+            .check_head(&RequestHead {
+                headers: &fields,
+                ..head
+            })
+            .unwrap_err()
+            .status,
+        400
+    );
+}
+
 fn endpoint() -> Endpoint {
     Endpoint::new(EndpointOptions {
         allowed_origins: vec!["https://app.example.com".to_owned()],

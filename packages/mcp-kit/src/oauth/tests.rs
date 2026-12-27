@@ -4,6 +4,7 @@
 use super::*;
 use crate::http::{RequestHead, ResourceOptions};
 
+mod access;
 pub(super) mod assertions;
 pub(super) mod client_assertions;
 use std::{

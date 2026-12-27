@@ -10,9 +10,11 @@ use std::collections::HashMap;
 mod headers;
 mod pagination;
 pub mod preview;
+mod visibility;
 pub use headers::MAX_PARAMETER_HEADERS;
 pub(crate) use headers::{Kind as ParameterKind, ParameterHeader};
 pub use pagination::{MAX_CURSOR_BYTES, PAGE_SIZE};
+pub use visibility::{ToolView, Visibility};
 
 /// The longest tool name, in bytes.
 pub const MAX_NAME_BYTES: usize = 128;
@@ -188,6 +190,7 @@ pub struct Catalog {
     headers: Vec<Vec<ParameterHeader>>,
     outputs: Vec<ResultSchema>,
     pages: pagination::Pages,
+    policy: Option<visibility::Policy>,
     /// Whether each tool's effective approval asks the user.
     asks: Vec<bool>,
 }
@@ -288,6 +291,7 @@ impl Catalog {
             headers,
             outputs,
             pages,
+            policy: None,
             asks,
         })
     }
@@ -347,6 +351,16 @@ impl Catalog {
         self.names.get(name).map(|index| &self.tools[*index])
     }
 
+    /// SHA-256 of one published tool as compact JSON with recursively sorted
+    /// object keys. Array order matters. Server-only approval, callback,
+    /// injected values and unrelated catalog entries are excluded.
+    #[must_use]
+    pub fn fingerprint(&self, name: &str) -> Option<String> {
+        let mut document = serde_json::to_value(self.get(name)?).ok()?;
+        document.sort_all_objects();
+        Some(pagination::digest(&document))
+    }
+
     /// The tools in publication order.
     #[must_use]
     pub fn tools(&self) -> &[Tool] {
@@ -381,15 +395,7 @@ impl Catalog {
         protocol_version: &str,
         apps: bool,
     ) -> Result<Value, RpcError> {
-        self.pages.page(
-            self,
-            params,
-            protocol_version,
-            apps && matches!(
-                protocol_version,
-                crate::LATEST_PROTOCOL_VERSION | crate::modern::PROTOCOL_VERSION
-            ),
-        )
+        self.view(protocol_version, apps, None)?.list_page(params)
     }
 
     /// Captures an immutable output contract for ordinary calls and durable task settlement.
@@ -539,7 +545,7 @@ impl ResultSchema {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME_BYTES
         && name

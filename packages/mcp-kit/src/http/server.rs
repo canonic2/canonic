@@ -7,11 +7,14 @@
 //! never writes to a socket. Each POST is independent; the dispatcher gives every
 //! admitted request a server-unique ID and restores the client's ID in replies.
 
+mod admission;
 mod connection;
+#[cfg(feature = "tower")]
+pub mod tower;
 
 use super::{
-    Admitted, Endpoint, EndpointOptions, Grant, ResourceServer, Response, ScopePolicy,
-    TokenVerifier,
+    Admitted, Endpoint, EndpointOptions, EndpointPolicy, Grant, ResourceServer, Response,
+    ScopePolicy, TokenVerifier,
 };
 use crate::{
     json,
@@ -157,7 +160,7 @@ pub struct Shutdown(Arc<ShutdownState>);
 #[derive(Debug, Default)]
 struct ShutdownState {
     requested: AtomicBool,
-    wake: Mutex<Option<(SocketAddr, Wakeup)>>,
+    wake: Mutex<Option<(Option<SocketAddr>, Wakeup)>>,
 }
 
 impl Shutdown {
@@ -179,7 +182,9 @@ impl Shutdown {
         if let Some((address, dispatcher)) = wake {
             dispatcher.wake();
             // A blocking accept returns for this connection and sees the request.
-            let _ = TcpStream::connect_timeout(&address, Duration::from_secs(1));
+            if let Some(address) = address {
+                let _ = TcpStream::connect_timeout(&address, Duration::from_secs(1));
+            }
         }
     }
 
@@ -215,88 +220,168 @@ pub fn serve<H: Handler>(
     options: &Options,
     shutdown: &Shutdown,
 ) -> Result<(), ServeError> {
-    validate(http, options)?;
-    let endpoint = Endpoint::new(EndpointOptions {
-        path: http.path.clone(),
-        allowed_origins: http.allowed_origins.clone(),
-        max_body_bytes: options.session.max_message_bytes,
-        authorization: http
-            .authorization
-            .as_ref()
-            .map(|authorization| authorization.resource.clone()),
-    })?;
-    let mut session_options = options.session.clone();
-    session_options.legacy_protocols = false;
-    let session = Session::try_new(catalog, session_options)?;
+    serve_with_policy(
+        handler,
+        catalog,
+        listener,
+        http,
+        options,
+        shutdown,
+        EndpointPolicy::default(),
+    )
+}
+
+/// Runs [`serve`] with optional Host, browser and public-operation policies.
+///
+/// # Errors
+/// Refuses inconsistent policies before starting the server. Other failures
+/// are the same as [`serve`].
+pub fn serve_with_policy<H: Handler>(
+    handler: Arc<H>,
+    catalog: Arc<Catalog>,
+    listener: TcpListener,
+    http: &HttpOptions,
+    options: &Options,
+    shutdown: &Shutdown,
+    policy: EndpointPolicy,
+) -> Result<(), ServeError> {
     let address = listener.local_addr().map_err(ServeError::Input)?;
-    let dispatcher = Wakeup::current();
-    let scheduler =
-        Scheduler::start_with_catalog(&handler, options, dispatcher.clone(), session.catalog())?;
-    let (events_sender, events) = mpsc::sync_channel(2 * http.max_connections + 1);
-    let shared = Arc::new(Shared {
-        endpoint,
-        verifier: http
-            .authorization
-            .as_ref()
-            .map(|authorization| Arc::clone(&authorization.verifier)),
-        policy: http
-            .authorization
-            .as_ref()
-            .and_then(|authorization| authorization.policy.clone()),
-        #[cfg(feature = "authorization-server")]
-        oauth: http.authorization_server.clone(),
-        notifications: options
-            .session
-            .extension_notifications
-            .iter()
-            .cloned()
-            .collect(),
-        events: events_sender,
-        dispatcher: dispatcher.clone(),
-        next_id: AtomicU64::new(1),
-        live: AtomicUsize::new(0),
-        max_connections: http.max_connections,
-        read_timeout: http.read_timeout,
-        write_timeout: http.write_timeout,
-        keep_alive: http.keep_alive,
-    });
-    *shutdown
-        .0
-        .wake
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some((wake_address(address), dispatcher));
+    let driver = Driver::start(
+        handler,
+        catalog,
+        http,
+        options,
+        policy,
+        shutdown,
+        Some(address),
+    )?;
     let accepting = {
-        let shared = Arc::clone(&shared);
+        let shared = Arc::clone(&driver.shared);
         let shutdown = shutdown.clone();
         thread::Builder::new()
             .name("mcp-http-accept".into())
             .spawn(move || accept(&listener, &shared, &shutdown))
             .map_err(ServeError::Spawn)?
     };
-    let mut server = Dispatcher {
-        handler,
-        session,
-        scheduler,
-        changes: None,
-        pending: HashMap::new(),
-        limit: options.max_output_bytes,
-        stopping: false,
-        error: None,
-    };
-    if options.session.subscriptions.is_some() {
-        let (sender, receiver) = stdio::change_channel(&options.session, shared.dispatcher.clone());
-        server.changes = Some(receiver);
-        server.handler.connected(sender);
-    }
-    server.run(&events, &shared, shutdown);
-    server.changes = None;
-    server.scheduler.shutdown();
-    shutdown.shutdown();
+    let result = driver.run(shutdown);
     let _ = accepting.join();
-    server
-        .error
-        .map_or(Ok(()), |error| Err(error.into()))
-        .and(server.scheduler.finish_process())
+    result
+}
+
+/// A dispatcher and scheduler bound to their owning thread, shared by the
+/// socket listener and the optional Tower service.
+struct Driver<H> {
+    shared: Arc<Shared>,
+    events: Receiver<Event>,
+    server: Dispatcher<H>,
+}
+
+impl<H: Handler> Driver<H> {
+    fn start(
+        handler: Arc<H>,
+        catalog: Arc<Catalog>,
+        http: &HttpOptions,
+        options: &Options,
+        policy: EndpointPolicy,
+        shutdown: &Shutdown,
+        address: Option<SocketAddr>,
+    ) -> Result<Self, ServeError> {
+        validate(http, options)?;
+        let endpoint = Endpoint::new(EndpointOptions {
+            path: http.path.clone(),
+            allowed_origins: http.allowed_origins.clone(),
+            max_body_bytes: options.session.max_message_bytes,
+            authorization: http
+                .authorization
+                .as_ref()
+                .map(|authorization| authorization.resource.clone()),
+        })?
+        .with_policy(policy)
+        .map_err(|error| crate::ConfigurationError(error.to_string()))?;
+        let mut session_options = options.session.clone();
+        session_options.legacy_protocols = false;
+        let session = Session::try_new(catalog, session_options)?;
+        let dispatcher = Wakeup::current();
+        let scheduler = Scheduler::start_with_catalog(
+            &handler,
+            options,
+            dispatcher.clone(),
+            session.catalog(),
+        )?;
+        let (events_sender, events) = mpsc::sync_channel(2 * http.max_connections + 1);
+        let shared = Arc::new(Shared {
+            endpoint,
+            verifier: http
+                .authorization
+                .as_ref()
+                .map(|authorization| Arc::clone(&authorization.verifier)),
+            policy: http
+                .authorization
+                .as_ref()
+                .and_then(|authorization| authorization.policy.clone()),
+            #[cfg(feature = "authorization-server")]
+            oauth: http.authorization_server.clone(),
+            notifications: options
+                .session
+                .extension_notifications
+                .iter()
+                .cloned()
+                .collect(),
+            events: events_sender,
+            dispatcher: dispatcher.clone(),
+            next_id: AtomicU64::new(1),
+            live: AtomicUsize::new(0),
+            #[cfg(feature = "tower")]
+            cancelled: AtomicBool::new(false),
+            max_connections: http.max_connections,
+            read_timeout: http.read_timeout,
+            write_timeout: http.write_timeout,
+            keep_alive: http.keep_alive,
+        });
+        *shutdown
+            .0
+            .wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some((address.map(wake_address), dispatcher));
+        let mut server = Dispatcher {
+            handler,
+            session,
+            scheduler,
+            changes: None,
+            pending: HashMap::new(),
+            limit: options.max_output_bytes,
+            stopping: false,
+            error: None,
+        };
+        if options.session.subscriptions.is_some() {
+            let (sender, receiver) =
+                stdio::change_channel(&options.session, shared.dispatcher.clone());
+            server.changes = Some(receiver);
+            server.handler.connected(sender);
+        }
+        Ok(Self {
+            shared,
+            events,
+            server,
+        })
+    }
+
+    fn run(self, shutdown: &Shutdown) -> Result<(), ServeError> {
+        let Self {
+            shared,
+            events,
+            mut server,
+        } = self;
+        server.run(&events, &shared, shutdown);
+        server.changes = None;
+        server.scheduler.shutdown();
+        shutdown.shutdown();
+        server
+            .error
+            .map_or(Ok(()), |error| Err(error.into()))
+            .and(server.scheduler.finish_process())
+    }
 }
 
 fn validate(http: &HttpOptions, options: &Options) -> Result<(), ServeError> {
@@ -374,6 +459,8 @@ struct Shared {
     dispatcher: Wakeup,
     next_id: AtomicU64,
     live: AtomicUsize,
+    #[cfg(feature = "tower")]
+    cancelled: AtomicBool,
     max_connections: usize,
     read_timeout: Duration,
     write_timeout: Duration,
@@ -467,11 +554,34 @@ enum Last {
     Response(Response),
 }
 
+impl Last {
+    // An error before the first stream event keeps its original HTTP status.
+    fn keeps_status(&self) -> bool {
+        match self {
+            Self::Response(_) => true,
+            Self::Reply(_, Some(code)) => super::status_for(*code) != 200,
+            _ => false,
+        }
+    }
+
+    fn into_response(self) -> (Response, Option<stdio::PendingInput>) {
+        match self {
+            Self::Reply(bytes, code) => (Response::reply(bytes, code), None),
+            Self::Interim(bytes, interim) => (Response::reply(bytes, None), Some(interim)),
+            Self::Response(response) => (response, None),
+        }
+    }
+}
+
 /// The dispatcher's bounded handoff to one connection thread.
 #[derive(Default)]
 struct Mailbox {
     state: Mutex<MailboxState>,
     ready: Condvar,
+    #[cfg(feature = "tower")]
+    output: tokio::sync::Notify,
+    #[cfg(feature = "tower")]
+    cancelled: AtomicBool,
 }
 
 #[derive(Default)]
@@ -486,6 +596,12 @@ impl Mailbox {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn wake(&self) {
+        self.ready.notify_one();
+        #[cfg(feature = "tower")]
+        self.output.notify_one();
+    }
+
     /// Queues an event unless `bound` events are pending.
     fn event(&self, bytes: Vec<u8>, bound: usize) -> bool {
         let mut state = self.lock();
@@ -493,20 +609,21 @@ impl Mailbox {
             return false;
         }
         state.events.push_back(bytes);
-        self.ready.notify_one();
+        drop(state);
+        self.wake();
         true
     }
 
     /// Sets the final message; it always has room.
     fn finish(&self, last: Last) {
         self.lock().last = Some(last);
-        self.ready.notify_one();
+        self.wake();
     }
 
     /// Ends a stream without a final message.
     fn end(&self) {
         self.lock().ended = true;
-        self.ready.notify_one();
+        self.wake();
     }
 
     /// Waits for output and swaps pending events into the empty writer queue.
@@ -553,6 +670,23 @@ const REPLY_PREFIX: &[u8] = br#"{"jsonrpc":"2.0","id":"#;
 impl<H: Handler> Dispatcher<H> {
     fn run(&mut self, events: &Receiver<Event>, shared: &Shared, shutdown: &Shutdown) {
         loop {
+            #[cfg(feature = "tower")]
+            if shared.cancelled.swap(false, Ordering::AcqRel) {
+                let abandoned: Vec<_> = self
+                    .pending
+                    .iter()
+                    .filter_map(|(id, pending)| {
+                        pending
+                            .mailbox
+                            .cancelled
+                            .load(Ordering::Acquire)
+                            .then_some(*id)
+                    })
+                    .collect();
+                for id in abandoned {
+                    self.closed(id);
+                }
+            }
             let outgoing = self.scheduler.settle(&mut self.session);
             self.deliver(outgoing);
             if !self.stopping {
@@ -633,6 +767,10 @@ impl<H: Handler> Dispatcher<H> {
         mut pending: Pending,
         scopes: Result<(), Response>,
     ) {
+        #[cfg(feature = "tower")]
+        if pending.mailbox.cancelled.load(Ordering::Acquire) {
+            return;
+        }
         if self.stopping {
             let error = RpcError::new(rpc::REQUEST_CANCELLED, "Server is shutting down");
             let reply = serde_json::to_vec(&rpc::failure(admitted.id, &error)).unwrap_or_default();
@@ -650,8 +788,10 @@ impl<H: Handler> Dispatcher<H> {
         } = admitted;
         message["id"] = json!(id);
         pending.client = client;
+        let inbound = self
+            .session
+            .receive_with_grant(message, pending.grant.as_deref());
         self.pending.insert(id, pending);
-        let inbound = self.session.receive_value(message);
         if let (
             Err(response),
             Inbound::Tool { id: key, .. } | Inbound::InvalidArguments { id: key, .. },
