@@ -14,11 +14,14 @@ pub(crate) mod listeners;
 #[cfg(unix)]
 mod literals;
 mod maintenance;
+#[cfg(unix)]
+mod members;
 mod process;
 #[cfg(unix)]
 pub(crate) use check::check_configuration;
 #[cfg(unix)]
 mod provision;
+mod recreate;
 #[cfg(unix)]
 mod resolve;
 mod resources;
@@ -67,6 +70,10 @@ pub(crate) use maintenance::{
 };
 #[cfg(unix)]
 pub(crate) use maintenance::{recover_maintenance, run_maintenance};
+#[cfg(unix)]
+pub(crate) use members::Members;
+#[cfg(unix)]
+pub(crate) use recreate::Recreation;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +82,9 @@ struct Source {
     files: Vec<String>,
     cache: crate::workspaces::model::Binding,
     group: String,
+    /// Commands that complete before the group starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    commands: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +93,16 @@ pub(crate) struct Input {
     path: PathBuf,
     device: u64,
     inode: u64,
+}
+
+/// A bind source that was missing when Hub planned the group. One of the
+/// `commands` that complete before the group starts may still create it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+struct DeferredBind {
+    path: PathBuf,
+    root: PathBuf,
+    commands: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,7 +133,13 @@ pub(crate) struct Plan {
     generation: String,
     model: Value,
     inputs: Vec<Input>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    deferred: std::collections::BTreeSet<DeferredBind>,
     pub(crate) volumes: BTreeMap<String, Object>,
+    /// Members whose replacement container Hub hasn't confirmed. Readiness treats
+    /// them as absent. Set from the group's member record, never saved.
+    #[serde(skip)]
+    replacing: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -240,6 +266,26 @@ enum EngineCheck {
 }
 
 impl Plan {
+    /// `docker compose` arguments that select this group and its saved model.
+    #[cfg(unix)]
+    fn compose_args<'a>(&'a self, model: &'a Path) -> Result<Vec<&'a str>> {
+        let utf8 = |path: &'a Path, message| {
+            path.to_str()
+                .ok_or_else(|| Error::new("compose_path", message))
+        };
+        Ok(vec![
+            "compose",
+            "--project-name",
+            &self.project,
+            "--project-directory",
+            utf8(&self.directory, "project path must be UTF-8")?,
+            "--env-file",
+            "/dev/null",
+            "-f",
+            utf8(model, "plan path must be UTF-8")?,
+        ])
+    }
+
     #[cfg(unix)]
     pub(crate) fn check_managed_file(&self, member: &str, path: &str) -> Result<()> {
         super::secrets::check_compose_file(&self.model, member, path)
@@ -387,6 +433,14 @@ impl Plan {
         .map_err(|_| Error::new("compose_output", "Docker returned invalid JSON"))
     }
 
+    /// Whether an input is Hub's own copy of a file resource.
+    #[cfg(unix)]
+    fn copied(&self, input: &Input) -> bool {
+        self.snapshots
+            .as_ref()
+            .is_some_and(|copies| input.path.starts_with(&copies.path))
+    }
+
     #[cfg(unix)]
     fn verify_inputs(&self) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
@@ -398,11 +452,42 @@ impl Plan {
             {
                 return Err(Error::new(
                     "compose_input_changed",
-                    "Compose input identity changed before startup",
+                    format!(
+                        "Compose input {} was replaced before startup. Run the target again. If a command it depends on prepares this path, have it update the contents and keep the file or folder itself.",
+                        input.path.display()
+                    ),
                 ));
             }
         }
         Ok(())
+    }
+
+    /// Checks the inputs once the group's dependencies have settled, including
+    /// the bind sources planning left for their commands to create.
+    #[cfg(unix)]
+    fn verify_startup_inputs(&self) -> Result<()> {
+        self.verify_inputs()?;
+        for bind in &self.deferred {
+            resolve::input(&bind.path, &bind.root).map_err(|mut error| {
+                if error.code == "compose_input_missing" {
+                    error.message = format!(
+                        "bind source {} is missing although these commands completed: {}. Create it in one of them, or prepare it before running the Compose target.",
+                        bind.path.display(),
+                        bind.commands.join(", ")
+                    );
+                }
+                error
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Records the commands that complete before this group starts.
+    #[cfg(unix)]
+    pub(crate) fn set_preceding_commands<'a>(&mut self, commands: impl Iterator<Item = &'a str>) {
+        if let Some(source) = &mut self.source {
+            source.commands = commands.map(str::to_owned).collect();
+        }
     }
 }
 
@@ -473,7 +558,7 @@ pub(crate) fn run(
     // Refuse existing membership before granting Compose any effects. A refusal
     // at this checkpoint has no owned Docker creation to recover.
     if let Err(error) = serving(&stopped, |cancelled| {
-        plan.verify_inputs()
+        plan.verify_startup_inputs()
             .and_then(|()| resources::preflight(plan, command, cancelled))
     }) {
         inputs::cleanup(plan)?;
@@ -496,6 +581,7 @@ pub(crate) fn run(
         &serde_json::to_vec(&plan.model)
             .map_err(|_| Error::new("compose_plan", "cannot encode resolved model"))?,
     )?;
+    Members::create(directory)?;
     report.compose = Some(Receipt {
         creation_settled: true,
         sealed: true,
@@ -505,26 +591,7 @@ pub(crate) fn run(
     });
     report.phase = "provisioning".into();
     save(report)?;
-    let prefix = [
-        "compose",
-        "--project-name",
-        &plan.project,
-        "--project-directory",
-        plan.directory
-            .to_str()
-            .ok_or_else(|| Error::new("compose_path", "project path must be UTF-8"))?,
-        "--env-file",
-        "/dev/null",
-        "-f",
-    ];
-    let model_argument = |path: &Path| {
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| Error::new("compose_path", "plan path must be UTF-8"))
-    };
-    let argument = model_argument(&path)?;
-    let provision_args: Vec<_> = prefix.into_iter().chain([argument.as_str()]).collect();
-    let prepared = provision::images(plan, command, &provision_args, &path, directory, &stopped);
+    let prepared = provision::images(plan, command, &path, directory, &stopped);
     let mut invoked = false;
     let up = prepared.and_then(|()| {
         if stopped() {
@@ -538,19 +605,15 @@ pub(crate) fn run(
                 snapshot.compose_startup(project, checkout, &plan.model)
             })
             .transpose()?;
-        let managed_argument = secret_model.as_deref().map(model_argument).transpose()?;
-        let args: Vec<_> = prefix
-            .into_iter()
-            .chain([
-                managed_argument.as_deref().unwrap_or(&argument),
-                "up",
-                "--detach",
-                "--no-recreate",
-                "--no-build",
-                "--pull",
-                "never",
-            ])
-            .collect();
+        let mut args = plan.compose_args(secret_model.as_deref().unwrap_or(&path))?;
+        args.extend([
+            "up",
+            "--detach",
+            "--no-recreate",
+            "--no-build",
+            "--pull",
+            "never",
+        ]);
         let intent = report.compose.as_mut().expect("creation intent");
         intent.creation_settled = false;
         intent.sealed = false;
@@ -623,8 +686,7 @@ pub(crate) fn run(
             save(report)?;
             // Maintenance borrows this group's resources. Publish stopping first
             // so its guard cancels, then wait for verified remote completion.
-            let _maintenance = maintenance::lock_group(directory, &|| false)?;
-            maintenance::pending(directory)?;
+            let _maintenance = reserve_for_cleanup(directory, report)?;
             if let Err(error) = diagnostics::capture(plan, command, report, directory) {
                 report.issues.push(format!("Compose diagnostics: {error}"));
             }
@@ -680,20 +742,23 @@ pub(crate) fn run(
             save(report)?;
         }
         let changed = match serving(&stopped, |cancelled| {
-            if startup {
-                resources::inspect_startup(plan, command, cancelled, || {
-                    report.phase = "running".into();
-                    save(report)
-                })
-            } else {
-                resources::monitor(plan, command)
-            }
+            observe(plan, directory, cancelled, |current| {
+                if startup {
+                    resources::inspect_startup(current, command, cancelled, || {
+                        report.phase = "running".into();
+                        save(report)
+                    })
+                } else {
+                    resources::monitor(current, command)
+                }
+            })
         }) {
-            Ok((mut receipt, healthy)) => {
-                let previous = report.compose.as_ref().expect("creation receipt");
+            Ok((members, mut receipt, healthy)) => {
+                let previous = report.compose.as_mut().expect("creation receipt");
+                members.admit(previous);
                 retain(&mut receipt, previous)?;
                 receipt.sealed |= receipt.creation_settled;
-                let changed = &receipt != previous || report.healthy != Some(healthy);
+                let changed = receipt != *previous || report.healthy != Some(healthy);
                 report.compose = Some(receipt);
                 report.healthy = Some(healthy);
                 startup &= !healthy;
@@ -743,6 +808,40 @@ pub(crate) fn run(
         pause(interval, &|| {
             stopped() || directory.join(OBSERVE_REQUEST).exists()
         });
+    }
+}
+
+/// How long a failed observation is repeated while a member lacks its replacement.
+/// One observation takes several Docker calls, so a container removed or created
+/// between them fails it, on a busy machine more than once in a row.
+#[cfg(unix)]
+const RECREATION_OVERLAP: Duration = Duration::from_secs(30);
+
+/// Observes the group with its members' current settings. An observation made while
+/// a member was being recreated mixes two states, so it is discarded and repeated.
+#[cfg(unix)]
+fn observe(
+    plan: &Plan,
+    directory: &Path,
+    cancelled: &dyn Fn() -> bool,
+    mut inspect: impl FnMut(&Plan) -> Result<(Receipt, bool)>,
+) -> Result<(Members, Receipt, bool)> {
+    let started = Instant::now();
+    loop {
+        let members = Members::load(directory)?;
+        let observed = inspect(&members.apply(plan));
+        if Members::load(directory)? != members {
+            continue;
+        }
+        if observed.is_err()
+            && members.recreating()
+            && !cancelled()
+            && started.elapsed() < RECREATION_OVERLAP
+        {
+            pause(POLL_FAST, &cancelled);
+            continue;
+        }
+        return observed.map(|(receipt, healthy)| (members, receipt, healthy));
     }
 }
 
@@ -893,16 +992,39 @@ fn retain(current: &mut Receipt, previous: &Receipt) -> Result<()> {
     Ok(())
 }
 
+/// Merges the manager's saved receipts into the report in the group's `directory`.
+/// Either can predate a member's recreation, so both follow it first. Cleanup can also
+/// have taken in a replacement that recreation never confirmed.
 #[cfg(unix)]
-pub(crate) fn retain_report(current: &mut Report, previous: Option<&Report>) -> Result<()> {
+pub(crate) fn retain_report(
+    current: &mut Report,
+    previous: Option<&Report>,
+    directory: &Path,
+) -> Result<()> {
     if let Some(previous) = previous.and_then(|r| r.compose.as_ref()) {
+        let members = Members::load(directory)?;
+        let mut previous = previous.clone();
+        members.admit_for_cleanup(&mut previous);
         let current = current.compose.get_or_insert_with(|| Receipt {
             engine: previous.engine.clone(),
             ..Receipt::default()
         });
-        retain(current, previous)?;
+        members.admit(current);
+        retain(current, &previous)?;
     }
     Ok(())
+}
+
+/// Waits for the group's member operations to settle and points the report's receipt
+/// at its current containers. Cleanup holds the returned lock until it finishes.
+#[cfg(unix)]
+fn reserve_for_cleanup(directory: &Path, report: &mut Report) -> Result<std::fs::File> {
+    let lock = maintenance::lock_group(directory, &|| false)?;
+    maintenance::pending(directory)?;
+    if let Some(receipt) = &mut report.compose {
+        Members::load(directory)?.admit_for_cleanup(receipt);
+    }
+    Ok(lock)
 }
 
 /// Removes a generation's exact Compose objects after manager or guard loss.
@@ -917,8 +1039,7 @@ pub(crate) fn recover(
     directory: &Path,
     settle: bool,
 ) -> Result<()> {
-    let _maintenance = maintenance::lock_group(directory, &|| false)?;
-    maintenance::pending(directory)?;
+    let _maintenance = reserve_for_cleanup(directory, report)?;
     let command = resources::recovery_command(plan, command, checkout)?;
     if report
         .compose
@@ -1053,10 +1174,11 @@ pub(crate) fn retain_volumes<'a>(
     Err(error)
 }
 
-/// Compares a live generation by the volumes it was admitted with. Volumes it
-/// created since then are its own results, not changed launch inputs.
+/// Compares a live generation by the volumes and bind sources it was admitted
+/// with. Volumes it created since then, and bind sources its dependency
+/// commands created, are results of that launch, not changed inputs.
 #[cfg(unix)]
-pub(crate) fn keep_admitted_volumes(
+pub(crate) fn keep_admitted_results(
     plan: &mut super::process::model::Plan,
     admitted: &super::process::model::Plan,
 ) {
@@ -1065,6 +1187,13 @@ pub(crate) fn keep_admitted_volumes(
             && let Some(saved) = admitted.services.get(name).and_then(|s| s.compose.as_ref())
         {
             compose.volumes.clone_from(&saved.volumes);
+            for bind in &saved.deferred {
+                let pinned = compose.inputs.len();
+                compose.inputs.retain(|input| input.path != bind.path);
+                if compose.inputs.len() < pinned {
+                    compose.deferred.insert(bind.clone());
+                }
+            }
         }
     }
 }

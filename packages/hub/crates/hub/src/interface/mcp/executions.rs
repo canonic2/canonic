@@ -433,6 +433,18 @@ pub(super) fn restart(root: &Path, arguments: &Value, context: &Context) -> Valu
     exec_inner(root, arguments, context, "restart")
 }
 
+pub(super) fn recreate(root: &Path, arguments: &Value, context: &Context) -> Value {
+    #[cfg(unix)]
+    {
+        exec_inner(root, arguments, context, "recreate")
+    }
+    #[cfg(windows)]
+    {
+        let _ = (root, arguments, context);
+        unsupported()
+    }
+}
+
 pub(super) fn control(root: &Path, arguments: &Value, context: &Context, resume: bool) -> Value {
     #[cfg(unix)]
     {
@@ -480,7 +492,7 @@ fn container_command(
             Ok(member) => Some(member),
             Err(error) => return Err(envelopes::workspace_error(&error)),
         }
-    } else if operation == "restart"
+    } else if matches!(operation, "restart" | "recreate")
         || arguments.get("target").is_some()
         || arguments.get("service").is_some()
     {
@@ -495,12 +507,14 @@ fn container_command(
         Some(crate::execution::compose::MemberRequest {
             target,
             service: Some(service),
-            steps: vec![if operation == "restart" {
-                crate::execution::compose::MemberStep::Restart {
-                    wait_ready: arguments["wait_ready"] == true,
-                }
-            } else {
-                crate::execution::compose::MemberStep::Exec(get.strings("command"))
+            steps: vec![match operation {
+                "restart" => crate::execution::compose::MemberStep::Restart {
+                    wait_ready: get.flag("wait_ready"),
+                },
+                "recreate" => crate::execution::compose::MemberStep::Recreate {
+                    wait_ready: get.flag("wait_ready"),
+                },
+                _ => crate::execution::compose::MemberStep::Exec(get.strings("command")),
             }],
         })
     } else {

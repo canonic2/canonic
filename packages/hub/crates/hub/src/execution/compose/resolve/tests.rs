@@ -24,6 +24,8 @@ fn fixture(root: &Path) -> (Plan, Command, Service) {
         owner: "fixture-owner".into(),
         generation: "fixture-generation".into(),
         inputs: Vec::new(),
+        deferred: BTreeSet::new(),
+        replacing: BTreeSet::new(),
         volumes: BTreeMap::new(),
         model: json!({"name":"hub_fixture","services":{"db":{"image":"busybox:1.37.0","healthcheck":{"test":["CMD","true"]}}},"networks":{"default":{"name":"hub_fixture_default","ipam":{}}},"volumes":{}}),
     };
@@ -118,6 +120,38 @@ fn container_hardening_survives_compose_validation() {
             .message
             .contains("privileged containers ignore capability drops")
     );
+}
+
+#[test]
+fn literal_hostnames_are_frozen_and_other_forms_say_what_is_accepted() {
+    let root = TempDir::new_in("/private/tmp").unwrap();
+    let (base, command, service) = fixture(root.path());
+    let longest = "a".repeat(63);
+    for name in ["db", "DB-1.acme.example", longest.as_str()] {
+        let mut plan = base.clone();
+        plan.model["services"]["db"]["hostname"] = json!(name);
+        validate(&mut plan, &command, &service, &BTreeMap::new()).unwrap();
+        assert_eq!(plan.model["services"]["db"]["hostname"], name);
+    }
+    for value in [
+        json!(""),
+        json!("db."),
+        json!("-db"),
+        json!("db-"),
+        json!("db_1"),
+        json!("$${NAME}"),
+        json!("{{.Node.Hostname}}"),
+        json!("a".repeat(64)),
+        json!(["db"]),
+        Value::Null,
+    ] {
+        let mut plan = base.clone();
+        plan.model["services"]["db"]["hostname"] = value.clone();
+        let error = validate(&mut plan, &command, &service, &BTreeMap::new()).unwrap_err();
+        assert_eq!(error.code, "compose_unsupported", "{value}");
+        assert!(error.message.contains("services/db/hostname"));
+        assert!(error.message.contains("literal hostname"));
+    }
 }
 
 #[test]
@@ -250,6 +284,7 @@ fn lenient_and_relaxed_report_each_overridable_effect_and_keep_hard_refusals() {
         &mut plan.clone(),
         &command,
         &service,
+        &[],
         &BTreeMap::new(),
         Some(&mut warnings),
     )
@@ -636,6 +671,76 @@ fn missing_bind_reports_the_source_and_service() {
     assert_eq!(error.context["path"], json!(source));
     assert_eq!(error.context["field"], "services/db/volumes/bind/source");
     assert!(error.message.contains("Prepare this path in the workspace"));
+}
+
+#[test]
+fn a_missing_bind_waits_for_the_commands_that_complete_before_the_group() {
+    use std::os::unix::fs::symlink;
+    let root = TempDir::new_in("/private/tmp").unwrap();
+    let outside = TempDir::new_in("/private/tmp").unwrap();
+    let (base, command, mut service) = fixture(root.path());
+    let commands = ["prepare".to_owned(), "deps".to_owned()];
+    let bind = |source: &Path| {
+        let mut plan = base.clone();
+        let mount = json!({"type":"bind","source":source,"target":"/app/deps","read_only":true});
+        plan.model["services"]["db"]["volumes"] = json!([mount]);
+        plan.model["services"]["web"] = json!({"image":"busybox:1.37.0","volumes":[mount]});
+        plan
+    };
+    let source = root.join("prepared/deps");
+    let mut plan = bind(&source);
+    let mut warnings = BTreeSet::new();
+    validate_model(
+        &mut plan,
+        &command,
+        &service,
+        &commands,
+        &BTreeMap::new(),
+        Some(&mut warnings),
+    )
+    .unwrap();
+    assert_eq!(plan.inputs.len(), 0);
+    assert_eq!(plan.deferred.len(), 1, "both members share one source");
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains(source.to_str().unwrap())
+                && warning.contains("prepare, deps"))
+    );
+    // Planning can finish without the source; startup cannot.
+    plan.verify_inputs().unwrap();
+    let error = plan.verify_startup_inputs().unwrap_err();
+    assert_eq!(error.code, "compose_input_missing");
+    assert!(error.message.contains("prepare, deps"), "{error}");
+    std::fs::create_dir(root.join("prepared")).unwrap();
+    symlink(outside.path(), &source).unwrap();
+    assert_eq!(
+        plan.verify_startup_inputs().unwrap_err().code,
+        "compose_path"
+    );
+    std::fs::remove_file(&source).unwrap();
+    std::fs::create_dir(&source).unwrap();
+    plan.verify_startup_inputs().unwrap();
+
+    // No command can make these acceptable, so planning still refuses them.
+    symlink(outside.path(), root.join("link")).unwrap();
+    service.allow_external_binds = vec![outside.path().to_string_lossy().into()];
+    for (source, code) in [
+        (root.join("link/deps"), "compose_path"),
+        (outside.join("deps"), "compose_input_missing"),
+    ] {
+        let error = validate_model(
+            &mut bind(&source),
+            &command,
+            &service,
+            &commands,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, code, "{error}");
+        assert_eq!(error.context["path"], json!(source));
+    }
 }
 
 #[test]

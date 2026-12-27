@@ -759,6 +759,26 @@ pub enum ProcessCommand {
         #[arg(long)]
         request_id: Option<String>,
     },
+    /// Replace one owned Compose container with one that has the current configuration.
+    Recreate {
+        #[arg(short = 'w', long)]
+        workspace: Option<String>,
+        #[arg(long)]
+        execution: String,
+        #[arg(long)]
+        target: String,
+        /// Internal Compose service name.
+        #[arg(long)]
+        service: String,
+        /// Wait for the new container's health check to pass.
+        #[arg(long)]
+        wait_ready: bool,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// Retry identity: 32 lowercase hex digits. Repeating it returns the same recreation.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
     /// Stop one or more workspaces' executions, or exact executions, retaining checkout and data.
     Stop {
         /// Workspace ID, name or project#workspace; repeat for several. Defaults to the current checkout.
@@ -1611,6 +1631,20 @@ mod tests {
                 wait_ready: true,
                 ..
             }
+        ));
+        let recreate = [
+            "hub",
+            "process",
+            "recreate",
+            "--execution",
+            "e",
+            "--target",
+            "stack",
+        ];
+        assert!(Cli::try_parse_from(recreate).is_err());
+        assert!(matches!(
+            process(Cli::try_parse_from([&recreate[..], &["--service", "api"]].concat()).unwrap()),
+            ProcessCommand::Recreate { wait_ready: false, service, .. } if service == "api"
         ));
     }
     use clap::Parser;

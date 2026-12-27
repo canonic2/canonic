@@ -678,25 +678,32 @@ impl Server {
                     json!({ "terminal_command": command, "requires_user": true }),
                 )
             }
-            "process_exec" | "process_run" | "process_restart" | "process_pause"
-            | "process_resume" | "process_stop" => match Self::state_root(&base) {
-                Err(envelope) => envelope,
-                Ok(root) if name == "process_exec" => executions::exec(&root, arguments, context),
-                Ok(root) if name == "process_run" => executions::run(
-                    &self.owners,
-                    &root,
-                    arguments,
-                    context,
-                    self.worker.as_deref().map(update::Native::manager_image),
-                ),
-                Ok(root) if name == "process_restart" => {
-                    executions::restart(&root, arguments, context)
+            "process_exec" | "process_run" | "process_restart" | "process_recreate"
+            | "process_pause" | "process_resume" | "process_stop" => {
+                match Self::state_root(&base) {
+                    Err(envelope) => envelope,
+                    Ok(root) if name == "process_exec" => {
+                        executions::exec(&root, arguments, context)
+                    }
+                    Ok(root) if name == "process_run" => executions::run(
+                        &self.owners,
+                        &root,
+                        arguments,
+                        context,
+                        self.worker.as_deref().map(update::Native::manager_image),
+                    ),
+                    Ok(root) if name == "process_restart" => {
+                        executions::restart(&root, arguments, context)
+                    }
+                    Ok(root) if name == "process_recreate" => {
+                        executions::recreate(&root, arguments, context)
+                    }
+                    Ok(root) if matches!(name, "process_pause" | "process_resume") => {
+                        executions::control(&root, arguments, context, name == "process_resume")
+                    }
+                    Ok(root) => return self.stop(base, root, arguments, public, context),
                 }
-                Ok(root) if matches!(name, "process_pause" | "process_resume") => {
-                    executions::control(&root, arguments, context, name == "process_resume")
-                }
-                Ok(root) => return self.stop(base, root, arguments, public, context),
-            },
+            }
             _ => {
                 let Some(command) = commands::command(name, arguments) else {
                     let envelope = if name == "report_list" {
@@ -1141,6 +1148,7 @@ fn admission(name: &str, arguments: &Value) -> Admission {
         "process_run"
         | "process_exec"
         | "process_restart"
+        | "process_recreate"
         | "process_pause"
         | "process_resume"
         | "plugin_check"

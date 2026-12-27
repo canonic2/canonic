@@ -224,6 +224,7 @@ pub(super) fn workspace(
         "process_run",
         "process_exec",
         "process_restart",
+        "process_recreate",
         "process_pause",
         "process_resume",
         "process_stats",

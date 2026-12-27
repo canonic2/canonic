@@ -115,7 +115,17 @@ pub(crate) fn execution_identity(
                 .map(|node| (target.clone(), node.kind))
         })
         .collect();
-    json!({"argv_digest":argv_digest,"operation_digest":command.and_then(|node| node.maintenance.as_ref()).and_then(|maintenance| crate::execution::process::digest(maintenance).ok()),"root_kinds":kinds})
+    json!({"argv_digest":argv_digest,"operation_digest":command.and_then(|node| node.maintenance.as_ref()).and_then(operation_digest),"root_kinds":kinds})
+}
+
+/// Identifies a container operation without the settings a recreation applies,
+/// which can hold private values.
+fn operation_digest(operation: &crate::execution::compose::Maintenance) -> Option<String> {
+    crate::execution::process::digest(&crate::execution::compose::Maintenance {
+        recreation: None,
+        ..operation.clone()
+    })
+    .ok()
 }
 
 fn member_argv_digest(steps: &[crate::execution::compose::MemberStep]) -> Option<String> {
@@ -975,7 +985,7 @@ mod tests {
 
     #[test]
     fn container_invocation_digests_hash_literal_argv_and_controls_have_no_argv() {
-        use crate::execution::compose::MemberStep::{Exec, Pause, Restart, Resume};
+        use crate::execution::compose::MemberStep::{Exec, Pause, Recreate, Restart, Resume};
         let argv = vec!["curl".into(), "http://127.0.0.1:3701".into()];
         assert_eq!(
             member_argv_digest(&[Exec(argv.clone())]),
@@ -987,11 +997,28 @@ mod tests {
         );
         for step in [
             Restart { wait_ready: true },
+            Recreate { wait_ready: true },
             Pause,
             Resume { wait_ready: false },
         ] {
             assert_eq!(member_argv_digest(&[step]), None);
         }
+    }
+
+    #[test]
+    fn a_recreations_digest_leaves_out_the_settings_it_applies() {
+        let operation = |password: Option<&str>| {
+            let mut value = json!({"generation":"g","target":"stack","service":"exporter",
+                "steps":[{"recreate":{"wait_ready":true}}]});
+            if let Some(password) = password {
+                value["recreation"] = json!({"spec":{"environment":{"PASSWORD":password}},
+                    "inputs":[],"deferred":[],"changed":["environment"],"waiting":[],
+                    "applied":null,"compared_with":"record"});
+            }
+            operation_digest(&serde_json::from_value(value).unwrap()).unwrap()
+        };
+        assert_eq!(operation(Some("first")), operation(None));
+        assert_eq!(operation(Some("second")), operation(None));
     }
 
     #[test]

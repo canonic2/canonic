@@ -2,12 +2,15 @@
 //! exits or the execution stops, and anonymous-volume refusal.
 
 use super::{Command, Error, Plan, Result, Value, process, storage};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
+/// Prepares every image, then pins them in the group's saved model at `path`.
 pub(super) fn images(
     plan: &Plan,
     command: &Command,
-    prefix: &[&str],
     path: &Path,
     directory: &Path,
     stopped: &impl Fn() -> bool,
@@ -16,71 +19,137 @@ pub(super) fn images(
         .as_object()
         .ok_or_else(|| Error::new("compose_model", "services missing"))?;
     if services.values().any(|s| s.get("build").is_some()) {
-        let mut args = prefix.to_vec();
-        args.push("build");
+        build(plan, command, path, None, directory, stopped)?;
+    }
+    let mut model = plan.model.clone();
+    let healthy = healthy_services(plan);
+    for name in services.keys() {
+        let image = image(
+            plan,
+            command,
+            name,
+            healthy.contains(name),
+            directory,
+            stopped,
+        )?;
+        pin(&mut model["services"][name], image);
+    }
+    save(path, &model)?;
+    plan.verify_startup_inputs()
+}
+
+/// Prepares one member's image and returns the model that creates its container.
+/// The other members keep running, so their images are neither built nor pulled.
+pub(super) fn member(
+    plan: &Plan,
+    command: &Command,
+    name: &str,
+    wait_ready: bool,
+    directory: &Path,
+    stopped: &impl Fn() -> bool,
+) -> Result<PathBuf> {
+    let path = directory.join("compose.json");
+    if plan.model["services"][name].get("build").is_some() {
+        save(&path, &plan.model)?;
+        build(plan, command, &path, Some(name), directory, stopped)?;
+    }
+    let healthy = wait_ready || healthy_services(plan).contains(name);
+    let image = image(plan, command, name, healthy, directory, stopped)?;
+    let mut model = plan.model.clone();
+    pin(&mut model["services"][name], image);
+    save(&path, &model)?;
+    plan.verify_startup_inputs()?;
+    Ok(path)
+}
+
+fn healthy_services(plan: &Plan) -> std::collections::BTreeSet<String> {
+    let completed = super::resolve::completed_services(&plan.model);
+    super::resolve::healthy_services(plan, &plan.model, &completed)
+}
+
+fn build(
+    plan: &Plan,
+    command: &Command,
+    model: &Path,
+    member: Option<&str>,
+    directory: &Path,
+    stopped: &impl Fn() -> bool,
+) -> Result<()> {
+    let mut args = plan.compose_args(model)?;
+    args.push("build");
+    args.extend(member);
+    process::logged(
+        command,
+        &plan.endpoint,
+        &args,
+        process::NO_DEADLINE,
+        stopped,
+        directory,
+    )
+    .map(|_| ())
+    .map_err(|error| acquisition_error("compose_build_failed", error))
+}
+
+/// Returns the identity of a member's verified image, pulling it when needed.
+fn image(
+    plan: &Plan,
+    command: &Command,
+    name: &str,
+    healthy: bool,
+    directory: &Path,
+    stopped: &impl Fn() -> bool,
+) -> Result<Value> {
+    let service = &plan.model["services"][name];
+    let image = service["image"]
+        .as_str()
+        .ok_or_else(|| Error::new("compose_image", "image missing"))?;
+    let mut inspected = plan.json(command, &["image", "inspect", image]);
+    if (inspected.is_err() || service["pull_policy"] == "always")
+        && service.get("build").is_none()
+        && service["pull_policy"] != "never"
+    {
+        plan.verify_engine(
+            command,
+            Duration::from_secs(10),
+            stopped,
+            super::EngineCheck::Startup,
+        )?;
         process::logged(
             command,
             &plan.endpoint,
-            &args,
+            &["image", "pull", image],
             process::NO_DEADLINE,
             stopped,
             directory,
         )
-        .map_err(|error| acquisition_error("compose_build_failed", error))?;
+        .map_err(|error| acquisition_error("compose_pull_failed", error))?;
+        inspected = plan.json(command, &["image", "inspect", image]);
     }
-    let mut model = plan.model.clone();
-    let completed = super::resolve::completed_services(&plan.model);
-    let healthy = super::resolve::healthy_services(plan, &plan.model, &completed);
-    for (name, service) in services {
-        let image = service["image"]
-            .as_str()
-            .ok_or_else(|| Error::new("compose_image", "image missing"))?;
-        let mut inspected = plan.json(command, &["image", "inspect", image]);
-        if (inspected.is_err() || service["pull_policy"] == "always")
-            && service.get("build").is_none()
-            && service["pull_policy"] != "never"
-        {
-            plan.verify_engine(
-                command,
-                Duration::from_secs(10),
-                stopped,
-                super::EngineCheck::Startup,
-            )?;
-            process::logged(
-                command,
-                &plan.endpoint,
-                &["image", "pull", image],
-                process::NO_DEADLINE,
-                stopped,
-                directory,
+    let inspected = inspected?;
+    validate_mounts(&inspected[0], service)?;
+    if healthy {
+        validate_health(&inspected[0], service).map_err(|error| {
+            Error::new(
+                &error.code,
+                format!("services/{name}/healthcheck: {}", error.message),
             )
-            .map_err(|error| acquisition_error("compose_pull_failed", error))?;
-            inspected = plan.json(command, &["image", "inspect", image]);
-        }
-        let inspected = inspected?;
-        validate_mounts(&inspected[0], service)?;
-        if healthy.contains(name) {
-            validate_health(&inspected[0], service).map_err(|error| {
-                Error::new(
-                    &error.code,
-                    format!("services/{name}/healthcheck: {}", error.message),
-                )
-            })?;
-        }
-        model["services"][name]["image"] = inspected[0]["Id"].clone();
-        model["services"][name]["pull_policy"] = serde_json::json!("never");
-        model["services"][name]
-            .as_object_mut()
-            .expect("service")
-            .remove("build");
+        })?;
     }
+    Ok(inspected[0]["Id"].clone())
+}
+
+fn pin(service: &mut Value, image: Value) {
+    service["image"] = image;
+    service["pull_policy"] = serde_json::json!("never");
+    service.as_object_mut().expect("service").remove("build");
+}
+
+fn save(path: &Path, model: &Value) -> Result<()> {
     storage::atomic(
         path,
-        &serde_json::to_vec(&model)
-            .map_err(|_| Error::new("compose_plan", "cannot encode pinned images"))?,
-    )?;
-    plan.verify_inputs()?;
-    Ok(())
+        &serde_json::to_vec(model)
+            .map_err(|_| Error::new("compose_plan", "cannot encode the Compose model"))?,
+    )
 }
 
 fn acquisition_error(code: &str, error: Error) -> Error {
@@ -102,7 +171,7 @@ fn validate_health(image: &Value, service: &Value) -> Result<()> {
     {
         return Err(Error::new(
             "compose_healthcheck",
-            "healthy readiness or a service_healthy dependency needs an enabled service or image health check",
+            "healthy readiness, --wait-ready or a service_healthy dependency needs an enabled service or image health check",
         ));
     }
     Ok(())

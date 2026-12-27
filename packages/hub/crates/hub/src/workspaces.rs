@@ -1902,6 +1902,15 @@ pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_jso
                 wait_ready,
                 timeout_ms,
                 request_id,
+            }
+            | ProcessCommand::Recreate {
+                workspace,
+                execution,
+                target,
+                service,
+                wait_ready,
+                timeout_ms,
+                request_id,
             } => client::targets::ad_hoc(
                 &root,
                 &select(&root, workspace.as_deref())?,
@@ -1915,8 +1924,14 @@ pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_jso
                 Some(&crate::execution::compose::MemberRequest {
                     target: target.clone(),
                     service: Some(service.clone()),
-                    steps: vec![crate::execution::compose::MemberStep::Restart {
-                        wait_ready: *wait_ready,
+                    steps: vec![if matches!(command, ProcessCommand::Recreate { .. }) {
+                        crate::execution::compose::MemberStep::Recreate {
+                            wait_ready: *wait_ready,
+                        }
+                    } else {
+                        crate::execution::compose::MemberStep::Restart {
+                            wait_ready: *wait_ready,
+                        }
                     }],
                 }),
             ),

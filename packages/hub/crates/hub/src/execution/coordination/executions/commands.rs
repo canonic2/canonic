@@ -39,7 +39,7 @@ impl Engine {
                 error
             }
         })?;
-        let recipe = command_recipe(&workspace, input.config.as_deref())?;
+        let mut recipe = command_recipe(&workspace, input.config.as_deref())?;
         if input.compose.is_some() && recipe.sandbox.is_some() {
             return Err(Error::new(
                 "compose_operation",
@@ -69,8 +69,22 @@ impl Engine {
             binding: input.execution.as_deref(),
             agent_kind: input.agent_kind.as_deref(),
         };
-        let Some(resources) = self.command_resources(input, &workspace, &admission)? else {
+        let Some(mut resources) = self.command_resources(input, &workspace, &admission)? else {
             return self.execution_view(&input.request_id);
+        };
+        let recreates = input
+            .compose
+            .as_ref()
+            .is_some_and(crate::execution::compose::MemberRequest::recreates);
+        let docker_only;
+        let input = if let Some(maintenance) = resources.maintenance.as_mut().filter(|_| recreates)
+        {
+            maintenance.recreation =
+                Some(self.member_recreation(input, &workspace, maintenance)?);
+            docker_only = super::recreate::docker_only(&mut recipe, input);
+            &docker_only
+        } else {
+            input
         };
         if !lock(&self.execution_owners)?.contains_key(&input.request_id) {
             return Err(Error::new(
@@ -305,6 +319,7 @@ impl Engine {
                         step => step.clone(),
                     })
                     .collect(),
+                recreation: None,
             })
         } else {
             None

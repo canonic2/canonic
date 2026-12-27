@@ -967,6 +967,7 @@ fn serve_engine(
         .capabilities
         .push(super::AGENT_TERMINAL_KIND.into());
     identity.capabilities.push(super::EXEC_CWD.into());
+    identity.capabilities.push(super::MEMBER_RECREATE.into());
     identity.capabilities.push(super::REMOVAL_INVENTORY.into());
     identity
         .capabilities

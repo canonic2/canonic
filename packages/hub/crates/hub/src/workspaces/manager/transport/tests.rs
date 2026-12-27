@@ -453,14 +453,14 @@ fn agent_terminal_kind_reaches_only_managers_that_record_it() {
 }
 
 #[test]
-fn an_exec_cwd_is_sent_only_to_managers_that_honor_it() {
-    let request = |cwd: Option<&str>| {
+fn a_command_option_is_sent_only_to_managers_that_honor_it() {
+    let request = |option: Option<(&str, Value)>| {
         let mut input = json!({
             "workspace":"acme", "request_id":id().unwrap(), "kind":"exec",
             "argv":["true"], "environment":{},
         });
-        if let Some(cwd) = cwd {
-            input["cwd"] = json!(cwd);
+        if let Some((name, value)) = option {
+            input[name] = value;
         }
         let input = serde_json::from_value(input).unwrap();
         envelope(
@@ -474,19 +474,28 @@ fn an_exec_cwd_is_sent_only_to_managers_that_honor_it() {
         |capabilities: Vec<String>| Identity::new("1.0.0".into(), VERSION, capabilities).unwrap();
     let earlier = manager(vec![]);
 
-    let error = require_exec_cwd(&mut request(Some("sub")), &earlier).unwrap_err();
-    assert_eq!(error.code, "manager_upgrade_required");
-    assert_eq!(error.context["request_sent"], false);
+    let member = |step: &str| json!({"target":"stack","service":"exporter","steps":[{(step):{"wait_ready":false}}]});
+    for (name, value, capability) in [
+        ("cwd", json!("sub"), EXEC_CWD),
+        ("compose", member("recreate"), MEMBER_RECREATE),
+    ] {
+        let option = Some((name, value));
+        let error = require_command_capability(&mut request(option.clone()), &earlier).unwrap_err();
+        assert_eq!(error.code, "manager_upgrade_required", "{name}");
+        assert_eq!(error.context["request_sent"], false, "{name}");
 
-    let mut accepted = request(Some("sub"));
-    require_exec_cwd(&mut accepted, &manager(vec![EXEC_CWD.into()])).unwrap();
-    assert_eq!(accepted.requires, ["state", EXEC_CWD]);
+        let mut accepted = request(option);
+        require_command_capability(&mut accepted, &manager(vec![capability.into()])).unwrap();
+        assert_eq!(accepted.requires, ["state", capability]);
+    }
 
-    // Without a folder the request stays one an earlier manager accepts.
-    let mut plain = request(None);
-    require_exec_cwd(&mut plain, &earlier).unwrap();
-    assert_eq!(plain.requires, ["state"]);
-    assert!(plain.payload["action"]["input"].get("cwd").is_none());
+    // Without either option the request stays one an earlier manager accepts.
+    for option in [None, Some(("compose", member("restart")))] {
+        let mut plain = request(option);
+        require_command_capability(&mut plain, &earlier).unwrap();
+        assert_eq!(plain.requires, ["state"]);
+        assert!(plain.payload["action"]["input"].get("cwd").is_none());
+    }
 }
 
 #[test]

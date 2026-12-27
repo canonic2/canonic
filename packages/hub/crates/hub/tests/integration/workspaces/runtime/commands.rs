@@ -147,7 +147,7 @@ fn container_selectors_refuse_host_targets_before_running_a_command() {
     super::targets::wait_execution(&runtime, execution, |value| {
         value["execution"]["phase"] == "running"
     });
-    for verb in ["exec", "restart"] {
+    for verb in ["exec", "restart", "recreate"] {
         let mut arguments = vec![
             "--json",
             "process",

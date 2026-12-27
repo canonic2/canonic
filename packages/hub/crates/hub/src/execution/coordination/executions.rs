@@ -2,6 +2,7 @@
 
 mod commands;
 mod conflicts;
+mod recreate;
 mod schedule;
 
 use super::{Engine, Error, Result, RuntimeState, lock, storage};
@@ -1902,6 +1903,7 @@ impl<'a> TargetPlanner<'a> {
         };
         let borrowed = dependency_ports(&selected.visible_ports[name], &owned, ports)?;
         let resolved_port_env = resolved_port_environment(selected, name, ports);
+        let mut admitted = None;
         let guarded = config.recipe.services.get(name).map_or_else(
             || {
                 config
@@ -2047,12 +2049,13 @@ impl<'a> TargetPlanner<'a> {
                     .chain(archived.iter().flat_map(|bundle| bundle.runs.values())),
                 &workspace.released_volumes,
             )?;
-            if !inputs.check_only
-                && let Some(admitted) = existing.and_then(|id| store.state.node_plans.get(id))
-            {
-                compose::keep_admitted_volumes(&mut plan, admitted);
+            if !inputs.check_only {
+                admitted = existing.and_then(|id| store.state.node_plans.get(id).cloned());
             }
             drop(store);
+            if let Some(admitted) = &admitted {
+                compose::keep_admitted_results(&mut plan, admitted);
+            }
             if existing.is_none() && !inputs.check_only {
                 let checked = compose::check_planned_volumes(&plan, deadline, &cancelled);
                 check_planning_owner(inputs, deadline)?;
@@ -2064,7 +2067,14 @@ impl<'a> TargetPlanner<'a> {
             .keys()
             .map(|dependency| (dependency.clone(), fingerprints[dependency].clone()))
             .collect();
-        fingerprints.insert(name.clone(), fingerprint(&plan, &dependencies)?);
+        let fingerprint = match &admitted {
+            Some(admitted) => {
+                let group = directory.join("generations").join(&generation).join(name);
+                recreate::reuse_fingerprint(admitted, &plan, &group, &dependencies)?
+            }
+            None => fingerprint(&plan, &dependencies)?,
+        };
+        fingerprints.insert(name.clone(), fingerprint);
         generations.insert(name.clone(), generation.clone());
         plans.insert(generation, plan);
         Ok(())

@@ -1,7 +1,9 @@
 //! Diagnostics for admission refusals: execution capacity holders and service
 //! reuse conflicts, using the same frozen inputs as admission.
 
-use super::{Error, Path, Plan, Registry, TargetPlans, fingerprint_inputs, json, project};
+use super::{
+    Error, Path, Plan, Registry, TargetPlans, compose, fingerprint_inputs, json, project, recreate,
+};
 use crate::features::configuration::graph::TargetKind;
 use std::fmt::Write as _;
 
@@ -121,14 +123,21 @@ fn describe_input_changes(
     file: Option<&Path>,
 ) {
     let generation = error.context["generation_id"].as_str().expect("generation");
-    let target = error.context["target"].as_str().expect("target");
+    let target = error.context["target"].as_str().expect("target").to_owned();
     let incoming = planned
         .generations
-        .get(target)
+        .get(&target)
         .and_then(|id| planned.plans.get(id));
     let plans = state.node_plans.get(generation).zip(incoming);
+    let mut member_settings = false;
     if let Some((current, incoming)) = plans {
-        let mut changed = changed_inputs(current, incoming);
+        let members = state.runs.get(generation).and_then(|run| {
+            compose::Members::recreated(&run.plan_path.with_file_name(&target))
+                .ok()
+                .flatten()
+        });
+        let mut changed = unapplied_inputs(current, incoming, members.as_ref());
+        member_settings = changed.contains(&COMPOSE_MODEL);
         let dependencies = &state.executions.instances[generation].dependencies;
         if dependencies
             .keys()
@@ -192,6 +201,21 @@ fn describe_input_changes(
             " Check the Compose replacement first with `{command}`."
         )
         .expect("writing to a string");
+        if member_settings {
+            let recreate = project::command(
+                root,
+                &format!(
+                    "process recreate --execution {} --target {} --service NAME",
+                    owner.id,
+                    crate::interface::output::shell_quote(&target)
+                ),
+            );
+            write!(
+                error.message,
+                " If only one member's settings changed, `{recreate}` applies them while the other members keep running."
+            )
+            .expect("writing to a string");
+        }
         error.context.insert(
             "next".into(),
             json!({"command":command,"tool":"doctor","arguments":arguments}),
@@ -199,7 +223,32 @@ fn describe_input_changes(
     }
 }
 
-fn changed_inputs(current: &Plan, incoming: &Plan) -> Vec<&'static str> {
+/// Labels that member recreation also uses to tell what it already compared.
+pub(super) const ENVIRONMENT: &str = "environment";
+pub(super) const COMPOSE_MODEL: &str = "resolved Compose model";
+pub(super) const COMPOSE_INPUTS: &str = "Compose source inputs or retained volumes";
+pub(super) const SECRETS: &str = "launch-time secrets";
+
+/// Labels of what `incoming` changes in the live group, leaving out the settings
+/// its recreated `members` already have.
+pub(super) fn unapplied_inputs(
+    current: &Plan,
+    incoming: &Plan,
+    members: Option<&compose::Members>,
+) -> Vec<&'static str> {
+    let mut changed = changed_inputs(current, incoming);
+    let Some(members) = members else {
+        return changed;
+    };
+    if recreate::applied(members, incoming).unwrap_or(false) {
+        changed.retain(|label| *label == SECRETS);
+    } else if changed.is_empty() {
+        changed.push("recreated Compose members");
+    }
+    changed
+}
+
+pub(super) fn changed_inputs(current: &Plan, incoming: &Plan) -> Vec<&'static str> {
     let (Ok((current, current_ports, _)), Ok((incoming, incoming_ports, _))) =
         (fingerprint_inputs(current), fingerprint_inputs(incoming))
     else {
@@ -207,7 +256,7 @@ fn changed_inputs(current: &Plan, incoming: &Plan) -> Vec<&'static str> {
     };
     // Compare private values in memory. Only fixed field labels leave this function.
     let mut changed: Vec<_> = [
-        ("environment", &["/command/environment"][..]),
+        (ENVIRONMENT, &["/command/environment"][..]),
         (
             "command or arguments",
             &["/command/arguments", "/command/program"],
@@ -237,16 +286,17 @@ fn changed_inputs(current: &Plan, incoming: &Plan) -> Vec<&'static str> {
                 "/docker_listener",
             ],
         ),
-        ("resolved Compose model", &["/compose/model"]),
+        (COMPOSE_MODEL, &["/compose/model"]),
         (
-            "Compose source inputs or retained volumes",
+            COMPOSE_INPUTS,
             &[
                 "/compose/inputs",
+                "/compose/deferred",
                 "/compose/snapshot_digests",
                 "/compose/volumes",
             ],
         ),
-        ("launch-time secrets", &["/process_secrets"]),
+        (SECRETS, &["/process_secrets"]),
         ("hooks", &["/hooks"]),
         ("dependency conditions", &["/dependencies"]),
         ("routes", &["/route", "/routes"]),

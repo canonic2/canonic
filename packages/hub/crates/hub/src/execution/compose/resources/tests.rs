@@ -303,6 +303,8 @@ fn lost_response_requires_receipts_for_every_creation_intent() {
         owner: "owner".into(),
         generation: "generation".into(),
         inputs: Vec::new(),
+        deferred: BTreeSet::new(),
+        replacing: BTreeSet::new(),
         volumes: BTreeMap::new(),
         model: json!({"services":{"db":{},"cache":{}},"networks":{"default":{"name":"hub_fixture_default"}},"volumes":{"data":{"name":"hub_fixture_data"}}}),
     };
@@ -606,6 +608,35 @@ fn compose_inspection_verifies_container_hardening() {
             .is_ok()
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn compose_inspection_verifies_the_hostname_and_leaves_ownership_recoverable() {
+    let mut fixture = Tool::new();
+    let mut containers = fixture.value("container");
+    containers[0]["Config"]["Hostname"] = json!("4c01db0b339c");
+    fixture.write("container", &containers);
+    assert!(inspect(&fixture.plan, &fixture.command).unwrap().1);
+
+    fixture.plan.model["services"]["db"]["hostname"] = json!("db.acme.example");
+    let error = inspect(&fixture.plan, &fixture.command).unwrap_err();
+    assert_eq!(error.code, "compose_hostname_mismatch");
+    assert!(error.message.contains("db.acme.example"));
+    assert!(error.message.contains("4c01db0b339c"));
+    assert!(
+        inspect_inner(
+            &fixture.plan,
+            &fixture.command,
+            Budget::OBSERVATION,
+            Inspection::Ownership,
+        )
+        .is_ok()
+    );
+
+    containers[0]["Config"]["Hostname"] = json!("db.acme.example");
+    fixture.write("container", &containers);
+    assert!(inspect(&fixture.plan, &fixture.command).unwrap().1);
 }
 
 #[cfg(target_os = "macos")]
@@ -1005,6 +1036,77 @@ fn compose_guard_keeps_a_ready_group_through_a_monitoring_engine_failure() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn compose_guard_follows_a_recreated_member_through_cleanup() {
+    use super::super::{Members, OBSERVE_REQUEST, storage};
+    let mut fixture = Tool::new();
+    let root = fixture.root.path().to_path_buf();
+    let mut replacement = fixture.value("container");
+    let old = object(&replacement[0], "container").unwrap();
+    replacement[0]["Id"] = json!("new-id");
+    let new = object(&replacement[0], "container").unwrap();
+    let (report, watchdog) = fixture.run_ready_guard(|report_path, stop| {
+        let directory = report_path.parent().unwrap();
+        let publish = |members: &Members| {
+            members.save(directory).unwrap();
+            std::fs::write(directory.join(OBSERVE_REQUEST), "").unwrap();
+        };
+        let model: Value =
+            storage::decode(&std::fs::read(directory.join("compose.json")).unwrap()).unwrap();
+        let mut members = Members::load(directory).unwrap();
+        members.begin(
+            "db",
+            &model["services"]["db"],
+            &[],
+            [old.clone()].into_iter(),
+            None,
+        );
+        // Inspections of a container that is being removed can fail repeatedly.
+        publish(&members);
+        let vanished = root.join("vanished");
+        std::fs::write(&vanished, "").unwrap();
+        let inspections = || {
+            let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+            calls.matches("container inspect").count()
+        };
+        let before = inspections();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while inspections() < before + 4 {
+            assert!(Instant::now() < deadline, "the guard stopped observing");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(&vanished).unwrap();
+        let waiting = await_report(report_path, |report| report.healthy == Some(false));
+        assert_eq!(waiting.phase, "running", "{:?}", waiting.issues);
+        let receipt = waiting.compose.unwrap();
+        assert_eq!(receipt.pending["db"], "container not recreated");
+        assert!(receipt.containers.contains_key("container-id"));
+
+        // Docker kept the old container, so the group is as it was before.
+        publish(&Members::default());
+        let kept = await_report(report_path, |report| report.healthy == Some(true));
+        assert_eq!(kept.issues, Vec::<String>::new());
+
+        std::fs::write(root.join("container"), replacement.to_string()).unwrap();
+        std::fs::write(root.join("containers"), r#"{"ID":"new-id"}"#).unwrap();
+        publish(&members);
+        await_report(report_path, |report| report.healthy == Some(false));
+
+        members.confirm("db", &new);
+        publish(&members);
+        let followed = await_report(report_path, |report| report.healthy == Some(true));
+        let containers = followed.compose.unwrap().containers;
+        assert_eq!(containers.into_keys().collect::<Vec<_>>(), ["new-id"]);
+        stop.send("STOP".into()).unwrap();
+    });
+
+    assert!(!watchdog);
+    assert_eq!(report.phase, "cleaned", "{:?}", report.issues);
+    let stopped = std::fs::read_to_string(root.join("last-stop")).unwrap();
+    assert!(stopped.ends_with("container stop new-id\n"), "{stopped}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn compose_guard_ends_the_group_when_monitoring_observes_a_changed_engine() {
     let mut fixture = Tool::new();
     let engine = fixture.root.join("engine");
@@ -1279,6 +1381,8 @@ impl Tool {
                 owner: "owner".into(),
                 generation: "generation".into(),
                 inputs: Vec::new(),
+                deferred: BTreeSet::new(),
+                replacing: BTreeSet::new(),
                 volumes: BTreeMap::new(),
                 model: json!({"services":{"db":{"networks":{"default":null}}},"networks":{"default":{"name":"hub_fixture_default"}},"volumes":{"data":{"name":"hub_fixture_data"}}}),
             },
@@ -1828,6 +1932,40 @@ fn compose_recovery_retains_secret_copies_on_failure_and_deletes_them_after_veri
     assert!(!snapshots.exists());
 }
 
+/// A new generation's plan that runs `compose` as its `infra` service.
+#[cfg(target_os = "macos")]
+fn workspace_plan(
+    fixture: &Tool,
+    compose: &super::super::Plan,
+) -> crate::execution::process::model::Plan {
+    serde_json::from_value(json!({
+        "version":3,"root_id":"root","workspace_id":"workspace","generation_id":"new-generation","checkout":fixture.command.cwd,
+        "services":{"infra":{"compose":compose,"command":fixture.command,"job":false,"dependencies":{},"probe":{"kind":"compose"},"deadline_ms":1000}}
+    }))
+    .unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bind_source_that_a_dependency_command_created_is_not_a_changed_input() {
+    let fixture = Tool::new();
+    let source = fixture.root.join("prepared");
+    std::fs::create_dir(&source).unwrap();
+    let mut started = fixture.plan.clone();
+    started.deferred.insert(super::super::DeferredBind {
+        path: source.clone(),
+        root: fixture.root.to_path_buf(),
+        commands: vec!["prepare".into()],
+    });
+    let mut incoming = fixture.plan.clone();
+    super::super::resolve::pin(&mut incoming, &source, fixture.root.path()).unwrap();
+    let admitted = workspace_plan(&fixture, &started);
+    let mut planned = workspace_plan(&fixture, &incoming);
+    assert_ne!(json!(planned), json!(admitted));
+    super::super::keep_admitted_results(&mut planned, &admitted);
+    assert_eq!(json!(planned), json!(admitted));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn retained_data_requires_consistent_creation_and_engine_receipts() {
@@ -1844,10 +1982,7 @@ fn retained_data_requires_consistent_creation_and_engine_receipts() {
             }}}
         })).unwrap()
     };
-    let mut plan: crate::execution::process::model::Plan = serde_json::from_value(json!({
-        "version":3,"root_id":"root","workspace_id":"workspace","generation_id":"new-generation","checkout":fixture.command.cwd,
-        "services":{"infra":{"compose":fixture.plan,"command":fixture.command,"job":false,"dependencies":{},"probe":{"kind":"compose"},"deadline_ms":1000}}
-    })).unwrap();
+    let mut plan = workspace_plan(&fixture, &fixture.plan);
     let admitted = plan.clone();
     super::super::retain_volumes(&mut plan, [history(receipt.clone())].iter(), &[]).unwrap();
     assert_eq!(
@@ -1856,7 +1991,7 @@ fn retained_data_requires_consistent_creation_and_engine_receipts() {
     );
     // Volumes a live generation created after admission are not changed inputs.
     let mut reused = plan.clone();
-    super::super::keep_admitted_volumes(&mut reused, &admitted);
+    super::super::keep_admitted_results(&mut reused, &admitted);
     assert_eq!(json!(reused), json!(admitted));
     let mut changed = receipt.clone();
     changed.engine = "replacement-engine".into();

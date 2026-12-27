@@ -59,6 +59,26 @@ fn lifetime_references_cross_completed_edges_but_endpoint_visibility_does_not() 
 }
 
 #[test]
+fn preceding_commands_follow_every_edge_and_leave_out_the_target_and_services() {
+    let mut value = recipe();
+    value["services"]["unused"]["depends_on"] = json!({"api":"ready","lint":"completed"});
+    value["commands"]["seed"] = json!({"command":["seed"]});
+    value["services"]["api"]["depends_on"]["seed"] = json!("completed");
+    let graph = graph(value).unwrap();
+    let commands = |target: &str| graph.preceding_commands(target).collect::<Vec<_>>();
+    assert_eq!(
+        commands("unused").into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["seed", "setup", "lint"])
+    );
+    let order = commands("unused");
+    let position = |name| order.iter().position(|command| *command == name);
+    assert!(position("setup") < position("lint"));
+    assert_eq!(commands("lint"), ["setup"]);
+    assert_eq!(commands("database"), [""; 0]);
+    assert_eq!(commands("absent"), [""; 0]);
+}
+
+#[test]
 fn ready_edges_expose_transitive_ports_and_never_unselected_ports() {
     let selected = graph(recipe())
         .unwrap()
