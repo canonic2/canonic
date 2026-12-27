@@ -238,6 +238,8 @@ impl Environment {
 struct CurlUrls<'a> {
     positional: Vec<&'a str>,
     named: Option<&'a str>,
+    /// A header was accepted on the condition that every URL is local.
+    local_only: bool,
 }
 
 impl<'a> CurlUrls<'a> {
@@ -312,9 +314,7 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
         } else if let Some(name) = argument.strip_prefix("--") {
             // curl long options take their value as the next argument.
             match name {
-                // Retrying repeats the same read-only request.
-                "silent" | "show-error" | "fail" | "fail-with-body" | "include" | "globoff"
-                | "compressed" | "retry-connrefused" | "retry-all-errors" => {}
+                name if curl_plain_flag(name) => {}
                 "head" => method.set_head()?,
                 "get" => get = true,
                 "location" => follow = true,
@@ -357,17 +357,19 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
     if !query.is_empty() && !get {
         return None;
     }
+    let local_only = urls.local_only;
     let urls = urls.finish()?;
     let (file, output_count) = outputs;
     if output_count > urls.len() {
         return None;
     }
-    // Proxy bypass is scoped to the complete set of literal loopback URLs.
-    if noproxy
-        && (follow
-            || urls
-                .iter()
-                .any(|url| literal_host(url) != Some("127.0.0.1")))
+    // Proxy bypass and headers for a local service hold only when every URL is
+    // local. A redirect could leave it, and curl repeats custom headers there.
+    let stays_on = |host: fn(&str) -> bool| {
+        !follow && urls.iter().all(|url| literal_host(url).is_some_and(host))
+    };
+    if local_only && !stays_on(local::local_host)
+        || noproxy && !stays_on(|host| host == "127.0.0.1")
     {
         return None;
     }
@@ -438,12 +440,41 @@ fn curl_value_option(flag: char) -> Option<&'static str> {
     Some(match flag {
         'X' => "request",
         'H' => "header",
+        'd' => "data",
         'm' => "max-time",
         'w' => "write-out",
         'u' => "user",
         'o' => "output",
         _ => return None,
     })
+}
+
+/// Long curl flags that change neither the request nor where the response goes.
+fn curl_plain_flag(name: &str) -> bool {
+    matches!(
+        name,
+        "silent"
+            | "show-error"
+            | "fail"
+            | "fail-with-body"
+            | "include"
+            | "globoff"
+            | "compressed"
+            | "retry-connrefused"
+            | "retry-all-errors"
+    )
+}
+
+/// The same for curl options with a value. Retrying repeats the same request.
+fn curl_plain_value(name: &str, value: &str) -> bool {
+    match name {
+        "max-time" | "connect-timeout" => positive(value),
+        "retry" | "retry-delay" | "retry-max-time" => {
+            !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+        }
+        "write-out" => inspection_write_out(value),
+        _ => false,
+    }
 }
 
 fn curl_value<'a>(
@@ -454,15 +485,15 @@ fn curl_value<'a>(
     method: &mut CurlMethod,
 ) -> Option<()> {
     match name {
-        "max-time" | "connect-timeout" => positive(value).then_some(()),
-        "retry" | "retry-delay" | "retry-max-time" => {
-            (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())).then_some(())
-        }
         "request" => method.set_explicit(value, &["GET", "HEAD"]),
-        "write-out" if inspection_write_out(value) => Some(()),
         "header" => {
-            let (name, _) = header_parts(value)?;
-            read_only_header(name).then_some(())
+            let (name, content) = header_parts(value)?;
+            if read_only_header(name) {
+                return Some(());
+            }
+            urls.local_only = true;
+            // A fetch rule reviews a read, not the identity it runs with.
+            (local::keeps_request(name, content) && !local::credential_header(name)).then_some(())
         }
         "output" if !value.is_empty() => {
             let (file, count) = outputs;
@@ -475,7 +506,7 @@ fn curl_value<'a>(
             Some(())
         }
         "url" => set_once(&mut urls.named, value),
-        _ => None,
+        _ => curl_plain_value(name, value).then_some(()),
     }
 }
 
@@ -486,7 +517,8 @@ fn header_parts(value: &str) -> Option<(&str, &str)> {
 }
 
 /// Inline headers that negotiate, validate or select the response to a read.
-/// Routing, credentials and application-specific commands use other policy.
+/// Any host accepts these; a local service accepts more, see
+/// [`local::keeps_request`].
 fn read_only_header(name: &str) -> bool {
     [
         "accept",
@@ -797,6 +829,9 @@ mod tests {
             "curl -F file=@notes.txt https://registry.example.com/",
             "curl -T notes.txt https://registry.example.com/",
             "curl -H Authorization:x https://registry.example.com/",
+            "curl -H Origin:https://other.example.com https://registry.example.com/",
+            "curl -H Origin:https://other.example.com http://localhost:x@registry.example.com/",
+            "curl -H X-Vault-Token:x http://localhost:3000/",
             "curl -u user:secret https://registry.example.com/",
             "curl -n https://registry.example.com/",
             "curl -K acme.conf https://registry.example.com/",
@@ -822,6 +857,24 @@ mod tests {
             "/opt/acme/bin/curl https://registry.example.com/",
         ] {
             assert_eq!(recognized(source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn curl_headers_for_a_local_service_need_every_url_to_be_local() {
+        let local = "http://localhost:3000/";
+        for (urls, expected) in [
+            ([local, "http://127.0.0.1:3000/"], Some(2)),
+            ([local, URL], None),
+            ([URL, local], None),
+        ] {
+            let mut arguments = vec!["-H", "Origin: https://other.example.com"];
+            arguments.extend(urls);
+            assert_eq!(
+                fetches("curl", &arguments).map(|found| found.len()),
+                expected,
+                "{urls:?}"
+            );
         }
     }
 

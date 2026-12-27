@@ -308,7 +308,7 @@ pub(super) fn stdin_environment(
     state
         .variables
         .insert("IFS".into(), super::expansion::DEFAULT_IFS.into());
-    state.brace_expansion = None;
+    state.brace_expansion = super::state::BraceExpansion::On;
     Ok(())
 }
 

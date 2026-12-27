@@ -359,6 +359,13 @@ Put `-q` first, pass `--noproxy '*'`, and use a matching pin such as
 hostname and port. Wget uses the literal `127.0.0.1` address.
 Use literal paths with percent escapes and dot segments omitted.
 
+Send a JSON body inline with `-d`, `--data`, `--data-binary` or `--data-raw`.
+Add the headers the service needs, such as `MCP-Protocol-Version`. Headers that
+change the service, route or method, such as `Host` or
+`X-HTTP-Method-Override`, need their own approval. A rule without a `/headers`
+condition also matches requests that carry credentials, such as `Authorization`
+or `Cookie`. Match `/headers` to limit which headers it accepts.
+
 For an endpoint you trust through ordinary hostname resolution, declare
 `local-http-hostname-resolution-v1` and add `/hostname_resolution: {exact: system}`.
 This requires one scheme, one exact `localhost` or `.localhost` hostname, one

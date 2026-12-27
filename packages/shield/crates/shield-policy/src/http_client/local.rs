@@ -1,8 +1,8 @@
 //! Closed grammar for requests to explicitly reviewed local development routes.
 
 use super::{
-    Client, CurlMethod, CurlUrls, Fetch, curl_value_option, header_parts, inspection_write_out,
-    literal_host, literal_url, positive, read_only_header, set_once,
+    Client, CurlMethod, CurlUrls, Fetch, curl_plain_flag, curl_plain_value, curl_value_option,
+    header_parts, literal_host, literal_url, set_once,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,7 +45,8 @@ impl<'a> Curl<'a> {
     fn value(&mut self, flag: &str, value: &'a str) -> Option<()> {
         match flag {
             "request" => self.method.set_explicit(value, &METHODS),
-            "data-raw" => set_once(&mut self.body, value),
+            // The body must be JSON, which curl's `@file` form never is.
+            "data" | "data-ascii" | "data-binary" | "data-raw" => set_once(&mut self.body, value),
             "header" => self.header(value),
             "user"
                 if !self.basic_auth
@@ -76,31 +77,26 @@ impl<'a> Curl<'a> {
                     && self.resolve.insert((host, number)))
                 .then_some(())
             }
-            "max-time" | "connect-timeout" => positive(value).then_some(()),
-            "write-out" => inspection_write_out(value).then_some(()),
-            _ => None,
+            "output" => matches!(value, "-" | "/dev/null").then_some(()),
+            _ => curl_plain_value(flag, value).then_some(()),
         }
     }
 
     fn header(&mut self, value: &str) -> Option<()> {
         let (name, content) = header_parts(value)?;
-        let name = name.to_ascii_lowercase();
-        // Fetch parsing accepts repeated read-only headers, so accept them here
-        // too: a refusal would leave only fetch policy for this request.
-        if read_only_header(&name) {
-            self.headers.insert(name);
-            return Some(());
+        if !keeps_request(name, content) {
+            return None;
         }
-        let safe = match name.as_str() {
-            "content-type" => content == "application/json",
-            "origin" => local_url(content).is_some_and(|url| url.path() == "/"),
-            "access-control-request-method"
-            | "access-control-request-headers"
-            | "x-api-key"
-            | "mcp-session-id" => true,
-            _ => false,
-        };
-        (safe && self.headers.insert(name)).then_some(())
+        // The same credential as `-u`, spelled as a header.
+        self.basic_auth |= name.eq_ignore_ascii_case("authorization")
+            && content
+                .split_whitespace()
+                .next()
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"));
+        // Fetch parsing accepts repeated headers, so accept them here too: a
+        // refusal would leave only fetch policy for this request.
+        self.headers.insert(name.to_ascii_lowercase());
+        Some(())
     }
 
     fn finish(self) -> Option<Vec<Option<Request<'a>>>> {
@@ -165,10 +161,7 @@ fn curl<'a>(args: &[&'a str]) -> Option<Vec<Option<Request<'a>>>> {
                 .split_once('=')
                 .map_or((long, None), |(n, v)| (n, Some(v)));
             match (flag, attached) {
-                (
-                    "silent" | "show-error" | "fail" | "fail-with-body" | "include" | "globoff",
-                    None,
-                ) => (),
+                (flag, None) if curl_plain_flag(flag) => (),
                 ("head", None) => parsed.method.set_head()?,
                 ("url", None) => set_once(&mut parsed.urls.named, args.next()?)?,
                 _ => parsed.value(flag, attached.or_else(|| args.next())?)?,
@@ -204,6 +197,49 @@ fn curl<'a>(args: &[&'a str]) -> Option<Vec<Option<Request<'a>>>> {
     parsed.finish()
 }
 
+/// Whether a header leaves the request's service, route, method and body as the
+/// other arguments state them. It then reaches only the local service the URL
+/// names, and rules can select it by name.
+pub(super) fn keeps_request(name: &str, content: &str) -> bool {
+    const CHANGES_REQUEST: [&str; 8] = [
+        "connection",
+        "content-length",
+        "forwarded",
+        "transfer-encoding",
+        "upgrade",
+        "x-http-method",
+        "x-original-url",
+        "x-rewrite-url",
+    ];
+    // Such as Host, X-Forwarded-Host and X-HTTP-Method-Override.
+    let replaces = |part| named(&["host", "override"], part);
+    // The body is read as JSON, so a stated type must not say otherwise.
+    let json = || {
+        content
+            .split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+    };
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && !named(&CHANGES_REQUEST, name)
+        && !name.split('-').any(replaces)
+        && (!name.eq_ignore_ascii_case("content-type") || json())
+}
+
+/// Whether a header carries a credential or an authenticated session.
+pub(super) fn credential_header(name: &str) -> bool {
+    named(&["apikey", "cookie", "mcp-session-id"], name) || crate::evidence::sensitive_key(name)
+}
+
+fn named(headers: &[&str], name: &str) -> bool {
+    headers
+        .iter()
+        .any(|header| name.eq_ignore_ascii_case(header))
+}
+
 /// Report credential operands by argument index. Evidence scanning also
 /// tolerates unrelated options so a rejected request can still be redacted.
 pub(crate) fn curl_credentials<'a>(
@@ -237,6 +273,9 @@ pub(crate) fn curl_credentials<'a>(
                 | "request"
                 | "max-time"
                 | "write-out"
+                | "data"
+                | "data-ascii"
+                | "data-binary"
                 | "data-raw"
                 | "noproxy"
                 | "resolve"
@@ -257,15 +296,7 @@ pub(crate) fn curl_credentials<'a>(
         }
         if name == "header"
             && let Some((name, secret)) = value.split_once(':')
-            && [
-                "x-api-key",
-                "mcp-session-id",
-                "authorization",
-                "proxy-authorization",
-                "cookie",
-            ]
-            .iter()
-            .any(|field| name.eq_ignore_ascii_case(field))
+            && credential_header(name)
             && !secret.trim().is_empty()
         {
             found(index, secret.trim());
@@ -349,13 +380,16 @@ pub(crate) fn local_url(value: &str) -> Option<url::Url> {
     let path = authority_and_path
         .find('/')
         .map_or("/", |at| &authority_and_path[at..]);
-    (url.host_str()
-        .is_some_and(|name| name == "127.0.0.1" || local_name(name))
+    (url.host_str().is_some_and(local_host)
         && url.query().is_none()
         && url.fragment().is_none()
         && !path.contains('%')
         && path == url.path())
     .then_some(url)
+}
+
+pub(super) fn local_host(host: &str) -> bool {
+    host == "127.0.0.1" || local_name(host)
 }
 
 pub(crate) fn local_name(host: &str) -> bool {
@@ -410,6 +444,10 @@ fn plain(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn request<'a>(arguments: &[&'a str]) -> Option<super::Request<'a>> {
+        super::curl(arguments).and_then(|requests| requests.into_iter().next().flatten())
+    }
+
     #[test]
     fn curl_head_options_accept_head_in_either_order_and_reject_conflicts() {
         for (options, expected) in [
@@ -430,10 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn curl_read_only_headers_reach_local_requests_by_lowercase_name() {
-        fn request<'a>(arguments: &[&'a str]) -> Option<super::Request<'a>> {
-            super::curl(arguments).and_then(|requests| requests.into_iter().next().flatten())
-        }
+    fn curl_headers_reach_local_requests_by_lowercase_name() {
         for (arguments, method, headers) in [
             (
                 &[
@@ -480,6 +515,32 @@ mod tests {
                 "POST",
                 &["content-type", "if-match"],
             ),
+            (
+                &[
+                    "-H",
+                    "Content-Type: application/json; charset=utf-8",
+                    "-H",
+                    "MCP-Protocol-Version: 2026-07-28",
+                    "-d",
+                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                    "http://127.0.0.1:3200/mcp",
+                ],
+                "POST",
+                &["content-type", "mcp-protocol-version"],
+            ),
+            (
+                &[
+                    "-H",
+                    "X-Api-Key: synthetic-key",
+                    "-H",
+                    "x-api-key: synthetic-key",
+                    "-H",
+                    "Origin: https://other.example.com",
+                    "http://127.0.0.1:3200/ready",
+                ],
+                "GET",
+                &["origin", "x-api-key"],
+            ),
         ] {
             let request = request(arguments).unwrap_or_else(|| panic!("{arguments:?}"));
             assert_eq!(request.transfer.method, method, "{arguments:?}");
@@ -489,16 +550,89 @@ mod tests {
                 "{arguments:?}"
             );
         }
+    }
+
+    #[test]
+    fn curl_basic_authorization_header_is_basic_authentication() {
+        for (header, expected) in [
+            ("Authorization: Basic c3ludGhldGlj", true),
+            ("authorization: basic c3ludGhldGlj", true),
+            ("Authorization: Bearer synthetic", false),
+        ] {
+            let request = request(&["-H", header, "http://127.0.0.1:3200/ready"]).unwrap();
+            assert_eq!(request.fields["basic_auth"], expected, "{header}");
+            assert_eq!(
+                request.fields["headers"],
+                serde_json::json!(["authorization"])
+            );
+        }
+    }
+
+    #[test]
+    fn curl_credential_headers_are_reported_for_redaction() {
+        let arguments = [
+            "-d",
+            "{}",
+            "-H",
+            "X-Vault-Token: synthetic-token",
+            "-H",
+            "Origin: https://other.example.com",
+            "-HCookie: session=synthetic",
+            "http://127.0.0.1:3200/items",
+        ];
+        let mut found = Vec::new();
+        super::curl_credentials(arguments.into_iter(), |index, secret| {
+            found.push((index, secret));
+        });
+        assert_eq!(found, [(3, "synthetic-token"), (6, "session=synthetic")]);
+    }
+
+    #[test]
+    fn curl_options_that_keep_the_request_reach_local_request_rules() {
+        for options in [
+            &["--compressed"][..],
+            &["--retry", "3", "--retry-connrefused"],
+            &["-o", "/dev/null", "-w", "%{http_code}"],
+            &["--output", "-"],
+        ] {
+            let mut arguments = options.to_vec();
+            arguments.extend(["-d", "{}", "http://127.0.0.1:3200/items"]);
+            assert!(request(&arguments).is_some(), "{options:?}");
+        }
+    }
+
+    #[test]
+    fn curl_forms_that_change_or_hide_the_request_are_not_local_requests() {
         for arguments in [
+            &["-H", "Host: example.com", "http://127.0.0.1:3200/ready"][..],
             &[
                 "-H",
-                "X-Api-Key: synthetic-key",
-                "-H",
-                "x-api-key: synthetic-key",
+                "X-Original-Host: example.com",
                 "http://127.0.0.1:3200/ready",
-            ][..],
-            &["-H", "Host: example.com", "http://127.0.0.1:3200/ready"],
+            ],
+            &[
+                "-o",
+                "items.json",
+                "-d",
+                "{}",
+                "http://127.0.0.1:3200/items",
+            ],
             &["-H", "Cache-Control:", "http://127.0.0.1:3200/ready"],
+            &["-H", "@headers: file", "http://127.0.0.1:3200/ready"],
+            &[
+                "-H",
+                "X-HTTP-Method-Override: DELETE",
+                "http://127.0.0.1:3200/ready",
+            ],
+            &[
+                "-H",
+                "Content-Type: text/plain",
+                "-d",
+                "{}",
+                "http://127.0.0.1:3200/items",
+            ],
+            &["-d", "@items.json", "http://127.0.0.1:3200/items"],
+            &["-d", "{}", "-d", "{}", "http://127.0.0.1:3200/items"],
         ] {
             assert!(request(arguments).is_none(), "{arguments:?}");
         }

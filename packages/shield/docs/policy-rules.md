@@ -1259,9 +1259,11 @@ and bare content. Shield evaluates the URL with its encoded query included.
 values without `-G` (which send a request body). Inline curl headers for content
 negotiation, caching, conditional reads, and ranges use the same URL policy.
 For example, `--header 'Cache-Control: no-cache'` works with an allowed registry
-URL. Uploads, request bodies, other headers, credentials, cookies, explicit
-configuration files and proxy options such as `--proxy` leave the command to
-your argv rules, as do explicit argv rules for curl or wget.
+URL. Requests to `127.0.0.1` and `localhost` names accept other headers too,
+such as `Origin`. Uploads, request bodies, other headers to remote hosts,
+credentials, cookies, explicit configuration files and proxy options such as
+`--proxy` leave the command to your argv rules, as do explicit argv rules for
+curl or wget.
 
 Native hooks check for startup files such as `~/.curlrc` and `~/.wgetrc`. A
 command named `wget` can run GNU Wget2, so the hooks also check for
@@ -1308,8 +1310,10 @@ to follow a redirect to another host:
       /redirects: {exact: none}
 ```
 
-Ordinary curl GET/HEAD requests match this rule. `curl -L` and wget requests
-that follow redirects require another matching rule or approval.
+Ordinary curl GET/HEAD requests match this rule. Requests to `127.0.0.1` and
+`localhost` names can also carry headers such as `Origin`. `curl -L`, wget
+requests that follow redirects, and requests with credential headers such as
+`Authorization` require another matching rule or approval.
 This includes service names such as `auth.workspace.localhost` on every port.
 Quote IPv6 URLs in the shell, for example `curl -I 'http://[::1]:3000/health'`.
 Shield's generated localhost suggestion uses this same scope and requires

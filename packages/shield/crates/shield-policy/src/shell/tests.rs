@@ -1154,6 +1154,10 @@ fn local_curl_session_probes_use_fetch_policy_and_check_every_host() {
         ("curl -s -m 5 -H 'Accept: text/event-stream' http://docker-dev.workspace.localhost:5100/__mcp/metrics".into(), "allow"),
         ("curl -s -m 5 -u 'user:fixture' http://metrics.workspace.localhost:5200/api/health".into(), "ask"),
         ("curl -s -m 5 -H 'Host: example.com' http://docker-dev.workspace.localhost:5100/__mcp/metrics".into(), "ask"),
+        ("curl -s -m 5 -H 'Origin: https://other.example.com' -H 'MCP-Protocol-Version: 2026-07-28' http://docker-dev.workspace.localhost:5100/__mcp/metrics".into(), "allow"),
+        ("curl -s -m 5 -L -H 'Origin: https://other.example.com' http://docker-dev.workspace.localhost:5100/__mcp/metrics".into(), "ask"),
+        ("curl -s -m 5 -H 'Authorization: Bearer fixture' http://docker-dev.workspace.localhost:5100/__mcp/metrics".into(), "ask"),
+        ("curl -s -m 5 -H 'X-HTTP-Method-Override: DELETE' http://docker-dev.workspace.localhost:5100/__mcp/metrics".into(), "ask"),
     ] {
         let result = analyze(&source, Dialect::Bash, cwd, cwd, &engine).unwrap();
         assert_eq!(result["decision"], expected, "{source}: {result}");
@@ -1200,7 +1204,12 @@ fn local_curl_session_rpc_requires_an_explicitly_reviewed_endpoint() {
         (probe.replacen("curl ", "curl --proxy http://proxy.example.com ", 1), "ask"),
         (format!("http_proxy=http://proxy.example.com {probe}"), "ask"),
         (probe.replacen("curl ", "curl -H 'Host: example.com' ", 1), "ask"),
-        (probe.replace("--data-raw", "--data"), "ask"),
+        (probe.replace("--data-raw", "--data"), "allow"),
+        (probe.replace("--data-raw", "-d"), "allow"),
+        (probe.replacen("curl ", "curl -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' ", 1), "allow"),
+        (probe.replacen("curl ", "curl -H 'X-HTTP-Method-Override: DELETE' ", 1), "ask"),
+        (command("@request.json", url).replace("--data-raw", "-d"), "ask"),
+        (command("{", url), "ask"),
         ("curl -s -X DELETE -H 'Mcp-Session-Id: fixture-session' http://docker-dev.workspace.localhost:5100/mcp".into(), "ask"),
     ] {
         assert_eq!(evaluate(&engine, &source), expected, "{source}");
@@ -3074,9 +3083,47 @@ fn possible_functions_retain_external_policy_and_wrapper_denials() {
 }
 
 #[test]
+fn literal_brace_lists_decide_by_their_expansion_in_both_dialects() {
+    for dialect in [Dialect::Posix, Dialect::Bash] {
+        for (source, arguments, expected) in [
+            ("acme re{a..a}d", json!(["read"]), "allow"),
+            ("acme wr{i..i}te", json!(["write"]), "deny"),
+            (
+                "acme src/{goal,suite}",
+                json!(["src/goal", "src/suite"]),
+                "ask",
+            ),
+            ("acme stash@{0}", json!(["stash@{0}"]), "ask"),
+        ] {
+            assert_eq!(
+                acme_arguments(source, dialect),
+                (json!(expected), vec![arguments]),
+                "{dialect:?} {source}"
+            );
+        }
+        // These commands leave the option on.
+        for source in [
+            "part=x; acme re{a..a}d",
+            "set -- B; acme re{a..a}d",
+            "set -eu; acme re{a..a}d",
+        ] {
+            let result = analyze(source, dialect, "/acme", "/acme", &evaluator()).unwrap();
+            assert!(
+                result["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|operation| operation["coverage"] != "possible-brace-expansion"),
+                "{dialect:?} {source}: {result}"
+            );
+        }
+    }
+}
+
+#[test]
 fn literal_brace_options_are_scoped_and_child_shells_reset_option_state() {
     let uncertain = analyze(
-        "acme re{a..a}d",
+        "set +eB; acme re{a..a}d",
         Dialect::Bash,
         "/acme",
         "/acme",
@@ -3947,11 +3994,18 @@ fn zsh_and_dash_child_scripts_are_read_only_where_posix_parsing_matches() {
         "nohup zsh -lc 'acme read; acme write'",
         "dash -c 'acme write'",
         "/bin/dash -ec 'acme read | acme write'",
+        "bash -c 'acme wr{i..i}te'",
+        "sh -c 'acme wr{i..i}te'",
     ] {
         assert_eq!(preview(source)["decision"], "deny", "{source}");
     }
     // Readable scripts still ask: the child shell changes how the command runs.
-    for source in ["zsh -c 'acme read'", "dash -c 'acme read'"] {
+    // dash passes a brace word on as written.
+    for source in [
+        "zsh -c 'acme read'",
+        "dash -c 'acme read'",
+        "dash -c 'acme wr{i..i}te'",
+    ] {
         assert_eq!(preview(source)["decision"], "ask", "{source}");
     }
     // Syntax whose zsh meaning differs, and options that change parsing,
