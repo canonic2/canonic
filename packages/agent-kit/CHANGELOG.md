@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.0
+
+- Setup with `opencode` selected works in projects configured for OpenCode 2. It writes the server directly under `mcp`, which both versions read, and keeps the existing `mcp.servers` map. If that map already defines a server with the same name, setup stops with `Error::Conflict` because OpenCode 2 would use that definition instead. Remove or rename it, then run setup again.
+- Added `hosts::opencode_v2_defines` to check whether an OpenCode 2 `mcp.servers` map defines a given server.
+- **Breaking:** removed `hosts::OPENCODE_V2_REFUSAL`. Use `hosts::opencode_v2_defines` to detect a conflicting server instead of refusing every OpenCode 2 file.
+- **Breaking:** requires MCP Kit 0.37. The `Request`, `Requests` and `Response` types in `relay` come from MCP Kit, so applications that also depend on it directly must use 0.37.
+- Interactive prompts use TUI Kit 0.7. On Windows, pasting text that contains line breaks no longer confirms a prompt.
+
 ## 0.16.0
 
 - Added named answers for Claude Code choice questions. On Unix, `Terminal::question` reads the rendered question and `Terminal::answer` selects an option by its label, checks the highlight after each move and submits only on the chosen option. It refuses changed questions, multiple-selection dialogs, free-text options and ambiguous labels. Custom transports can drive the same steps with `Question::answer` and `Answer::step`.
