@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.37.0
+
+- **Breaking:** the optional `worker-process` feature requires Process Kit 0.12. Its worker traits and `Origin::identity` use Process Kit types, so servers that implement them or name those types must depend on Process Kit 0.12 as well.
+- On Windows, `worker-process` no longer uses unstable Rust features. It has the same toolchain requirement as the rest of the library: Rust 1.102 or newer.
+
 ## 0.36.0
 
 - The `authorization-server` feature now includes ML-DSA-65 verification. New trusted issuers and `private_key_jwt` clients require ML-DSA-65 signatures by default. The `ml-dsa` feature remains available as an alias.
