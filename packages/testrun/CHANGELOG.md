@@ -1,5 +1,23 @@
 # Testrun changelog
 
+## 0.29.0
+
+### Terminal, command and MCP targets
+
+- Waits without a `cursor` return only the newest output that no earlier `connect`, `observe` or `wait` result already returned, instead of repeating the latest output in every result.
+- Add `limit` and `compact` to `wait` for terminal, command and MCP targets to cap returned output bytes and omit raw terminal output/styles or repeated entry lists, refusing them when talking to an older manager that does not support them.
+- Limited reads now end with the newest output and report older output that `observe` omitted.
+- On Windows, send each key in a press separately so interactive terminal programs do not misread typed keys as a paste.
+
+### Goals and MCP calls
+
+- Expand run variables such as `${WORK}` inside the JSON of `call`, `request` and `answer` goal steps.
+- Fail a goal immediately when an MCP `call` returns an unexpected error so later checks cannot mask it, show the MCP reply when a `json result` or `result error` check fails, record every request and reply in the transcript, report missing files on `json file:` checks, and mask secrets and redact paths inside nested or escaped JSON strings.
+
+### Reliability
+
+- Include `closed: false` in the recovering health status while a failed target release retries, matching other unfinished release reports.
+
 ## 0.28.0
 
 ### YAML workflows
