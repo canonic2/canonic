@@ -1,5 +1,24 @@
 # Shield changelog
 
+## 0.95.0
+
+### Policy rules and diagnostics
+
+- Apply project MCP rules on `host:<name>` to any server configured in the agent's settings, with or without an installed permission pack; a project rule's `allow` answers the agent's prompt, undecided calls stay with the agent, and an `ask` or `deny` rule refuses the call when the agent's settings cannot identify the server.
+- Expand `~/` values in listed MCP rule arguments to absolute paths when matching, accept `.` for the project folder in `deny_read` and `deny_write` under schema version 2, and report the missing or unknown field with its line and column (without quoting values) when a rules or configuration file fails schema validation.
+- Start approval prompts and refusals with the Shield version, report version and build details in `shield status` and `shield doctor`, open patch refusals with their outcome, guide allowed `git pull` refusals toward separate fetch and merge commands instead of a policy rule, and point to history only when a decision was recorded (naming the failed check otherwise).
+
+### Agent hooks and terminal UI
+
+- Resolve literal shell brace lists such as `src/{goal,suite}` in both POSIX and Bash dialects unless an earlier command in the same source may have changed brace expansion, and decide local `curl` requests with a literal JSON body across any data option, safe literal headers, and fetch output/retry options (redacting sensitive header values from evidence and recognizing Basic `Authorization` headers).
+- Unify terminal proposal and review styling with TUI Kit 0.8 semantic roles across Dark and Light themes and color-fallback modes while keeping machine-readable output separate.
+- Document Antigravity command approval behavior on launch and resume, and document when a person can allow one denied request.
+
+### Security and release verification
+
+- **Breaking:** refuse the built-in main pack registry when its ML-DSA-65 signature pin is missing or empty, keeping custom registry trust settings independent of the built-in key. Builds from source must run from `packages/shield/` so Cargo loads the reviewed pin.
+- Require ML-DSA-65 release signature verification in addition to platform signatures for candidate installs and published installers.
+
 ## 0.94.0
 
 ### Agents and Hub integration
