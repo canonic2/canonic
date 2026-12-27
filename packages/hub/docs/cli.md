@@ -21,6 +21,7 @@ Use `hub --help` to see the commands in your installed version and
 | Answer an agent in its terminal | `hub agent attach EXECUTION_ID` | [Start an agent](agents.md#from-an-mcp-client) |
 | Stop one execution | `hub process stop --execution EXECUTION_ID` | [Stop services and commands](processes.md#stop-services-and-commands) |
 | Validate the project configuration | `hub config check` | [Project configuration](configuration.md) |
+| Approve or decline the project's checkout commands | `hub hook approve` | [Approve command hooks](hooks.md#approve-command-hooks) |
 | Connect the project’s agents | `hub setup` | [Set up Hub and your agents](agent-configuration.md) |
 | Find your project and workspace | `hub status` | [Where am I?](workspaces.md#see-where-you-are) |
 | See where agent tokens and time went | `hub report summary --last 7d` · `hub report compare --by agent claude codex` | [Summarize, compare and benchmark runs](agents.md#summarize-compare-and-benchmark-runs) |

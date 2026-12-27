@@ -675,6 +675,7 @@ pub(crate) fn registration_failure(
 ) {
     if let Some(hooks) = &operation.checkout_hooks {
         value["hooks"] = json!({"after_checkout":hooks.view(
+            root,
             crate::checkout::hooks::retryable(operation) || crate::checkout::hooks::interrupted(operation),
             operation.phase == Phase::Cancelled
         )});

@@ -13,9 +13,9 @@ use std::{collections::BTreeMap, path::Path};
 pub(crate) struct Command {
     pub(crate) id: String,
     #[serde(rename = "command")]
-    argv: Vec<String>,
+    pub(crate) argv: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    cwd: Option<String>,
+    pub(crate) cwd: Option<String>,
     timeout_ms: u32,
 }
 
@@ -31,11 +31,16 @@ impl Command {
             .find(|(key, _)| *key == event)
             .into_iter()
             .flat_map(|(_, hooks)| hooks)
-            .filter_map(|hook| Self::from_hook(recipe, hook, target))
+            .filter_map(|hook| Self::from_hook(recipe, event, hook, target))
             .collect()
     }
 
-    pub(crate) fn from_hook(recipe: &Recipe, hook: &Hook, target: Option<&str>) -> Option<Self> {
+    pub(crate) fn from_hook(
+        recipe: &Recipe,
+        event: Event,
+        hook: &Hook,
+        target: Option<&str>,
+    ) -> Option<Self> {
         match hook {
             Hook::Command {
                 id,
@@ -48,7 +53,7 @@ impl Command {
                     id: id.clone(),
                     argv: argv.to_vec(),
                     cwd: cwd.map(str::to_owned),
-                    timeout_ms: timeout_ms.unwrap_or(10_000),
+                    timeout_ms: timeout_ms.unwrap_or(event.default_timeout_ms()),
                 })
             }
             _ => None,
@@ -69,7 +74,7 @@ pub(crate) fn target_commands(recipe: &Recipe, target: &str, approved: bool) -> 
         .filter_map(|(event, hooks)| {
             let commands = hooks
                 .iter()
-                .filter_map(|hook| Command::from_hook(recipe, hook, Some(target)))
+                .filter_map(|hook| Command::from_hook(recipe, event, hook, Some(target)))
                 .collect::<Vec<_>>();
             (!commands.is_empty()).then_some((event, commands))
         })
@@ -295,16 +300,12 @@ impl Invocation {
     fn validate_timeout(&self) -> Result<()> {
         // The event has always traveled in the frozen environment. Keep the
         // owner frame readable by an installed worker that knows the old limit.
-        let event = self
+        let limit = self
             .command
             .environment
             .get("HUB_HOOK_EVENT")
-            .map(String::as_str);
-        let limit = [Event::BeforeLaunch, Event::AfterStop]
-            .into_iter()
-            .find(|candidate| event == Some(candidate.name()))
-            .unwrap_or(Event::AfterCheckout)
-            .max_timeout_ms();
+            .and_then(|event| serde_json::from_value(event.as_str().into()).ok())
+            .map_or(60_000, Event::max_timeout_ms);
         if !(1..=limit).contains(&self.timeout_ms) {
             return Err(crate::workspaces::model::Error::new(
                 "hook_protocol",
@@ -339,8 +340,11 @@ mod protocol_tests {
             (None, 60_000),
             (Some("unknown"), 60_000),
             (Some("after_ready"), 60_000),
+            (Some("after_completion"), 60_000),
+            (Some("after_checkout"), 900_000),
             (Some("before_launch"), 900_000),
             (Some("after_stop"), 900_000),
+            (Some("before_remove"), 900_000),
         ] {
             let mut frame = legacy.clone();
             if let Some(event) = event {

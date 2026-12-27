@@ -414,6 +414,10 @@ fn render_body(command: &Command, data: &Value, style: Style) -> (String, u8) {
         } if data["operation"]["cleanup"]["kind"] == "cleanup" => {
             cleanup_result(command, data, style)
         }
+        Command::Hook { .. }
+        | Command::Workspace {
+            command: WorkspaceCommand::Create { .. } | WorkspaceCommand::Prepare { .. },
+        } if data["cancelled_by_user"] == true => ("Nothing was changed.".into(), 0),
         _ if data["cancelled_by_user"] == true => ("Nothing was deleted.".into(), 0),
         _ if data["execution"].is_object() => execution(data, style),
         _ if data.get("operation").is_some() => operation(command, data, style),
@@ -1279,11 +1283,13 @@ fn copies(out: &mut String, workspace: &Value) {
         "copied",
         &format!("{done} of {} paths{note}", copies.len()),
     );
-    // Every copied path carries the same note about its source's revision.
+    // Every copied path carries the same note about its source's revision,
+    // except the dependency folders the summary already names.
     if let Some(message) = copies
         .iter()
         .filter(placed)
-        .find_map(|copy| copy["message"].as_str())
+        .filter_map(|copy| copy["message"].as_str())
+        .find(|message| !message.starts_with(crate::checkout::copy_coordination::INSTALL_NEEDED))
     {
         detail(out, "warning", &format!("copied paths {message}"));
     }

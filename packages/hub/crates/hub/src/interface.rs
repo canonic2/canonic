@@ -4,6 +4,7 @@ pub(crate) mod batch;
 pub mod cli;
 pub(crate) mod console;
 pub(crate) use canonic_hub_foundation::hash;
+pub(crate) mod hook_approval;
 pub(crate) mod http1;
 #[cfg(any(unix, windows))]
 pub(crate) mod mcp;

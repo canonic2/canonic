@@ -895,7 +895,7 @@ fn project_configuration() -> Vec<Tool> {
 fn prepare_tool() -> Tool {
     tool(
         "workspace_prepare",
-        "Retry one or more selected workspaces' current blocked checkouts with their recorded revisions, or supply an explicit replacement when a source choice is needed.",
+        "Retry one or more selected workspaces' current blocked checkouts with their recorded revisions, or supply an explicit replacement when a source choice is needed; asks the user before running checkout hook commands they haven't decided on.",
         &[
             workspace(),
             (
@@ -999,7 +999,7 @@ fn workspace_changes() -> Vec<Tool> {
 fn create_tool() -> Tool {
     tool(
         "workspace_create",
-        "Create one or more coding workspaces in parallel, fetching their integration base by default, registering the project root as needed and returning checkout preparation state without starting services or agents.",
+        "Create one or more coding workspaces in parallel, fetching their integration base by default, registering the project root as needed and returning checkout preparation state without starting services or agents; asks the user before running checkout hook commands they haven't decided on.",
         &[
             (
                 "name",

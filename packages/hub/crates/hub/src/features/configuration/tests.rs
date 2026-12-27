@@ -14,14 +14,25 @@ fn named_checkout_hooks_use_the_declared_argv_with_their_own_options() {
         "hooks":{"after_checkout":[{"id":"install","action":"command","command":"install","timeout_ms":40000}]}
     });
     let config = parse(&input).unwrap();
-    let hook = &config.recipe.hooks.after_checkout[0];
-    let command = crate::execution::hooks::Command::from_hook(&config.recipe, hook, None).unwrap();
+    let command = |config: &Configuration| {
+        let command = crate::execution::hooks::Command::from_hook(
+            &config.recipe,
+            crate::features::configuration::hooks::Event::AfterCheckout,
+            &config.recipe.hooks.after_checkout[0],
+            None,
+        );
+        serde_json::to_value(command.unwrap()).unwrap()
+    };
     assert_eq!(
-        serde_json::to_value(command).unwrap(),
+        command(&config),
         json!({
             "id":"install","command":["install-tool","setup"],"timeout_ms":40000
         })
     );
+    let hook = &mut input["hooks"]["after_checkout"][0];
+    hook.as_object_mut().unwrap().remove("timeout_ms");
+    let config = parse(&input).unwrap();
+    assert_eq!(command(&config)["timeout_ms"], 300_000);
     input["hooks"]["after_checkout"][0]["command"] = json!("missing");
     let error = parse(&input).err().unwrap();
     assert_eq!(error.field, "/hooks/after_checkout/0/command");

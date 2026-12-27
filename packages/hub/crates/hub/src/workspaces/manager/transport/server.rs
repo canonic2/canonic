@@ -977,6 +977,9 @@ fn serve_engine(
     identity
         .capabilities
         .push(super::WORKSPACE_LIST_OPTIONS.into());
+    identity
+        .capabilities
+        .push(super::CHECKOUT_HOOK_APPROVAL.into());
     #[cfg(debug_assertions)]
     if fixture.is_some() && fixture_owner::legacy_process_list() {
         identity

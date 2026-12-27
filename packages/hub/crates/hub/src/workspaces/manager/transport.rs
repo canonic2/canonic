@@ -48,6 +48,9 @@ const CODEX_HOOK_APPROVAL: &str = "hub-codex-hook-approval-v1";
 const TASK_OPTIONAL_REVISION: &str = "hub-task-optional-revision-v1";
 /// The manager supports compact/detailed `workspace_list` rows and `--branch` filtering.
 const WORKSPACE_LIST_OPTIONS: &str = "hub-workspace-list-options-v1";
+/// The manager runs the checkout hook commands the user approved. An earlier
+/// one skips them.
+const CHECKOUT_HOOK_APPROVAL: &str = "hub-checkout-hook-approval-v1";
 
 fn removal_inventory_upgrade_error(identity: &Identity) -> Error {
     upgrade_refusal(
@@ -1011,8 +1014,30 @@ fn send_request(
         {
             Some(TASK_OPTIONAL_REVISION)
         }
+        Action::Create { .. } | Action::Prepare { .. }
+            if crate::checkout::hooks::approval::applies(crate::workspaces::project::root_of(
+                &root,
+            )) =>
+        {
+            Some(CHECKOUT_HOOK_APPROVAL)
+        }
         _ => None,
     };
+    if capability == Some(CHECKOUT_HOOK_APPROVAL)
+        && let Some(earlier) = &manager
+        && !earlier
+            .capabilities
+            .iter()
+            .any(|cap| cap == CHECKOUT_HOOK_APPROVAL)
+    {
+        manager = upgrade::ensure(
+            &root,
+            &runtime,
+            budget.deadline(),
+            upgrade::SelectionMode::Required,
+        )?;
+        envelope.requires[0] = state_requirement(&root)?;
+    }
     envelope.requires.extend(capability.map(str::to_owned));
     let deliver = |envelope: &Request| {
         let _traced = crate::interface::trace::span("ipc.request");
@@ -1112,7 +1137,11 @@ fn send_request(
     {
         if matches!(
             capability,
-            PROCESS_RESTART | REMOVAL_INVENTORY | TASK_OPTIONAL_REVISION | WORKSPACE_LIST_OPTIONS
+            PROCESS_RESTART
+                | REMOVAL_INVENTORY
+                | TASK_OPTIONAL_REVISION
+                | WORKSPACE_LIST_OPTIONS
+                | CHECKOUT_HOOK_APPROVAL
         ) {
             if identity.protocol != VERSION {
                 return Err(bound_error(
@@ -1135,6 +1164,10 @@ fn send_request(
                 TASK_OPTIONAL_REVISION => upgrade_refusal(
                     &identity,
                     "this manager requires if_revision on task additions; pass if_revision, or run hub manager drain or let its work finish and retry with the updated Hub",
+                ),
+                CHECKOUT_HOOK_APPROVAL => upgrade_refusal(
+                    &identity,
+                    "this manager is from an earlier Hub that skips the checkout hook commands you approved; run hub manager drain or let its work finish, then retry with the updated Hub",
                 ),
                 _ => upgrade_refusal(
                     &identity,

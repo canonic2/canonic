@@ -1740,6 +1740,58 @@ fn confirmed_cleanup_and_reset_refuse_an_older_manager_without_removal_inventory
     require_removal_inventory(&root).unwrap();
 }
 
+/// An earlier manager skips commands the user approved, without saying so.
+#[test]
+fn checkout_hook_commands_never_reach_a_manager_that_skips_approved_ones() {
+    let (_temp, root) = profile();
+    fs::write(
+        root.join("hub.yml"),
+        json!({"version":2,"hooks":{"after_checkout":[
+            {"id":"install","action":"command","command":["/usr/bin/true"]}
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+    let prepare = || Action::Prepare {
+        workspace: "acme".into(),
+        selection: crate::workspaces::model::PreparationRequest {
+            operation: id().unwrap(),
+            generation: id().unwrap(),
+            from: None,
+            repo_from: Vec::new(),
+        },
+        request_id: id().unwrap(),
+    };
+    let older = || {
+        let capabilities = vec![state_requirement(&root).unwrap()];
+        Identity::new("0.82.0".into(), VERSION, capabilities).unwrap()
+    };
+    let refuses: Answer = |_, _| panic!("the request must not reach this manager");
+
+    let admission = Admission::new();
+    let work = admission.hold().unwrap();
+    let busy = FakeManager::serve(&root, older(), admission, Value::Null, refuses);
+    // Where it could be replaced, its running work keeps it.
+    for (launch, code) in [
+        (true, "manager_outdated"),
+        (false, "manager_upgrade_required"),
+    ] {
+        let error = request(&root, prepare(), launch).unwrap_err();
+        assert_eq!(error.code, code, "{error:?}");
+        assert_eq!(error.context["request_sent"], false);
+        assert_eq!(error.context["manager_id"], busy.manager);
+    }
+    drop(work);
+    drop(busy);
+
+    // Without commands that need an answer, both builds do the same.
+    fs::write(root.join("hub.yml"), "version: 2\n").unwrap();
+    let _manager = FakeManager::serve(&root, older(), Admission::new(), Value::Null, |_, _| {
+        Ok(json!("prepared"))
+    });
+    assert_eq!(request(&root, prepare(), false).unwrap(), "prepared");
+}
+
 #[test]
 fn task_mutations_get_extended_deadline_and_reconcile_lost_replies() {
     use crate::features::task::model::{Change, Input};

@@ -370,13 +370,26 @@ fn blocked_managed(workspace: &Workspace, operation: &Operation) -> bool {
             || (workspace.git_receipt.is_none() && workspace.gate_receipt.is_none()))
 }
 
-pub(crate) fn retryable(workspace: &Workspace, operation: &Operation) -> bool {
+/// Whether `workspace prepare` can continue `operation`, with its recorded
+/// selection or a revised one.
+fn preparable(workspace: &Workspace, operation: &Operation) -> bool {
     workspace.removal.is_none()
         && workspace.operation_id == operation.id
-        && operation.phase != Phase::Cancelled
         && blocked_managed(workspace, operation)
-        && !selection_required(operation)
         && !super::hooks::interrupted(operation)
+}
+
+/// Whether a plain retry, with the recorded selection, can continue `operation`.
+pub(crate) fn retryable(workspace: &Workspace, operation: &Operation) -> bool {
+    preparable(workspace, operation)
+        && operation.phase != Phase::Cancelled
+        && !selection_required(operation)
+}
+
+/// Whether a revised selection can replace `operation`. An attempt that got as
+/// far as its checkout hooks keeps its revision.
+pub(crate) fn revisable(workspace: &Workspace, operation: &Operation) -> bool {
+    preparable(workspace, operation) && !super::hooks::retryable(operation)
 }
 
 /// A repeated request matches what it first asked for: a retry names the

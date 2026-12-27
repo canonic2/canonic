@@ -962,6 +962,12 @@ fn operations_lead_with_one_result_line() {
         Style::plain(true),
     );
     assert_eq!((cancelled.as_str(), code), ("Nothing was deleted.", 0));
+    let (cancelled, _) = render(
+        &start,
+        &json!({"cancelled_by_user": true}),
+        Style::plain(true),
+    );
+    assert_eq!(cancelled, "Nothing was changed.");
 }
 
 #[test]

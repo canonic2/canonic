@@ -281,6 +281,8 @@ pub fn shortcut(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString> 
 #[derive(Debug, Clone, Subcommand)]
 pub enum WorkspaceCommand {
     /// Retry blocked checkouts, with their recorded revision selection or a revised one, preserving tasks.
+    ///
+    /// Asks before running checkout hook commands you haven't decided on; without a terminal it refuses.
     Prepare {
         /// Workspace ID, name or project#workspace; repeat for several. Defaults to the current directory.
         #[arg(short = 'w', long, value_name = "WORKSPACE")]
@@ -326,6 +328,8 @@ pub enum WorkspaceCommand {
         provider: String,
     },
     /// Create one or more checkouts in parallel and register the project. Git and Gate projects need no hub.yml.
+    ///
+    /// Asks before running checkout hook commands you haven't decided on; without a terminal it refuses.
     Create {
         #[command(flatten)]
         initial: crate::features::task::initial::Initial,
@@ -516,6 +520,11 @@ pub enum Command {
     Secret {
         #[command(subcommand)]
         command: SecretsCommand,
+    },
+    /// Review the commands this project's checkout hooks run.
+    Hook {
+        #[command(subcommand)]
+        command: HookCommand,
     },
     /// Create a starter hub.yml for services and commands without configuring agents.
     Init {
@@ -999,6 +1008,12 @@ pub enum ConfigCommand {
 pub enum SecretsCommand {
     /// Review a project-suggested development grant with --dry-run.
     Approve(SecretApproval),
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum HookCommand {
+    /// Approve or decline the `after_checkout` commands in a terminal; without one, report the saved answer.
+    Approve,
 }
 
 #[derive(Debug, Clone, clap::Args)]

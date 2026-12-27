@@ -439,7 +439,12 @@ impl Server {
         {
             return Outcome::Tool(envelopes::result(envelope));
         }
-        self.dispatch(name, arguments, context, public, true)
+        match selections::prepare(&self.cli(arguments), name, arguments) {
+            Err(envelope) => Outcome::Tool(envelopes::result(envelope)),
+            Ok(None) => self.dispatch(name, arguments, context, public, true),
+            // Hooks that changed while the question was open are asked about again.
+            Ok(Some(selection)) => self.choose(name, public, selection, context),
+        }
     }
 
     #[expect(

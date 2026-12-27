@@ -68,6 +68,8 @@ pub(super) fn eligible(action: &Action, launch: bool) -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum SelectionMode<'a> {
     Compatible,
+    /// The serving manager would carry out this request differently.
+    Required,
     ProcessRun(Option<ManagerImage<'a>>),
     BatchExec,
 }
@@ -87,7 +89,7 @@ impl<'a> SelectionMode<'a> {
 
     pub(super) fn pinned_image(self) -> Option<ManagerImage<'a>> {
         match self {
-            Self::Compatible => crate::mcp_manager_image(),
+            Self::Compatible | Self::Required => crate::mcp_manager_image(),
             // The worker image owns run admission even when the frontend
             // retains the foreground owner channel.
             Self::ProcessRun(image) => image,
@@ -436,10 +438,16 @@ fn ensure_build(
                     return Ok(None);
                 }
                 error.context.insert("request_sent".into(), json!(false));
-                let advice = if matches!(admission, SelectionMode::BatchExec) {
-                    "No batch command request was sent for this workspace."
-                } else {
-                    "No process run request was sent. Retry the same run."
+                let advice = match admission {
+                    SelectionMode::BatchExec => {
+                        "No batch command request was sent for this workspace."
+                    }
+                    SelectionMode::Compatible | SelectionMode::Required => {
+                        "No request was sent. Retry it."
+                    }
+                    SelectionMode::ProcessRun(_) => {
+                        "No process run request was sent. Retry the same run."
+                    }
                 };
                 error.message = format!("{}. {advice}", error.message);
                 return Err(error);

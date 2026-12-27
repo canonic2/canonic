@@ -89,22 +89,8 @@ retry rules. Use an inline command or a script for a hook that needs its own
 setup. Commands with dependencies, target-specific inputs or Hub tokens are
 ineligible as hook references.
 
-To enable command hooks, add the following to the ignored, untracked
-`hub.local.yml` beside the relevant project configuration. Enable this
-option for configurations whose scripts you trust.
-
-```yaml
-version: 2
-hooks:
-  allow_commands: true
-```
-
-- For `after_checkout` and `before_remove`, Hub reads approval from the
-  owning project's default configuration and its local override.
-- For target hooks, Hub checks the selected execution configuration. A
-  linked checkout can also use approval from the owning project's default
-  configuration. To disable a target event in one checkout, override that
-  event's action list with `[]` in the checkout's local file.
+Command hooks run only after you [approve them](#approve-command-hooks) on your
+computer. The shared `hub.yml` can't approve its own commands.
 
 | Event | When it runs |
 | --- | --- |
@@ -130,13 +116,19 @@ the checkout root. Named commands run from the referenced command's
 checkout-relative `cwd`, which defaults to the root.
 Use an explicit shell command when a script needs shell syntax. Hub closes
 standard input and discards command output. Use an artifact file for output
-you want to keep. The default timeout is 10 seconds. Set `timeout_ms` up to
-`900000` (15 minutes) for `before_launch` and `after_stop`, or up to
-`60000` (60 seconds) for other events. Use finite foreground scripts.
-Each timeout applies to one action. While `before_launch` runs, Hub continues
-to supervise other running targets. `after_stop` runs after cleanup and delays
-completion of the stop until its actions finish or time out. Reissuing stop
-leaves the cleanup hook running.
+you want to keep. Use finite foreground scripts.
+
+Each action has its own timeout. Set `timeout_ms` when the default doesn't fit:
+
+| Event | Default | Longest `timeout_ms` |
+| --- | --- | --- |
+| `after_checkout` | 5 minutes | `900000` (15 minutes) |
+| `before_launch`, `after_stop`, `before_remove` | 10 seconds | `900000` (15 minutes) |
+| `after_ready`, `after_completion` | 10 seconds | `60000` (60 seconds) |
+
+While `before_launch` runs, Hub continues to supervise other running targets.
+`after_stop` runs after cleanup and delays completion of the stop until its
+actions finish or time out. Reissuing stop leaves the cleanup hook running.
 
 Scripts receive `PATH`, `HOME` and `TMPDIR` from the Hub process that runs them.
 For `after_checkout` that is the project's manager, which keeps the environment
@@ -151,10 +143,78 @@ receive `HUB_HOOK_TARGET`. Target hooks and `before_remove` receive
 script receives `HUB_HOOK_EXIT_CODE` or `HUB_HOOK_SIGNAL` when available.
 Target secrets and target environment values are scoped to the target itself.
 
+## Approve command hooks
+
+### Checkout commands
+
+When an `after_checkout` command needs your answer, `hub workspace create` and
+`hub workspace prepare` show it and ask once for all the workspaces you named:
+
+- **Run them** runs the commands in these checkouts and later ones.
+- **Continue without them** sets up the workspaces and skips the commands.
+- **Cancel** creates nothing and remembers nothing.
+
+The question also says whether the project's [sandbox](sandbox.md) limits where
+the commands can write, and which paths it adds.
+
+When an agent creates a workspace through [MCP](mcp.md), its host shows you the
+same question as a form.
+
+Hub remembers your answer for each exact command, in every project that uses
+it. It asks again when a command's program, arguments or working directory
+changes, or the project's `sandbox` does. Editing a script that a command runs
+asks nothing, so review those changes as you review other code.
+
+When nobody can be asked, such as in CI or a host without forms, the request
+stops with `hook_approval_required` before it creates or continues a checkout.
+Answer in a terminal, then repeat the request:
+
+```sh
+hub --project /path/to/acme hook approve
+```
+
+Run the same command to change an earlier answer for workspaces you create
+later. Without a terminal, it reports the saved answer: `declined` when you
+declined any of the commands.
+
+A workspace that is already blocked keeps the commands it was created with. To
+answer for those, run its `hub workspace prepare` command in a terminal, which
+asks and then continues the setup.
+
+After you update Hub, a manager that an earlier version started may still be
+running the project's services. It can't read your answers, so Hub replaces it
+first. If its work can't move, the request stops with `manager_outdated`,
+`handover_deferred` or `manager_upgrade_required`. Let the work finish or run
+`hub manager drain`, then retry.
+
+Answers are kept under `~/.hub/`. They protect you from a changed project file,
+not from a program that already runs under your account.
+
+### Commands for every event
+
+Target and `before_remove` commands run only after you add the following to the
+ignored, untracked `hub.local.yml` beside the relevant project configuration.
+It approves every command hook, including checkout commands and later changes,
+so use it for configurations whose scripts you trust.
+
+```yaml
+version: 2
+hooks:
+  allow_commands: true
+```
+
+- For `after_checkout` and `before_remove`, Hub reads this setting from the
+  owning project's default configuration and its local override.
+- For target hooks, Hub checks the selected execution configuration. A
+  linked checkout can also use the setting from the owning project's default
+  configuration. To disable a target event in one checkout, override that
+  event's action list with `[]` in the checkout's local file.
+
 ## Retry a blocked hook
 
 Run `hub workspace show -w feature --json`. The `hooks.after_checkout` list
-shows each action's progress. The preparation blocker names the failed action
+shows each action's progress. A command you declined is `skipped`, with the
+step that changes your answer. The preparation blocker names the failed action
 and its cause, such as a missing input or an occupied destination.
 
 Resolve the blocker and run the reported `retry_command`. Hub resumes the
@@ -162,7 +222,7 @@ recorded setup in the same checkout and skips completed actions. If you need
 another attempt, use a fresh request ID. See
 [Retry a blocked creation](checkouts.md#retry-a-blocked-creation).
 
-Hub checks current local approval before resuming a command step. If Hub lost
+Hub checks your approval again before resuming a command step. If Hub lost
 the command's outcome during an interruption, inspect its effects and remove
 the incomplete workspace before creating a replacement.
 

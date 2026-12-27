@@ -407,6 +407,9 @@ pub(crate) fn render(data: &Value) -> (String, u8) {
                 .or_else(|| entry["data"]["operation"]["phase"].as_str())
                 .unwrap_or("ok");
             let _ = write!(out, "\n  [ok] {item}: {detail}");
+            for note in crate::checkout::preparation::view::notes(&entry["data"]["workspace"]) {
+                let _ = write!(out, "\n       {note}");
+            }
         } else {
             let code = entry["error"]["code"].as_str().unwrap_or("failed");
             let message = entry["error"]["message"]

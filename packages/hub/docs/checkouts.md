@@ -284,6 +284,13 @@ revisions in each copied path's `message`. Generate them again in the new
 workspace, or update the source before creating it. For a Gate checkout, Hub
 compares each repository.
 
+When a copied dependency folder comes from a different lockfile than the new
+checkout has, its `message` says that an install is needed and names the
+lockfile, and the result repeats it. Hub checks `node_modules`, `.venv`,
+`venv`, Composer's `vendor` and CocoaPods' `Pods` against the nearest lockfile
+above each folder. It installs nothing itself. To install automatically, add an
+[`after_checkout` command](hooks.md#run-a-command-at-a-lifecycle-event).
+
 The result lists each path as `cloned` or `copied`, or says why it was skipped:
 
 | Outcome | Meaning |
@@ -303,10 +310,9 @@ once.
 
 A failed copy never fails creation. To review what happened later, run
 `hub workspace show -w WORKSPACE --json` and inspect `data.copies`.
-Copies reflect the source at creation time and can differ from the
-workspace's lockfile. Run your install command afterwards when that matters.
-Hub can run it explicitly through [Process services](processes.md); with the
-dependencies already in place it is usually quick. Use
+Copies reflect the source at creation time. If the source's own dependencies
+were out of date with its lockfile, the copies are too, and Hub can't tell. An
+install with the dependencies already in place is usually quick. Use
 `hub workspace create NAME --no-copy` to skip copying for one workspace.
 
 Each pattern is limited to 256 matches. When a 257th match is found, Hub

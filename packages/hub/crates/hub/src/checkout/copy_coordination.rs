@@ -203,6 +203,7 @@ impl Engine {
         settle_repeats(&mut copies, &earlier, &destination, &operation.id, resumed);
         if unfinished {
             note_revisions(&mut copies, operation.attach(), &source);
+            note_installs(&mut copies, &source, &destination);
             self.copy_checkpoint(operation, workspace, &copies)?;
         }
         Ok(())
@@ -231,12 +232,15 @@ impl Engine {
     }
 }
 
+fn placed(copy: &Copy) -> bool {
+    matches!(copy.outcome, Outcome::Cloned | Outcome::Copied)
+}
+
 /// Says on each copied path when its source has another commit checked out than
 /// the one the workspace starts from, as output generated from the source's
 /// files may not match the new checkout. A revision that cannot be read adds
 /// nothing: copying never depends on it.
 fn note_revisions(copies: &mut [Copy], arguments: &Attach, source: &Path) {
-    let placed = |copy: &Copy| matches!(copy.outcome, Outcome::Cloned | Outcome::Copied);
     if !copies.iter().any(placed) {
         return;
     }
@@ -250,6 +254,29 @@ fn note_revisions(copies: &mut [Copy], arguments: &Attach, source: &Path) {
     );
     for copy in copies.iter_mut().filter(|copy| placed(copy)) {
         copy.message = Some(message.clone());
+    }
+}
+
+/// Starts the note on a copied dependency folder that needs an install.
+pub(crate) const INSTALL_NEEDED: &str = "install needed: ";
+
+/// Says on each copied dependency folder when the new checkout's lockfile isn't
+/// the source's, replacing the general note about its revision. Hub installs
+/// nothing itself.
+fn note_installs(copies: &mut [Copy], source: &Path, destination: &Path) {
+    let paths = copies
+        .iter()
+        .filter(|copy| placed(copy))
+        .filter_map(|copy| copy.path.as_deref());
+    let outdated = copy::lockfiles::outdated(source, destination, paths);
+    for copy in copies.iter_mut().filter(|copy| placed(copy)) {
+        let lockfile = copy.path.as_deref().and_then(|path| outdated.get(path));
+        if let Some(lockfile) = lockfile {
+            copy.message = Some(crate::workspaces::model::one_line(
+                &format!("{INSTALL_NEEDED}{lockfile} differs from the copy source"),
+                1024,
+            ));
+        }
     }
 }
 
