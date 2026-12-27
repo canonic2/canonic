@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.94.0
+
+- Breaking change: `workspace_list` and `hub workspace list --json` return compact summaries with each workspace's identity, checkout path, branch, creation time, runtime state, task summary and preparation outcome. Pass `details: true` or `--details` for full records, or use `workspace show` for one workspace.
+- Follow what a Claude Code agent writes between tool calls by naming the new `agent.message` milestone, as in `hub agent watch EXECUTION --json --events agent.message,agent.report`. `hub agent wait` and `agent_wait` accept it too. Output without it stays the same.
+- Recognize the end of a Claude Code turn when Claude Code doesn't redraw its mode line, as 2.1.358 does in auto mode. Waits used to run to their timeout with `unrecognized_screen`.
+- Report Claude Code permission prompts while the tool call above them blinks, and don't take a pause in a streamed answer for the end of a turn. Messages refuse while the input box holds a draft or a shell command.
+- With `permissions.authority: shield`, the tool decisions in your MCP definitions apply through Shield in Claude Code, Codex, Antigravity CLI and Copilot CLI. `hub setup` asks you to confirm new or looser decisions and names agents they can't reach. This needs Shield 0.94.0 or later.
+- Add notes, checks and steps to a task without the revision you read: `if_revision` is optional on `task_note_add`, `task_check_add` and `task_step_add`, and `--if-revision` on their commands. Pass it to keep the conflict check.
+- Hub generates a request ID for task changes sent without one and uses it to find the outcome when a reply is lost, so a retry doesn't repeat the change.
+- MCP calls with invalid arguments return the expected pattern, length or range and the property's description.
+- Filter workspaces by branch with `hub workspace list --branch NAME`, or `branch` on `workspace_list`. The list now reports a ready workspace as `ready`, as `operation_show` does.
+- Removing several workspaces records each removal without waiting for another one's deletion, so later ones no longer run out of time. MCP removals follow the deletion until 100 seconds after the call started, and a slow answer to the review never refuses one.
+- Workspace removal no longer reports its own lock as a running shell when it deletes the workspace's record. In Gate projects it also recognizes a squash merge whose lines changed again later, and deletes the merged branch.
+- On Windows, `hub setup` writes and updates agent configuration without registering a workspace, which Windows doesn't support. Existing setup records keep their approvals.
+- On Windows, Hub can save its state, histories and login records, finds `git`, `gate`, `shield` and agent programs by their Windows names, and notices when a login connection closes. Connecting while an earlier Hub process is exiting no longer fails with an access error.
+- On Windows, prompts accept symbols typed as Alt codes, and a pasted line break doesn't confirm them.
+- Relative `PATH` entries are skipped on every platform when Hub looks for programs.
+
 ## 0.93.0
 
 - Configure OpenCode 1 and 2 with the same project setup. Hub preserves existing OpenCode 2 server definitions and reports naming conflicts before writing changes.
