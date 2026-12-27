@@ -1,5 +1,33 @@
 # Shield changelog
 
+## 0.94.0
+
+### Agents and Hub integration
+
+- Apply Hub's reviewed MCP server and tool decisions when `permissions.authority` is `shield`, combining them with Shield's own rules (the stricter decision wins) in both live hooks and `policy_evaluate`, and answer native prompts in Claude Code, Codex, Antigravity and Copilot CLI. New projects include `.hub/local/agent-config/tool-decisions.json` in `access_paths.deny_write`.
+- Apply installed pack MCP rules to Copilot CLI `<server>-<tool>` calls by reading Copilot's MCP config files (`mcp-config.json`, `.mcp.json` and `.github/mcp.json`), refusing ambiguous or unreadable configurations when pack MCP rules are installed, and falling back to the nearest remaining project folder when the working directory was deleted.
+- Allow Antigravity sessions to create, edit and remove files in their current conversation's scratch folder and read Antigravity's generated MCP tool schemas, matching live hooks in `policy_evaluate` previews.
+- Offer one-time approval for an Ask a Codex prefix covers while a session grant is active (while keeping policy denials refused), refresh `.codex/rules/shield.rules` automatically on the next request after policy edits that only remove or narrow prefixes, accept project-relative executables such as `./vendor/bin/phpunit` in pack prefixes (`codex-relative-executable-prefixes-v1`), and check agent-file drift in `shield doctor` (and note when files were not compared in `shield status`).
+
+### Agent hooks
+
+- Keep a pipeline stage's file evidence unless another stage may change files, so file-checking rules cover commands such as `node tools/check.mjs | head`, check environment requirements for literal commands in any position, and name the stage or output redirection that kept a requirement from being checked.
+- Decide more shell constructs without prompting: resolve wildcards after an output redirection to a literal file they cannot match, check `**/` across both Bash and zsh file lists for read-only commands, decide plain literal variable assignments by the commands that use them, decide `grep -e "$name" FILE` by its options and paths when rules do not depend on the search text, model `sed` `{...}` blocks and `n`/`N` commands plus `find` reference-file tests (`-newer`, `-anewer`, `-cnewer`, `-Bnewer`, `-mnewer` and file-based `-newerXY`), analyze unquoted shell here-documents as they expand, and stop allowing `test "$(command)" = text` when a rule could match the output.
+- Decide `cd <missing project folder> && command` as if the folder existed, check read-only commands after `cd <folder>;` from that folder, name the folder a failing `cd` resolved from, and offer host-valid approved-folder and unresolved-`cd` recovery commands per agent.
+- Apply execution trust to file wildcards in `;` and `&&` lists, allow running other products' `mcp serve` with ordinary variables, allow managing `.shield` and `.config/shield` strictly inside verified temporary write roots outside enrolled projects, and allow running a project's own local Shield build against verified temporary `HOME` and project folders under ordinary policy or pinned session grants.
+
+### MCP server and policy diagnostics
+
+- Report the conversation reference beside `session_mode_set`, `session_grant_list` and `session_grant_propose` calls so `session_mode_set` can be a session's first request, distinguish unknown or expired session references, report a first temporary-policy proposal as pending, name both versions when a newer Shield requires reconnecting, and explain when the working directory is in a separate nested Shield project in both hooks and `policy_evaluate`.
+- Name the `deny_read` or `deny_write` list, path, unmet requirement, matching rule, unresolvable shell word, or `env`/assignment-prefix variables in refusals and native approval prompts, identify long commands by their opening words, and strip control and text-direction characters from human-facing reasons.
+- Expose nullable UTC `observed_at` timestamps on `pack_updates.sources` entries with clearer cached-metadata wording, and clarify exact `rule_ref` lookup versus paged listing in `rule_list`.
+- Support `requirements.executable_blake3` (`executable-blake3-v1`) to pin a canonical project executable by BLAKE3 digest in temporary `rule_add` grants, refuse proposed rules that set Node trust settings explicit policy ignores, and report existing custom rules that do in `shield doctor`.
+
+### Security and platform
+
+- **Breaking:** HTTPS pack registry downloads require TLS 1.3 with hybrid post-quantum key exchange (`X25519MLKEM768`) by default.
+- On Windows consoles, interactive prompts combine pasted key bursts into a single paste event so pasted line breaks do not confirm prompts, deliver non-ASCII Alt-code symbols as character input, and leave Ctrl-Z and Ctrl-Alt-Z as ordinary input.
+
 ## 0.93.0
 
 - Verify both ML-DSA-65 and Ed25519 signatures on the built-in pack catalog. Shield refuses an update if either signature is missing or invalid.
