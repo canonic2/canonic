@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.38.0
+
+- **Breaking:** worker protocol version 4 requires matching frontend and worker builds so the frontend can decode state-only retries. Restart a running frontend when upgrading across wire versions.
+- Align core, stdio and HTTP drivers with MCP `2026-07-28`: accept unversioned `notifications/cancelled` on stdio even when legacy protocols are disabled, send `notifications/cancelled` before server-initiated subscription completions, check HTTP `Origin` before rejecting unsupported methods, return HTTP `400` for missing or mistyped `_meta` protocol version or client capabilities, echo readable request IDs and omit `id` on unreadable or fatal modern frames, support bounded state-only retries (`RequestContext::state_only`), and reject conflicting or over-capacity approval continuation state (`Approvals::keep_continuation`).
+- Add server composition and testing APIs: `router::ToolRouter`, `router::Route`, typed tool registration and server-owned service injection (`Route::typed`, `router::Services` with the `typed-tools` feature), `resource::ResourceRouter`, `middleware::Stack` (`RateLimit`, `Telemetry`), `Catalog::select` and `tool::Visibility` / `tool::ToolView` with `Session::receive_with_grant`, `subscription::Bus` / `MemoryBus`, and `testing::Host` for in-memory server tests.
+- Add optional runtime adapters and storage: `http::tower` (`tower` feature) for Tokio/Tower HTTP services and async handlers, `http::EndpointPolicy` and `http::Continuations`, `oauth::JwtVerifier` and `oauth::ClientDocuments`, atomic SQLite OAuth grant storage (`oauth::open_sqlite` with the `durable-grants` feature) with current client policy rechecks and replay revocation error surfacing, `files::FileRoot` (`files` feature) for directory-relative resource reads and skills snapshots, and `jobs::Store` (`task-runtime`, with Unix crash recovery in `durable-tasks`) for independent background job execution.
+- Report expected patterns, lengths, numeric bounds and property descriptions when tool arguments fail JSON Schema validation.
+
 ## 0.37.0
 
 - **Breaking:** the optional `worker-process` feature requires Process Kit 0.12. Its worker traits and `Origin::identity` use Process Kit types, so servers that implement them or name those types must depend on Process Kit 0.12 as well.
