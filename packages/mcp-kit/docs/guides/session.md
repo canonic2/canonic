@@ -5,8 +5,9 @@ resource dispatch, see [Skills and modern context](skills.md#protocols-context-a
 Use `Session::try_new` to validate that composition before accepting input.
 `Session::new` also validates configuration, but defers reporting failures:
 processing a parsed message then returns `Inbound::Fatal` with code `-32603`
-and a null request ID. Use `try_new` when startup must report configuration
-errors before a client connects.
+and no usable request ID. With modern support enabled, the session omits
+`id` in these errors and on unreadable frames. Legacy-only sessions include
+`"id": null`. Use `try_new` to report errors before a client connects.
 
 Both constructors reject protocol-owned names in product method and notification
 registrations, including when a capability is disabled. The error names the
@@ -29,7 +30,8 @@ modern support is a configuration error.
 In modern-only sessions, discovery and unsupported-version errors list only
 `2026-07-28`. Requests without protocol metadata return `-32602`, including
 `initialize` and `ping`; metadata naming a legacy revision returns `-32022`.
-Notifications without the modern revision are ignored. Independent HTTP
+On stdio, `notifications/cancelled` can omit version metadata. Other
+notifications without the modern revision are ignored. Independent HTTP
 runtimes should select this profile to match the exchange's supported version.
 The shared [HTTP driver](http.md) selects it automatically.
 
@@ -82,8 +84,8 @@ for frame in frames {
   `cancel_confirmation` to withdraw it and send the returned notice.
 - Call `session.close()` when the input ends and send the notice it returns.
 - With [subscriptions](subscriptions.md), drive the nearest subscription
-  deadline and send expiry results; gracefully end streams before closing the
-  session. Their acknowledgement does not release the original RPC ID.
+  deadline and gracefully end streams before closing the session. On stdio,
+  send the cancellation notice before each server-initiated completion.
 - Deadlines, lanes, keys and end-of-input handling are yours. The
   [stdio guide](stdio.md) describes the driver's
   choices if you want to match them.
@@ -94,6 +96,13 @@ with the time left. The pure core starts no wait timer and cannot tell whether
 the client's prompt is visible. Modern `input_required` replies settle their
 RPC: retained workflow cancellation and revalidation belong to your consumer,
 not cancellation of that completed RPC ID.
+
+For a retry without questions, call `RequestContext::state_only(state)` on
+`tools/call`, `resources/read` or `prompts/get`. Return the result through
+`Outcome::InputRequired` or `encode_interim`. The client can retry immediately
+with `requestState` and a fresh ID. No elicitation capability is required.
+Keep the state within 65,536 UTF-8 bytes. Authenticate it and recheck
+authorization before resuming work.
 
 For legacy tool calls, capture `Catalog::result_schema(&call.name)` at admission
 and use `ResultSchema::encode_legacy` to validate and encode the result within

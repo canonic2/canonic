@@ -974,8 +974,8 @@ impl<H: Handler, W: Write> Connection<H, W> {
                 Ok(reader::Input::Invalid(trace)) => {
                     self.output.trace = trace.clone();
                     trace.settle(Settlement::Refused);
-                    self.output.value(&rpc::failure(
-                        Value::Null,
+                    self.output.value(&self.session.frame_error(
+                        None,
                         &RpcError::new(rpc::PARSE_ERROR, "Invalid or oversized message frame"),
                     ))?;
                     return Err(ServeError::Protocol("invalid or oversized message frame"));
@@ -1160,7 +1160,9 @@ impl<H: Handler, W: Write> Connection<H, W> {
     ) -> Result<(), ServeError> {
         let encoded = {
             let _encode = self.output.trace.span(Stage::Encode);
-            json::encode(acknowledged, self.output.limit)
+            // The required teardown notice repeats the ID, which can expand when escaped.
+            json::measure(&subscription_cancelled(&id), self.output.limit, &|| Ok(()))
+                .and_then(|_| json::encode(acknowledged, self.output.limit))
         };
         if let Ok(bytes) = encoded {
             if self.output.trace.enabled() {
@@ -1180,7 +1182,7 @@ impl<H: Handler, W: Write> Connection<H, W> {
                 id,
                 &RpcError::new(
                     rpc::INTERNAL_ERROR,
-                    "Subscription acknowledgement exceeds output limit",
+                    "Subscription control frame exceeds output limit",
                 ),
             ))
         }
@@ -1219,29 +1221,34 @@ impl<H: Handler, W: Write> Connection<H, W> {
                 let _encode = trace.span(Stage::Encode);
                 json::encode(&frame, self.output.limit)
             };
-            if let Ok(bytes) = encoded {
-                // A prior oversized frame in this batch may already have ended this stream.
-                if frame.get("id").is_some() || self.session.request_context(id).is_some() {
-                    self.output
-                        .send([Outgoing::Bytes(bytes).observed(&trace, FrameKind::Subscription)])?;
-                }
+            let closing = terminal || encoded.is_err();
+            let outgoing = if let Ok(bytes) = encoded {
+                Outgoing::Bytes(bytes)
             } else {
                 trace.event(ObservationKind::EncodeFailed);
-                let _ = self.session.end_subscription(id);
-                self.output.send([Outgoing::Value(rpc::failure(
+                if !terminal {
+                    self.session.finish(id);
+                }
+                Outgoing::Value(rpc::failure(
                     id.clone(),
                     &RpcError::new(
                         rpc::INTERNAL_ERROR,
-                        if frame.get("id").is_some() {
+                        if terminal {
                             "Subscription result exceeds output limit"
                         } else {
                             "Subscription notification exceeds output limit"
                         },
                     ),
                 ))
-                .observed(&trace, FrameKind::Subscription)])?;
+            };
+            if closing {
+                self.output
+                    .send([Outgoing::Value(subscription_cancelled(id))
+                        .observed(&trace, FrameKind::Subscription)])?;
             }
-            if (terminal || self.session.request_context(id).is_none()) && trace.enabled() {
+            self.output
+                .send([outgoing.observed(&trace, FrameKind::Subscription)])?;
+            if closing && trace.enabled() {
                 self.streams.remove(&id.to_string());
                 trace.event(ObservationKind::StreamClosed);
                 trace.settle(Settlement::Reply);
@@ -1249,6 +1256,16 @@ impl<H: Handler, W: Write> Connection<H, W> {
         }
         Ok(())
     }
+}
+
+fn subscription_cancelled(id: &Value) -> Value {
+    rpc::notification(
+        "notifications/cancelled",
+        json!({
+            "requestId":id,
+            "_meta":{crate::subscription::SUBSCRIPTION_KEY:id}
+        }),
+    )
 }
 
 /// A frame for the output, already encoded or still a value.

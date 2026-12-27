@@ -24,8 +24,8 @@ mod work;
 /// `true` means queued, not delivered. No host progress token crosses this API.
 pub type ProgressSink = Arc<dyn Fn(f64, Option<f64>, Option<&str>) -> bool + Send + Sync>;
 
-/// Private wire version, independent from MCP revisions.
-pub const VERSION: u32 = 3;
+/// Both peers must understand state-only interim replies before dispatch.
+pub const VERSION: u32 = 4;
 
 /// A channel-authenticated identity independent of the host's reusable RPC ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,16 +457,17 @@ impl Reply {
                 {
                     return Err(invalid());
                 }
-                let requests = crate::elicitation::Requests::restore(&value["inputRequests"])?;
-                Ok(Outcome::InputRequired(
-                    context.elicitation(
-                        requests,
-                        value
-                            .get("requestState")
-                            .map(|state| state.as_str().ok_or_else(invalid))
-                            .transpose()?,
-                    )?,
-                ))
+                let state = value
+                    .get("requestState")
+                    .map(|state| state.as_str().ok_or_else(invalid))
+                    .transpose()?;
+                let result = match value.get("inputRequests") {
+                    Some(map) => {
+                        context.elicitation(crate::elicitation::Requests::restore(map)?, state)?
+                    }
+                    None => context.state_only(state.ok_or_else(invalid)?)?,
+                };
+                Ok(Outcome::InputRequired(result))
             }
             _ => Err(invalid()),
         }

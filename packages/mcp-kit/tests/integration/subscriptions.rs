@@ -73,6 +73,21 @@ fn listen(host: &Host, id: Value, filters: Value) -> Value {
     ack
 }
 
+fn assert_cancelled(frame: &Value, id: &Value) {
+    assert_eq!(frame["method"], "notifications/cancelled");
+    assert!(frame.get("id").is_none());
+    assert_eq!(&frame["params"]["requestId"], id);
+    assert_eq!(&frame["params"]["_meta"][SUBSCRIPTION_KEY], id);
+}
+
+fn assert_closed(frames: &[Value], id: &Value) {
+    assert_eq!(frames.len(), 2);
+    assert_cancelled(&frames[0], id);
+    assert_eq!(&frames[1]["id"], id);
+    assert_eq!(frames[1]["result"]["resultType"], "complete");
+    assert_eq!(&frames[1]["result"]["_meta"][SUBSCRIPTION_KEY], id);
+}
+
 #[test]
 fn subscriptions_apps_only_replacement_preserves_ui_and_notifies_the_host() {
     let mut options = options();
@@ -174,9 +189,7 @@ fn subscriptions_driver_delivers_while_busy_and_keeps_progress_on_its_rpc() {
     assert_eq!(host.recv()["id"], 1);
     let (result, remaining) = host.finish();
     result.unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0]["id"], "stream");
-    assert_eq!(remaining[0]["result"]["_meta"][SUBSCRIPTION_KEY], "stream");
+    assert_closed(&remaining, &json!("stream"));
     assert!(matches!(
         changes.send(Change::ResourceUpdated("acme://report".into())),
         Err(SendChangeError::Closed(_))
@@ -226,7 +239,7 @@ fn subscriptions_driver_delivers_while_busy_and_keeps_progress_on_its_rpc() {
                 }
             ))
             .count(),
-        3
+        4
     );
 }
 
@@ -236,6 +249,7 @@ fn subscriptions_driver_replaces_catalog_and_cancel_releases_id() {
 
     let (observation, observed) = canonic_mcp_kit::stdio::observation_channel(4096).unwrap();
     let mut options = options();
+    options.session.legacy_protocols = false;
     options.observations = Some(observation.clone().with_rpc_ids(true));
     let (host, changes) = start(Script::new(|_, _| panic!("no worker dispatch")), options);
     listen(&host, json!(8), json!({"toolsListChanged":true}));
@@ -253,8 +267,7 @@ fn subscriptions_driver_replaces_catalog_and_cancel_releases_id() {
     listen(&host, json!("8"), json!({}));
     let (result, remaining) = host.finish();
     result.unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0]["id"], "8");
+    assert_closed(&remaining, &json!("8"));
     let records: Vec<_> = observed.try_iter().collect();
     assert_eq!(observation.dropped(), 0);
     let stream = records
@@ -308,10 +321,7 @@ fn subscriptions_driver_expires_without_worker_timeout_or_new_input() {
     options.session.subscriptions.as_mut().unwrap().timeout = Duration::from_millis(30);
     let (host, _) = start(Script::new(|_, _| panic!("no workers")), options);
     listen(&host, json!("expiry"), json!({}));
-    let ended = host.recv();
-    assert_eq!(ended["id"], "expiry");
-    assert_eq!(ended["result"]["resultType"], "complete");
-    assert_eq!(ended["result"]["_meta"][SUBSCRIPTION_KEY], "expiry");
+    assert_closed(&[host.recv(), host.recv()], &json!("expiry"));
     let (result, remaining) = host.finish();
     result.unwrap();
     assert_eq!(remaining, Vec::<Value>::new());
@@ -336,10 +346,19 @@ fn subscriptions_driver_refuses_oversized_ack_and_releases_id() {
     ));
     let refused = host.recv();
     assert_eq!(refused["error"]["code"], rpc::INTERNAL_ERROR);
+    let escaped = json!("\0".repeat(rpc::MAX_ID_BYTES));
+    host.send(&request(
+        escaped.clone(),
+        "subscriptions/listen",
+        json!({"notifications":{}}),
+    ));
+    let refused = host.recv();
+    assert_eq!(refused["id"], escaped);
+    assert_eq!(refused["error"]["code"], rpc::INTERNAL_ERROR);
     listen(&host, json!(1), json!({}));
     let (result, remaining) = host.finish();
     result.unwrap();
-    assert_eq!(remaining.len(), 1);
+    assert_closed(&remaining, &json!(1));
 }
 
 #[test]
@@ -401,8 +420,7 @@ fn subscriptions_worker_rejects_disabled_catalog_without_losing_reply() {
     assert_eq!(host.recv()["error"]["code"], rpc::METHOD_NOT_FOUND);
     let (result, remaining) = host.finish();
     result.unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0]["id"], "stream");
+    assert_closed(&remaining, &json!("stream"));
 }
 
 #[test]
@@ -419,6 +437,7 @@ fn subscriptions_driver_refuses_oversized_final_result_on_expiry_and_eof() {
         if !expiry {
             host.close();
         }
+        assert_cancelled(&host.recv(), &json!("oversized-final"));
         let refused = host.recv();
         assert_eq!(refused["id"], "oversized-final");
         assert_eq!(refused["error"]["code"], rpc::INTERNAL_ERROR);

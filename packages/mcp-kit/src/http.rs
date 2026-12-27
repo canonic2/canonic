@@ -243,7 +243,25 @@ impl Endpoint {
         self.authorization.as_ref()
     }
 
-    /// Checks the path, method, `Origin`, the bearer token's presence and form,
+    fn check_origin(&self, head: &RequestHead<'_>) -> Result<(), Response> {
+        let allowed = match field(head.headers, "origin") {
+            Field::Missing => true,
+            Field::One(origin) => {
+                std::str::from_utf8(origin).is_ok_and(|origin| self.origins.contains(origin))
+            }
+            Field::Repeated => false,
+        };
+        if !allowed {
+            return Err(Response::failure(
+                403,
+                None,
+                &RpcError::new(rpc::SERVER_ERROR, "Origin is not allowed"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks the path, `Origin`, method, the bearer token's presence and form,
     /// `Content-Type` and `Accept` before the body is read, as a runtime
     /// answering `Expect: 100-continue` needs. With authorization, a request
     /// for protected-resource metadata is answered here too.
@@ -260,24 +278,11 @@ impl Endpoint {
         if path != self.path {
             return Err(Response::empty(404));
         }
+        self.check_origin(head)?;
         if head.method != "POST" {
             let mut response = Response::empty(405);
             response.headers.push(("Allow", "POST".into()));
             return Err(response);
-        }
-        let allowed = match field(head.headers, "origin") {
-            Field::Missing => true,
-            Field::One(origin) => {
-                std::str::from_utf8(origin).is_ok_and(|origin| self.origins.contains(origin))
-            }
-            Field::Repeated => false,
-        };
-        if !allowed {
-            return Err(Response::failure(
-                403,
-                Value::Null,
-                &RpcError::new(rpc::SERVER_ERROR, "Origin is not allowed"),
-            ));
         }
         if let Some(server) = &self.authorization {
             server.bearer(head)?;
@@ -301,7 +306,7 @@ impl Endpoint {
         if length > self.max_body_bytes {
             return Err(Response::failure(
                 413,
-                Value::Null,
+                None,
                 &RpcError::new(rpc::PARSE_ERROR, "Message exceeds the size limit"),
             ));
         }
@@ -326,17 +331,20 @@ impl Endpoint {
         let Ok(value) = json::parse(body, self.max_body_bytes) else {
             return refuse(400, rpc::PARSE_ERROR, "Invalid JSON");
         };
-        let (id, method, params) = match rpc::classify(value) {
+        let (id, method, params) = match rpc::classify_with_id(value) {
             Ok(Message::Request { id, method, params }) => (id, method, params),
             Ok(Message::Notification { method, params }) => {
                 return Exchange::Notification { method, params };
             }
-            Ok(Message::Response { .. }) | Err(_) => {
+            Err((id, error)) => {
+                return Exchange::Respond(Response::failure(400, id, &error));
+            }
+            Ok(Message::Response { .. }) => {
                 return refuse(400, rpc::INVALID_REQUEST, "Invalid request");
             }
         };
         if let Err(error) = check_headers(head.headers, &method, &params) {
-            return Exchange::Respond(Response::failure(status_for(error.code), id, &error));
+            return Exchange::Respond(Response::failure(400, Some(id), &error));
         }
         let form = if method == "subscriptions/listen"
             || params
@@ -422,7 +430,7 @@ impl Admitted {
                         header.name
                     ),
                 );
-                return Err(Response::failure(400, self.id.clone(), &error));
+                return Err(Response::failure(400, Some(self.id.clone()), &error));
             }
         }
         Ok(())
@@ -459,12 +467,10 @@ impl Response {
         }
     }
 
-    fn failure(status: u16, id: Value, error: &RpcError) -> Self {
+    fn failure(status: u16, id: Option<Value>, error: &RpcError) -> Self {
+        let reply = rpc::request_failure(id, error);
         // A small error object always encodes; an empty body is the fallback.
-        Self::json(
-            status,
-            serde_json::to_vec(&rpc::failure(id, error)).unwrap_or_default(),
-        )
+        Self::json(status, serde_json::to_vec(&reply).unwrap_or_default())
     }
 
     /// `202 Accepted` with no body, for an accepted notification.
@@ -521,10 +527,12 @@ impl Response {
     }
 }
 
-/// The HTTP status for a JSON-RPC error code.
+/// The HTTP status for a JSON-RPC error after transport validation.
 ///
 /// Header, version and capability errors and malformed messages are `400`, an
 /// unknown method is `404`, and every other error is `200`.
+/// Missing required request metadata is refused earlier by [`Endpoint::receive`]
+/// with `400`, even though ordinary invalid method parameters use `200`.
 #[must_use]
 pub fn status_for(code: i32) -> u16 {
     match code {
@@ -551,12 +559,12 @@ pub fn sse_event(frame: &[u8]) -> Vec<u8> {
 fn refuse(status: u16, code: i32, message: &str) -> Exchange {
     Exchange::Respond(Response::failure(
         status,
-        Value::Null,
+        None,
         &RpcError::new(code, message),
     ))
 }
 
-/// Checks the standard MCP headers against the request body.
+/// Checks required body metadata and standard headers before method dispatch.
 fn check_headers(headers: &[(&str, &[u8])], method: &str, params: &Value) -> Result<(), RpcError> {
     let mismatch = |header: &str, problem: &str| {
         RpcError::new(
@@ -580,12 +588,15 @@ fn check_headers(headers: &[(&str, &[u8])], method: &str, params: &Value) -> Res
             "supported": [modern::PROTOCOL_VERSION],
         })));
     }
-    let body_version = params
-        .get("_meta")
-        .and_then(|meta| meta.get(modern::VERSION_KEY))
-        .and_then(Value::as_str);
-    if body_version != Some(version) {
+    let meta = &params["_meta"];
+    let Some(body_version) = meta[modern::VERSION_KEY].as_str() else {
+        return Err(modern::invalid("Missing or invalid protocol version"));
+    };
+    if body_version != version {
         return Err(mismatch(PROTOCOL_VERSION_HEADER, "does not match the body"));
+    }
+    if !meta[modern::CAPABILITIES_KEY].is_object() {
+        return Err(modern::invalid("Missing or invalid client capabilities"));
     }
     if !matches!(field(headers, METHOD_HEADER), Field::One(value) if value == method.as_bytes()) {
         return Err(mismatch(

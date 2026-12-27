@@ -85,8 +85,10 @@ monotonic deadline and an optional bounded `ProgressSink`. Restoration does not
 create a session, initialize a host or renew a timeout. It preserves request
 metadata, client/retry inputs, task eligibility, token-free grants and the
 catalog's prepared result schema and resource cache policy. The frontend still
-encodes the host reply. Private wire version 2 carries this complete context;
-older wire versions refuse before execution.
+encodes the host reply. Use private wire version 4 on both sides so the
+frontend can decode state-only retries. A version mismatch prevents execution.
+Restart a running frontend when upgrading across wire versions. A process
+that reads only matching installation receipts may keep serving the old build.
 
 The adapter must account for transit and queue time before creating that control
 and forward cancellation until actual execution ends. One conservative private

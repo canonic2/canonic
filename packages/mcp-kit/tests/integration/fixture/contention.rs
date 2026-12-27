@@ -176,7 +176,11 @@ fn check(bytes: &[u8], streams: usize) -> usize {
                 f["params"]["_meta"][canonic_mcp_kit::subscription::SUBSCRIPTION_KEY] == id
             })
             .collect();
-        assert_eq!(updates.len(), 1 + stdio::CHANGE_BUFFER);
+        assert_eq!(updates.len(), 2 + stdio::CHANGE_BUFFER);
+        assert_eq!(
+            updates.last().unwrap().1["method"],
+            "notifications/cancelled"
+        );
         assert_eq!(
             updates[0].1["method"],
             "notifications/subscriptions/acknowledged"

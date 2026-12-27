@@ -106,6 +106,45 @@ fn state(reply: &Value) -> String {
 }
 
 #[test]
+fn approved_state_only_retries_preserve_the_first_call_on_collision() {
+    let mut options = Options::default();
+    options.session.modern = Some(ModernOptions::new(ServerInfo::new("acme", "1")));
+    let handler = Script::new(|_, context| {
+        let ctx = context.request_context().unwrap();
+        if ctx.request_state.as_deref() == Some("next") {
+            return text("resumed");
+        }
+        canonic_mcp_kit::stdio::Outcome::InputRequired(ctx.state_only("next").unwrap())
+    });
+    let host = Host::start_with(Arc::new(handler), asking(), options);
+    let args = json!({"message":"first"});
+    let first = state(&modern_call(&host, 1, &args, None));
+    let interim = modern_call(&host, 2, &args, Some((&first, "accept")));
+    assert_eq!(interim["result"]["requestState"], "next");
+    assert!(interim["result"].get("inputRequests").is_none());
+
+    let other = json!({"message":"second"});
+    let second = state(&modern_call(&host, 3, &other, None));
+    let refused = modern_call(&host, 4, &other, Some((&second, "accept")));
+    assert_eq!(
+        refused["error"]["code"],
+        canonic_mcp_kit::rpc::INTERNAL_ERROR
+    );
+    assert!(refused.get("result").is_none());
+
+    host.send(
+        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
+            "name":"acme_change","arguments":args,"requestState":"next","_meta":{
+                modern::VERSION_KEY:modern::PROTOCOL_VERSION,
+                modern::CAPABILITIES_KEY:{"elicitation":{"form":{}}}
+            }
+        }}),
+    );
+    assert_eq!(result_text(&host.recv()), "resumed");
+    host.finish().0.unwrap();
+}
+
+#[test]
 fn modern_calls_ask_with_single_use_state_bound_to_the_call() {
     let events = Events::new();
     let host = modern_host(&events);

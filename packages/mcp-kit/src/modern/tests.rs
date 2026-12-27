@@ -217,14 +217,25 @@ fn modern_only_discovery_and_refusals_match_admission() {
         )),
         Inbound::Tool { .. }
     ));
+    for params in [
+        json!({"requestId":2,"_meta":{VERSION_KEY:"2025-11-25"}}),
+        json!({"requestId":2,"reason":false}),
+        json!({"requestId":2,"_meta":false}),
+    ] {
+        assert!(matches!(
+            session.receive_value(rpc::notification("notifications/cancelled", params)),
+            Inbound::Ignored
+        ));
+        assert!(session.request_context(&json!(2)).is_some());
+    }
     assert!(matches!(
         session.receive_value(rpc::notification(
             "notifications/cancelled",
             json!({"requestId":2})
         )),
-        Inbound::Ignored
+        Inbound::Cancel { id } if id == 2
     ));
-    assert!(session.request_context(&json!(2)).is_some());
+    assert!(session.request_context(&json!(2)).is_none());
     assert!(matches!(
         session.receive_value(rpc::notification(
             "notifications/acme/changed",
@@ -232,7 +243,49 @@ fn modern_only_discovery_and_refusals_match_admission() {
         )),
         Inbound::Notification { .. }
     ));
-    assert!(session.finish(&json!(2)));
+    assert!(!session.finish(&json!(2)));
+}
+
+#[test]
+fn malformed_request_cannot_settle_a_live_id_and_leave_it_running() {
+    let mut session = session();
+    let mut call = request(7, "tools/call", json!({"name":"acme_echo"}), json!({}));
+    assert!(matches!(
+        session.receive_value(call.clone()),
+        Inbound::Tool { .. }
+    ));
+    call["params"] = json!([]);
+    let Inbound::Fatal { reply, .. } = session.receive_value(call) else {
+        panic!("a duplicate ID must end the connection")
+    };
+    assert_eq!(reply["id"], 7);
+    assert_eq!(reply["error"]["code"], rpc::INVALID_REQUEST);
+}
+
+#[test]
+fn error_ids_distinguish_unreadable_frames_from_malformed_requests() {
+    let mut modern = session();
+    let parse_error = reply(modern.receive(b"{"));
+    assert_eq!(parse_error["error"]["code"], rpc::PARSE_ERROR);
+    assert!(parse_error.get("id").is_none());
+    let mut malformed = request(9, "tools/list", json!({}), json!({}));
+    malformed["method"] = json!(true);
+    let error = reply(modern.receive_value(malformed.clone()));
+    assert_eq!(error["id"], 9);
+    assert_eq!(error["error"]["code"], rpc::INVALID_REQUEST);
+    let mut legacy = Session::new(
+        Arc::new(Catalog::new(vec![]).unwrap()),
+        SessionOptions::default(),
+    );
+    assert_eq!(reply(legacy.receive(b"{")).get("id"), Some(&Value::Null));
+    assert_eq!(
+        reply(legacy.receive_value(malformed.clone())).get("id"),
+        Some(&Value::Null)
+    );
+    malformed["id"] = Value::Null;
+    assert!(reply(modern.receive_value(malformed)).get("id").is_none());
+    let response = json!({"jsonrpc":"1.0","id":5,"result":{}});
+    assert!(reply(modern.receive_value(response)).get("id").is_none());
 }
 
 #[test]
@@ -709,6 +762,33 @@ fn modern_conformance_catalog_envelopes_and_resource_payloads_are_typed() {
             .confirmation("Proceed?", "state")
             .is_err()
     );
+}
+
+#[test]
+fn state_only_retries_are_bounded_and_limited_to_retryable_operations() {
+    let options = ModernOptions::new(ServerInfo::new("acme", "1"));
+    let params = json!({"_meta":{CAPABILITIES_KEY:{}}});
+    let context = |method| RequestContext::parse(&params, &options, method, None, None).unwrap();
+    let state = "é".repeat(32_768);
+    let overflow = format!("{state}x");
+    let list = context("tools/list");
+    assert!(list.state_only("next").is_err());
+    for method in ["tools/call", "resources/read", "prompts/get"] {
+        let ctx = context(method);
+        assert_eq!(
+            ctx.state_only(&overflow).unwrap_err().code,
+            rpc::INVALID_PARAMS
+        );
+        let result = ctx.state_only(&state).unwrap();
+        assert_eq!(
+            result.as_value(),
+            &json!({"resultType":"input_required","requestState":state})
+        );
+        assert!(
+            list.encode_interim(&json!(1), &result, 100_000, &|| Ok(()))
+                .is_err()
+        );
+    }
 }
 
 #[test]

@@ -38,8 +38,9 @@ when refreshing a larger catalog. Cancel the stream with:
 {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"changes"}}
 ```
 
-Cancellation sends no result. Closing stdin completes any remaining streams
-and ends the example.
+The server accepts this notice without version metadata even when legacy
+support is disabled. Client cancellation sends no result. Closing stdin
+ends any remaining streams and exits the example.
 
 ## Enable and publish
 
@@ -87,15 +88,18 @@ encoded JSON; individual URIs follow the resource URI budget. Duplicate
 requested URIs become one selection; duplicate allowlist entries are invalid.
 Capacity exhaustion returns `-32000` without retaining a stream.
 
-Expiry and graceful EOF complete the original RPC with `resultType: "complete"`,
-the subscription ID in result metadata and server identity. A host can renew by
+On expiry or graceful EOF the stdio driver sends `notifications/cancelled`
+with the listen ID in `params.requestId` and the subscription metadata. It
+then completes the original RPC with `resultType: "complete"`, the subscription
+ID in result metadata and server identity. A host can renew by
 opening another stream; no events are replayed across streams or reconnects.
 The listen ID stays reserved until completion or cancellation, so use another
 ID for ordinary calls. Progress notifications belong to their original calls
 and never carry a subscription ID.
 
-Output limits apply to every frame. An oversized acknowledgement returns an
-error and releases its ID. An oversized stream notification ends that stream
+Output limits apply to every frame. If the acknowledgement or cancellation
+notice would exceed the limit, the driver refuses the stream and releases its
+ID. An oversized stream notification ends that stream
 with an error instead of silently losing an event.
 Final results also obey the output budget. Their server identity can exceed a
 budget that admitted the acknowledgement; the stream then ends with an internal
@@ -111,6 +115,10 @@ Send `Inbound::Subscription::acknowledged` before publishing any stream data.
 Use `Session::publish` for consumer changes and send all returned frames in
 order. Drive `Session::expire_subscriptions` from a monotonic timer using
 `subscription_wait`; use `end_subscription` or `end_subscriptions` for graceful
-closure. `Session::close` releases streams on abrupt closure. Independently
+closure. On stdio, send `notifications/cancelled` before writing each
+server-initiated completion, including expiry results returned by `publish`.
+Use the listen ID for both `params.requestId` and
+`params._meta["io.modelcontextprotocol/subscriptionId"]`.
+`Session::close` releases streams on abrupt closure. Independently
 driven runtimes own output limits, backpressure and acknowledgement delivery.
 See [session ownership](session.md).

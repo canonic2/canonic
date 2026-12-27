@@ -639,7 +639,7 @@ impl ResourceServer {
         };
         self.check_operation(&operation, grant, policy, || {
             let error = RpcError::new(rpc::INTERNAL_ERROR, "Scope policy failed");
-            Response::failure(200, admitted.id.clone(), &error)
+            Response::failure(200, Some(admitted.id.clone()), &error)
         })
     }
 

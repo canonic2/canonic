@@ -213,6 +213,12 @@ fn read_request(stream: &TcpStream, shared: &Shared) -> Result<Request, Failure>
     };
     let length = field("content-length").collect::<Vec<_>>();
     if field("transfer-encoding").next().is_some() {
+        if crate::http::request_path(&request.target) == shared.endpoint.path {
+            shared
+                .endpoint
+                .check_origin(&request.head(&headers))
+                .map_err(Failure::Respond)?;
+        }
         return Err(Failure::status(if length.is_empty() { 501 } else { 400 }));
     }
     let expect = field("expect").collect::<Vec<_>>();

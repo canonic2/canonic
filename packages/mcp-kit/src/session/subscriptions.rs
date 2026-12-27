@@ -138,6 +138,8 @@ impl Session {
     }
 
     /// Completes one stream gracefully and releases its ID and captured context.
+    /// On stdio, send `notifications/cancelled` before each server-initiated
+    /// completion, including those returned by expiry, publication and shutdown.
     #[must_use]
     pub fn end_subscription(&mut self, id: &Value) -> Option<Value> {
         self.subscriptions.remove(&id.to_string())?;

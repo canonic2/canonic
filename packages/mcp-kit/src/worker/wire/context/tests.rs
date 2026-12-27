@@ -213,7 +213,7 @@ fn worker_context_refuses_foreign_work_bad_metadata_and_renewed_deadlines() {
     let fixture = fixture(true, false);
     let original = fixture.call();
     let mutations: Vec<Mutation> = vec![
-        Box::new(|call| call.version = 1),
+        Box::new(|call| call.version = 3),
         Box::new(|call| call.assignment.sequence += 1),
         Box::new(|call| call.assignment.worker = "foreign".into()),
         Box::new(|call| call.metadata["id"] = json!({"invalid":true})),
@@ -368,6 +368,13 @@ fn worker_terminal_codec_roundtrips_results_and_keeps_unsupported_continuations_
     let fixture = fixture(true, false);
     let (_, context) = fixture.restore(&fixture.call(), None).unwrap();
     let outcomes = [
+        Outcome::InputRequired(
+            context
+                .request_context()
+                .unwrap()
+                .state_only("next")
+                .unwrap(),
+        ),
         Outcome::Method(Err(RpcError::new(-32603, "failure without data"))),
         Outcome::Tool(ToolResult::structured(json!({"status":"ready"}), false)),
         Outcome::Method(Ok(json!({"ready":true}))),
