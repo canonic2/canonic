@@ -3122,21 +3122,47 @@ const INVALID_RULE: &str =
 /// then a custom rule that is valid JSON and schema but fails rule validation:
 /// `trust_execution` with nonliteral operands and no project-file `argument_paths`.
 fn invalid_trust_execution_fixture() -> (assert_fs::TempDir, review::Context) {
-    let (root, context) = fixture();
     let rules = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","location-v1","regex-v1","structured-rules-v1"],
         "rules":[{"id":"acme-scripts","decision":"allow","reason":"Acme scripts","trust_execution":true,
             "conditions":{"domain":"argv","executable":"node",
                 "arguments":{"kind":"options","prefix":["--test"],"flags":[],"values":[],
                     "operands":{"match":{"regex":"^.+$"},"min":1,"max":1}},
                 "cwd":{"within":{"root":"project"}}}}]});
+    broken_rules_fixture(&rules.to_string())
+}
+
+/// The shared fixture with both agents connected while its policy was valid,
+/// then `rules` written over its custom rules.
+fn broken_rules_fixture(rules: &str) -> (assert_fs::TempDir, review::Context) {
+    let (root, context) = fixture();
     crate::review::operator::integrations::configure_fixture(
         root.path(),
         crate::cli::public::IntegrationChoice::all(),
         crate::review::integrations::DefaultMode::default(),
     );
-    fs::write(root.path().join(".shield/custom.json"), rules.to_string()).unwrap();
+    fs::write(root.path().join(".shield/custom.json"), rules).unwrap();
     fs::write(root.path().join("README.md"), "Acme").unwrap();
     (root, context)
+}
+
+#[test]
+fn a_rule_outside_the_schema_is_refused_with_its_file_rule_and_line() {
+    let rules = concat!(
+        "schema_version: 1\nkind: custom\ncapabilities: [structured-rules-v1]\nrules:\n",
+        "- id: acme-status\n  decision: allow\n  command: acme-value\n",
+        "  conditions: {domain: argv, executable: acme, arguments: {kind: any}}\n",
+    );
+    let (root, _) = broken_rules_fixture(rules);
+    for agent in ["claude", "codex"] {
+        let value = call(root.path(), agent, "acme status");
+        let text = value.to_string();
+        assert_eq!(denial_decision(&value), "deny", "{agent}: {value}");
+        assert!(
+            text.contains(".shield/custom.json (project layer), rule acme-status: invalid policy document: unknown field (line 7, column 3)"),
+            "{agent}: {value}"
+        );
+        assert!(!text.contains("acme-value"), "{agent}: {value}");
+    }
 }
 
 #[test]
@@ -6318,6 +6344,34 @@ fn git_restore_content_exclusion_uses_the_same_path_with_or_without_separator() 
                 "{agent} {source}: {result}"
             );
         }
+    }
+}
+
+#[test]
+fn a_dot_exclusion_refuses_native_reads_or_edits_across_the_project() {
+    for (list, refused, passed) in [
+        ("deny_read", "Read", "Write"),
+        ("deny_write", "Write", "Read"),
+    ] {
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let config = format!("schema_version: 2\npacks: []\naccess_paths:\n  {list}: [.]\n");
+        let bundle = Bundle::capture(&config, &[], None).unwrap();
+        review::mcp::initialize_fixture(&root, &bundle);
+        fs::create_dir(root.join("docs")).unwrap();
+        fs::write(root.join("docs/note.txt"), "example").unwrap();
+        let request = |name: &str| {
+            let mut input = json!({"file_path":root.join("docs/note.txt")});
+            if name == "Write" {
+                input["content"] = json!("changed");
+            }
+            tool(&root, "claude", name, &input)
+        };
+        let result = request(refused);
+        assert_eq!(denial_decision(&result), "deny", "{list}: {result}");
+        assert!(result.to_string().contains(list), "{list}: {result}");
+        let result = request(passed);
+        assert_ne!(denial_decision(&result), "deny", "{list}: {result}");
     }
 }
 

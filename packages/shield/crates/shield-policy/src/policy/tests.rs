@@ -801,6 +801,90 @@ fn incompatible_or_ambiguous_pack_documents_are_rejected() {
 }
 
 #[test]
+fn a_schema_mismatch_names_the_field_or_position_and_never_the_document() {
+    let header = "schema_version: 1\nkind: custom\ncapabilities: [structured-rules-v1]\n";
+    let rules = |rows: &str| format!("{header}rules:\n{rows}");
+    let json_rules = concat!(
+        "{\"schema_version\":1,\"kind\":\"custom\",\"capabilities\":[\"structured-rules-v1\"],\n",
+        "\"rules\":[{\"id\":\"secret-id\",\n",
+        "\"decision\":\"secret-decision\"}]}"
+    );
+    for (document, expected) in [
+        (
+            "schema_version: 1\nrules:\n- id: secret-id\n  decision: allow\n  conditions: {domain: argv, executable: secret-tool}\n".to_owned(),
+            "missing field `kind` (line 1, column 1)",
+        ),
+        (
+            rules("- id: secret-id\n  decision: allow\n"),
+            "missing field `conditions` (line 5, column 3)",
+        ),
+        (
+            rules("- id: secret-id\n  secret-field: 1\n"),
+            "unknown field (line 6, column 3)",
+        ),
+        (
+            rules("- id: [secret-id]\n"),
+            "value of the wrong type (line 5, column 7)",
+        ),
+        (
+            rules("- id: secret-id\n  decision: secret-decision\n"),
+            "unsupported value, expected allow, ask, deny (line 6, column 13)",
+        ),
+        (
+            rules("- id: secret-id\n  id: secret-id\n"),
+            "duplicate field (line 6, column 3)",
+        ),
+        (
+            rules("- id: !secret-tag secret-id\n"),
+            "YAML tags are not supported (line 5, column 7)",
+        ),
+        (
+            rules(concat!(
+                "- id: acme\n  decision: allow\n",
+                "  conditions: {domain: argv, executable: acme, arguments: {kind: any}}\n",
+                "- id: secret-id\n  decision: allow\n",
+                "  conditions: {domain: argv, executable: acme, arguments: {kind: exact, values: [1]}}\n",
+            )),
+            "unsupported value in the rule (line 8, column 3)",
+        ),
+        (
+            rules("- id: secret-id\n  decision: deny\n  conditions: {domain: mcp, server: secret-server}\n"),
+            "missing field `tool` (line 5, column 3)",
+        ),
+        (
+            rules(concat!(
+                "- id: secret-id\n  decision: deny\n",
+                "  conditions: {domain: mcp, server: acme, tool: purge, secret-field: 1}\n",
+            )),
+            "unknown field in the rule (line 5, column 3)",
+        ),
+        (
+            json_rules.to_owned(),
+            "unsupported value, expected allow, ask, deny (line 3, column 28)",
+        ),
+    ] {
+        for error in [
+            CustomRules::from_yaml(&document).err().unwrap(),
+            CustomRules::from_retained_yaml(&document).err().unwrap(),
+        ] {
+            assert_eq!(
+                error.to_string(),
+                format!("invalid policy document: {expected}"),
+                "{document}"
+            );
+        }
+    }
+    // Text that is no YAML at all gives its position without the source.
+    let error = parse::<Value>("rules: [secret-value\n").unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.starts_with("invalid policy document: malformed or unsupported YAML (line "),
+        "{message}"
+    );
+    assert!(!message.contains("secret"), "{message}");
+}
+
+#[test]
 fn excluded_shield_version_names_the_pack_requirement_and_running_version() {
     let running = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
     let mut next = running.clone();

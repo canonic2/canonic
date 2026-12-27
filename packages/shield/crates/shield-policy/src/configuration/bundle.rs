@@ -44,13 +44,10 @@ fn validate(
         shield_trace::count("policy.source_capture_reuses", 1);
         return Ok(snapshot.clone());
     }
-    let snapshot = Candidate::from_yaml(merged)?.capture_reusing(
-        packs,
-        rules,
-        local_rules,
-        disabled,
-        previous,
-    )?;
+    // Merged text is usually Shield's own, so its positions would mislead.
+    let snapshot = Candidate::from_yaml(merged)
+        .map_err(Error::unplaced)?
+        .capture_reusing(packs, rules, local_rules, disabled, previous)?;
     let size = merged.len()
         + packs.iter().map(String::len).sum::<usize>()
         + rules.map_or(0, str::len)

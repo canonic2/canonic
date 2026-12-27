@@ -546,8 +546,9 @@ impl Snapshot {
             session: self.session.clone(),
         })
     }
-    pub(crate) fn has_mcp_integrations(&self) -> bool {
-        self.evaluator.has_mcp_integrations()
+    /// The policy that decides this session's requests.
+    pub(crate) fn evaluator(&self) -> &Evaluator {
+        &self.evaluator
     }
     pub(crate) fn resolve_mcp(
         &self,

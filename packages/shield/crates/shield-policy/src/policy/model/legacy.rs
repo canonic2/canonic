@@ -94,9 +94,25 @@ pub(in crate::policy) fn custom(input: &str) -> Result<model::CustomDocument, Er
     let (value, historical) = source(input)?;
     if !historical {
         let mut document: model::CustomDocument = decode(value, input)?;
-        document.validate()?;
+        document
+            .validate()
+            .map_err(|error| model::at_rule(error, input))?;
         return Ok(document);
     }
+    // A document without `kind` that is no historical one either is a current
+    // document missing it, so the refusal names the current format's fields.
+    historical_custom(value, input).map_err(|error| {
+        if error.is_mismatch() {
+            crate::policy::parse::<model::CustomDocument>(input)
+                .err()
+                .unwrap_or(error)
+        } else {
+            error
+        }
+    })
+}
+
+fn historical_custom(value: Value, input: &str) -> Result<model::CustomDocument, Error> {
     if value["rules"]
         .as_array()
         .is_some_and(|rows| rows.iter().any(|row| row.get("conditions").is_some()))

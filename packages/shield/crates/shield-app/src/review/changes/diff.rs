@@ -273,6 +273,15 @@ pub(in crate::review) fn mcp_tool_lines(
     lines
 }
 
+/// How a review names an access path: `.` is the project folder.
+pub(in crate::review) fn access_path(path: &Value, render: impl Fn(&Value) -> String) -> String {
+    if path == "." {
+        "the project folder".into()
+    } else {
+        render(path)
+    }
+}
+
 /// Describe the material decision changes before the operator confirms migration.
 /// Both presentations render the same facts, using their own safe text formatter.
 pub(in crate::review) fn migration_lines(
@@ -295,7 +304,10 @@ pub(in crate::review) fn migration_lines(
             ("deny_write", "Write exclusion"),
         ] {
             for path in access[key].as_array().into_iter().flatten() {
-                lines.push(format!("{label} for {} ({suffix}).", render(path)));
+                lines.push(format!(
+                    "{label} for {} ({suffix}).",
+                    access_path(path, &render)
+                ));
             }
         }
         for (key, label) in [

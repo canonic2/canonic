@@ -36,7 +36,7 @@ impl Error {
             Self::Policy(policy::Error::Limit) => "resource-limit",
             Self::Read(_) => "io",
             Self::Encoding => "encoding",
-            Self::Policy(policy::Error::Syntax) => "invalid-document",
+            Self::Policy(policy::Error::Syntax | policy::Error::Schema(_)) => "invalid-document",
             Self::Policy(
                 policy::Error::ArtifactMismatch
                 | policy::Error::Contract(_)

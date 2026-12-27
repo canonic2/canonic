@@ -1,7 +1,7 @@
 //! Source predicate admission, domain inventory and path-reference syntax.
 use super::{
-    Error, VERIFIED_MAIN_CHECKOUT, argument_rules, command_environment, executable_blake3,
-    selectors,
+    Error, Mismatch, VERIFIED_MAIN_CHECKOUT, argument_rules, command_environment,
+    executable_blake3, selectors,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,9 +54,9 @@ pub(super) fn validate_predicates(
     }
     selectors::fields(value, &allowed)?;
     if !requirements {
-        for identity in identities {
-            if value.get(*identity).is_none() {
-                return Err(Error::Contract("domain identity required"));
+        for &identity in identities {
+            if value.get(identity).is_none() {
+                return Err(Error::Schema(Mismatch::missing_field(identity)));
             }
         }
     }

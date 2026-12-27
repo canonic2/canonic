@@ -42,11 +42,14 @@ fn rules() -> String {
 }
 
 /// The agents whose hook applies a handed decision.
-const AGENTS: [&str; 4] = ["claude", "codex", "agy", "copilot-cli"];
+pub(super) const AGENTS: [&str; 4] = ["claude", "codex", "agy", "copilot-cli"];
 
 /// A project whose agents all configure the server `acme`, which no installed
 /// pack matches. Copilot CLI reads the file Claude Code does.
-fn project(config: &Value, rules: Option<&str>) -> (assert_fs::TempDir, review::Context) {
+pub(super) fn project(
+    config: &Value,
+    rules: Option<&str>,
+) -> (assert_fs::TempDir, review::Context) {
     let folder = assert_fs::TempDir::new().unwrap();
     let context = configure_project(folder.path(), config, rules);
     let root = Path::new(&context.project_root);
@@ -74,7 +77,7 @@ fn hand_all(root: &Path, server: &Value) {
 
 /// The agent's reply to a call of `tool`: `expected`, in the agent's own
 /// terms, or the reply that leaves the call to the agent's prompt.
-fn assert_reply(root: &Path, agent: &str, tool: &str, expected: Option<&str>) {
+pub(super) fn assert_reply(root: &Path, agent: &str, tool: &str, expected: Option<&str>) {
     let reply = match agent {
         "agy" => antigravity_call(root, &[root], tool, ""),
         "copilot-cli" => {
@@ -104,8 +107,8 @@ fn assert_reply(root: &Path, agent: &str, tool: &str, expected: Option<&str>) {
     }
 }
 
-fn preview(context: &review::Context, tool: &str) -> Value {
-    let args = json!({"input":{"kind":"mcp","server":"acme","tool":tool,"arguments":{},
+pub(super) fn preview(context: &review::Context, server: &str, tool: &str) -> Value {
+    let args = json!({"input":{"kind":"mcp","server":server,"tool":tool,"arguments":{},
         "original_input":{}},"context":{"cwd":context.project_root}});
     review::mcp::call(
         context,
@@ -145,10 +148,11 @@ fn explicit_policy() {
     for agent in ["claude", "codex"] {
         context.agent = Some(agent.into());
         for (tool, expected) in CASES {
-            let data = preview(&context, tool);
+            let data = preview(&context, "acme", tool);
             let Some(expected) = expected else {
                 assert!(data["mcp_match"].is_null(), "{agent} {tool}: {data}");
                 assert_eq!(data["decision"], "ask", "{agent} {tool}: {data}");
+                assert_eq!(data["left_to_agent"], true, "{agent} {tool}: {data}");
                 continue;
             };
             assert_eq!(data["decision"], expected, "{agent} {tool}: {data}");

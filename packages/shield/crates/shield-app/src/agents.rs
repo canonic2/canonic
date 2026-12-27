@@ -614,6 +614,19 @@ pub(crate) fn mcp_namespace(agent: &str, alias: &str) -> Result<String, crate::r
     crate::mcp_connections::mcp_namespace(agent, alias).map_err(crate::review::Error::Invalid)
 }
 
+/// Whether one of the project's own `connections`, enabled or not, is the
+/// server `agent` calls as `namespace`.
+pub(crate) fn manages_mcp_namespace(
+    connections: &crate::mcp_connections::Connections,
+    agent: &str,
+    namespace: &str,
+) -> bool {
+    connections
+        .values()
+        .filter_map(|connection| connection.agents.get(agent))
+        .any(|alias| mcp_namespace(agent, alias).is_ok_and(|encoded| encoded == namespace))
+}
+
 /// Refuse aliases that can collapse into the same encoded tool namespace or
 /// consume the `__` delimiter. Never pick a connection by a similar name.
 pub(crate) fn unambiguous_mcp_alias<'a>(

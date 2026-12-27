@@ -54,28 +54,32 @@ impl Projected {
     }
 }
 
+/// The reply to `policy_evaluate`.
+#[derive(Serialize)]
+struct EvaluationReport<'a> {
+    #[serde(flatten)]
+    evaluation: configuration::NormalizedEvaluation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp_match: Option<Value>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    left_to_agent: bool,
+    candidate_id: &'a str,
+    policy_revision: &'a str,
+    temporary_roots_observed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection: Option<protection::Protection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_directory: Option<working_directory::Refused>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_action: Option<String>,
+}
+
 pub(super) fn evaluate(
     context: &Context,
     views: &mut Views,
     args: &Value,
     checkpoint: Checkpoint<'_>,
 ) -> Result<Projected, Error> {
-    #[derive(Serialize)]
-    struct Report<'a> {
-        #[serde(flatten)]
-        evaluation: configuration::NormalizedEvaluation,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mcp_match: Option<Value>,
-        candidate_id: &'a str,
-        policy_revision: &'a str,
-        temporary_roots_observed: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        protection: Option<protection::Protection>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        working_directory: Option<working_directory::Refused>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        next_action: Option<String>,
-    }
     fields(args, &["input", "context", "candidate_id", "details"])?;
     let details = boolean(args, "details")?;
     let (input, request_context) = request(context, args)?;
@@ -91,8 +95,13 @@ pub(super) fn evaluate(
         &request_context,
         &[captured.evaluator()?.effective().access_paths()],
     )?;
-    let (mut evaluation, mcp_match, hub) =
-        evaluate_captured(context, &captured, &input, &request_context, checkpoint)?;
+    let Preview {
+        mut evaluation,
+        mcp_match,
+        hub,
+        taken,
+        left_to_agent,
+    } = evaluate_captured(context, &captured, &input, &request_context, checkpoint)?;
     checkpoint()?;
     let protection =
         protection::inspect(context, &captured, &input, &request_context, &evaluation)?;
@@ -103,9 +112,7 @@ pub(super) fn evaluate(
     let effective = captured.evaluator()?.effective();
     // It leaves a call to a server no policy covers to the host.
     let checked = match &input {
-        Input::Mcp { server, .. } => {
-            mcp_match.is_some() || effective.mcp_connections().contains_key(server)
-        }
+        Input::Mcp { server, .. } => taken || effective.mcp_connections().contains_key(server),
         _ => true,
     };
     let nested = checked
@@ -119,18 +126,24 @@ pub(super) fn evaluate(
     if working_directory.is_some() {
         evaluation.decision = policy::Decision::Deny;
     }
-    let next_action = next_action(
-        context,
-        &input,
-        &request_context,
-        selected.is_some(),
-        &evaluation,
-        nested.as_ref(),
-        protection.as_ref(),
-    );
-    let report = Report {
+    let left_to_agent = left_to_agent && working_directory.is_none();
+    let next_action = if left_to_agent {
+        Some("Shield leaves this call to the agent's own permissions. A project rule decides it when the rule names this tool on server host:<name>, with the name the server has in the agent's settings, and its other conditions match the call.".into())
+    } else {
+        next_action(
+            context,
+            &input,
+            &request_context,
+            selected.is_some(),
+            &evaluation,
+            nested.as_ref(),
+            protection.as_ref(),
+        )
+    };
+    let report = EvaluationReport {
         evaluation,
         mcp_match,
+        left_to_agent,
         candidate_id: &id,
         policy_revision: captured.revision(),
         temporary_roots_observed: request_context
@@ -150,11 +163,13 @@ pub(super) fn evaluate(
         // The summary names the definition, as the hook's reply does.
         hub.explain(&mut value["explanation"]);
     }
-    // The rules' explanation doesn't describe a protection's or a working
-    // folder's decision, and a policy change it suggests couldn't lift one.
+    // The rules' explanation doesn't describe a protection's, a working
+    // folder's or the agent's decision, and a policy change it suggests
+    // couldn't lift one.
     if value["decision"] != "allow"
         && value.get("protection").is_none()
         && value.get("working_directory").is_none()
+        && !left_to_agent
         && let Some(summary) = crate::agent_message::detail(&value["explanation"])
     {
         value["summary"] = json!(summary);
@@ -314,8 +329,8 @@ fn sample_compare(
     context
         .progress
         .stage(crate::review::progress::Stage::ComparePolicy);
-    let (a, ..) = evaluate_captured(context, &before, &input, &ctx, checkpoint)?;
-    let (b, ..) = evaluate_captured(context, &after, &input, &ctx, checkpoint)?;
+    let a = evaluate_captured(context, &before, &input, &ctx, checkpoint)?.evaluation;
+    let b = evaluate_captured(context, &after, &input, &ctx, checkpoint)?.evaluation;
     let relation = match b.decision.cmp(&a.decision) {
         std::cmp::Ordering::Equal => "equivalent",
         std::cmp::Ordering::Greater => "restrictive",
@@ -440,25 +455,35 @@ fn cwd_outside() -> Error {
         "cwd must be a directory inside the registered project, or for a command inside an approved write access path, a Hub worktree of the project or the agent's temporary folder",
     )
 }
-/// Evaluate `input` as the agent's hook would: the evaluation, the host
-/// server it bound, and Hub's decision where that decided the call.
+/// One request evaluated as the agent's hook would.
+struct Preview {
+    evaluation: configuration::NormalizedEvaluation,
+    /// The server from the agent's settings that Shield decides the call for.
+    mcp_match: Option<Value>,
+    /// Hub's decision, where that decided the call.
+    hub: Option<Hub>,
+    /// The hook takes a call to a server from the agent's settings, so it
+    /// checks the working folder first.
+    taken: bool,
+    /// No policy decides the call, so the agent's own permissions apply.
+    left_to_agent: bool,
+}
+
 fn evaluate_captured(
     context: &Context,
     captured: &Captured,
     input: &Input,
     ctx: &RequestContext,
     checkpoint: Checkpoint<'_>,
-) -> Result<
-    (
-        configuration::NormalizedEvaluation,
-        Option<Value>,
-        Option<Hub>,
-    ),
-    Error,
-> {
+) -> Result<Preview, Error> {
     let evaluator = captured.evaluator()?;
     let executable = resolve(input, ctx);
-    let host = host_mcp(context, evaluator, input, ctx)?;
+    let call = AgentCall::new(context, evaluator, input);
+    let host = call
+        .as_ref()
+        .map(|call| call.host(context, evaluator, input, ctx))
+        .transpose()?
+        .flatten();
     let mut value = evaluator.evaluate_normalized_report_mcp(
         host.as_ref().map_or(input, |host| &host.input),
         ctx,
@@ -469,20 +494,40 @@ fn evaluate_captured(
         checkpoint,
     )?;
     value.annotate_rule_references(&selectors(&captured.metadata));
-    let Some(host) = host else {
-        return Ok((value, None, None));
-    };
+    let host = host.filter(|host| host.taken);
+    let taken = host.is_some();
+    let left_to_agent = call.is_some()
+        && host.as_ref().is_none_or(|host| {
+            hub_tool_decisions::left_to_agent(&host.resolved, host.hub, &value.explanation)
+        });
     // Hub's decision for the tool, where it and not a Shield rule decides.
-    let hub = host.hub.filter(|hub| hub.decides(&value.explanation));
+    let hub = host
+        .as_ref()
+        .and_then(|host| host.hub)
+        .filter(|hub| hub.decides(&value.explanation));
     if let Some(hub) = hub {
         value.decision = hub.decision();
         value.explanation.decision = hub.decision();
         value.explanation.reason = hub_tool_decisions::REASON;
     }
-    let resolved = host.resolved;
-    let matched = json!({"alias":host.alias,"server":resolved.server,"source":resolved.source,"matches":resolved.matches,
-        "effective_connection_identity":"unverified"});
-    Ok((value, Some(matched), hub))
+    if left_to_agent {
+        // A rule can match the name of a server the agent's settings do not
+        // hold, which the hook never evaluates.
+        value.explanation.leave_to_agent();
+        value.decision = value.explanation.decision;
+    }
+    let mcp_match = host.filter(|_| !left_to_agent).map(|host| {
+        let resolved = host.resolved;
+        json!({"alias":host.alias,"server":resolved.server,"source":resolved.source,"matches":resolved.matches,
+            "effective_connection_identity":"unverified"})
+    });
+    Ok(Preview {
+        evaluation: value,
+        mcp_match,
+        hub,
+        taken,
+        left_to_agent,
+    })
 }
 
 /// An MCP server the calling agent configured, bound as the agent's hook
@@ -493,53 +538,77 @@ struct HostMcp {
     alias: String,
     /// Hub's decision for the tool, when Hub handed one.
     hub: Option<Hub>,
+    /// Whether the hook takes the call instead of leaving it to the agent.
+    taken: bool,
 }
 
-/// Match an MCP server the calling agent configured to installed pack
-/// integrations and to Hub's decision for the tool, as the agent's hook does.
-/// Project-managed connection IDs and servers neither covers keep the plain
-/// evaluation.
-fn host_mcp(
-    context: &Context,
-    evaluator: &configuration::Evaluator,
-    input: &Input,
-    ctx: &RequestContext,
-) -> Result<Option<HostMcp>, Error> {
-    let Input::Mcp { server, tool, .. } = input else {
-        return Ok(None);
-    };
-    let Some(agent) = context.agent.as_deref() else {
-        return Ok(None);
-    };
-    let managed = evaluator.effective().mcp_connections();
-    if managed.contains_key(server) {
-        return Ok(None);
+/// A call the connected agent would make to an MCP server Shield does not
+/// manage.
+struct AgentCall<'a> {
+    agent: &'a str,
+    /// The server as the agent's tool names spell it.
+    namespace: String,
+    tool: &'a str,
+}
+
+impl<'a> AgentCall<'a> {
+    /// `input` can name the server as the agent configured it, or by the
+    /// `host:` identity rules give it.
+    fn new(
+        context: &'a Context,
+        evaluator: &configuration::Evaluator,
+        input: &'a Input,
+    ) -> Option<Self> {
+        let Input::Mcp { server, tool, .. } = input else {
+            return None;
+        };
+        let agent = context.agent.as_deref()?;
+        let alias = server.strip_prefix("host:").unwrap_or(server);
+        let namespace =
+            crate::agents::mcp_namespace(agent, alias).unwrap_or_else(|_| alias.to_owned());
+        let managed = evaluator.effective().mcp_connections();
+        (!managed.contains_key(server)
+            && !crate::agents::manages_mcp_namespace(managed, agent, &namespace))
+        .then_some(Self {
+            agent,
+            namespace,
+            tool,
+        })
     }
-    let Some((host, hub)) = hub_tool_decisions::host_server(
-        evaluator.has_mcp_integrations(),
-        agent,
-        Path::new(&context.project_root),
-        Path::new(&ctx.cwd),
-        (server, tool),
-        managed,
-    )?
-    else {
-        return Ok(None);
-    };
-    let resolved = evaluator.resolve_mcp(&host.server(), &host.connections, host.source)?;
-    if resolved.matches.is_empty() && hub.is_none() {
-        return Ok(None);
+
+    /// The server in the agent's settings, where something could decide the
+    /// call. A name those settings do not hold keeps the plain evaluation.
+    fn host(
+        &self,
+        context: &Context,
+        evaluator: &configuration::Evaluator,
+        input: &Input,
+        ctx: &RequestContext,
+    ) -> Result<Option<HostMcp>, Error> {
+        let Some((host, hub)) = hub_tool_decisions::host_server(
+            evaluator,
+            self.agent,
+            Path::new(&context.project_root),
+            Path::new(&ctx.cwd),
+            (&self.namespace, self.tool),
+        )?
+        else {
+            return Ok(None);
+        };
+        let resolved = evaluator.resolve_mcp(&host.server(), &host.connections, host.source)?;
+        let taken = hub_tool_decisions::takes(evaluator, &resolved, hub, self.tool)?;
+        let mut input = input.clone();
+        if let Input::Mcp { server, .. } = &mut input {
+            server.clone_from(&resolved.server);
+        }
+        Ok(Some(HostMcp {
+            input,
+            resolved,
+            alias: host.alias,
+            hub,
+            taken,
+        }))
     }
-    let mut input = input.clone();
-    if let Input::Mcp { server, .. } = &mut input {
-        server.clone_from(&resolved.server);
-    }
-    Ok(Some(HostMcp {
-        input,
-        resolved,
-        alias: host.alias,
-        hub,
-    }))
 }
 pub(in crate::review) fn resolve(input: &Input, ctx: &RequestContext) -> Option<String> {
     let executable = match input {

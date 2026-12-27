@@ -545,6 +545,79 @@ fn explicit_scope_checks_both_operands_and_resolved_aliases() {
 }
 
 #[test]
+fn a_dot_exclusion_covers_the_whole_project_and_nothing_outside_it() {
+    use crate::policy::resolution::normalized::{Context, Input};
+    let temp = assert_fs::TempDir::new().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("project");
+    let scratch = root.with_file_name("scratch");
+    for folder in [&root.join("docs"), &scratch] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(root.join("docs/note.txt"), "example").unwrap();
+    std::fs::write(scratch.join("note.txt"), "example").unwrap();
+    let [scratch_note, scratch_copy, project_copy] = [
+        scratch.join("note.txt"),
+        scratch.join("copy.txt"),
+        root.join("copy.txt"),
+    ]
+    .map(|path| path.to_str().unwrap().to_owned());
+    let [scratch_note, scratch_copy, project_copy] =
+        [&scratch_note, &scratch_copy, &project_copy].map(String::as_str);
+    let context = Context {
+        cwd: root.to_str().unwrap().into(),
+        environment: None,
+        working_files: Some(crate::location::WorkingFiles {
+            write: vec![scratch],
+            ..Default::default()
+        }),
+    };
+    let granted = ("allow", "project-scope-grant");
+    let unreadable = ("deny", "project-read-denied");
+    let unwritable = ("deny", "project-write-denied");
+    // A grant of the same folder never wins over the exclusion.
+    for grants in ["", "  read: [.]\n  write: [.]\n"] {
+        for (list, project_read, project_write) in [
+            ("deny_read", unreadable, granted),
+            ("deny_write", granted, unwritable),
+        ] {
+            let config =
+                format!("schema_version: 2\npacks: []\naccess_paths:\n{grants}  {list}: [.]\n");
+            let snapshot = Candidate::from_yaml(&config)
+                .unwrap()
+                .capture(&[], None)
+                .unwrap();
+            let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+            for (executable, arguments, (decision, reason)) in [
+                ("cat", vec!["docs/note.txt"], project_read),
+                ("cp", vec![scratch_note, "docs/new.txt"], project_write),
+                ("cp", vec![scratch_note, project_copy], project_write),
+                ("cp", vec![scratch_note, scratch_copy], granted),
+            ] {
+                let result = evaluator
+                    .evaluate_normalized(
+                        &Input::Argv {
+                            executable: executable.into(),
+                            arguments: arguments.into_iter().map(str::to_owned).collect(),
+                            original_input: json!({}),
+                        },
+                        &context,
+                        &context.cwd,
+                        None,
+                        &crate::evidence::policy_now(),
+                        &|| Ok(()),
+                    )
+                    .unwrap();
+                assert_eq!(result["decision"], decision, "{config}\n{result}");
+                assert_eq!(
+                    result["explanation"]["reason"], reason,
+                    "{config}\n{result}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn mcp_previews_only_redact_sql_payloads() {
     use policy::resolution::normalized::{Context, Input};
     let config = json!({"schema_version":1,"packs":[],"mcp":{"acme-data":{

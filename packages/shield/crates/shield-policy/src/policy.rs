@@ -13,6 +13,7 @@ pub(crate) mod dependencies;
 pub mod engine;
 #[cfg(test)]
 mod historical_tests;
+mod mismatch;
 pub mod model;
 pub(crate) use model::feedback;
 pub mod resolution;
@@ -41,6 +42,7 @@ pub(crate) fn matches_mcp_fields(
 }
 
 pub use dependencies::Declaration;
+pub use mismatch::Mismatch;
 pub use model::Scope;
 use model::{CustomDocument, PackDocument};
 pub use resolution::{Binding, Override};
@@ -148,6 +150,10 @@ pub enum Error {
     /// A document could not be parsed using the strict schema.
     #[error("invalid policy document")]
     Syntax,
+    /// A document does not match its schema. Names the field from the schema
+    /// or the kind of mismatch, and the position; never the document's text.
+    #[error("invalid policy document: {0}")]
+    Schema(Mismatch),
     /// A supported resource limit was exceeded.
     #[error("policy or request exceeds a resource limit")]
     Limit,
@@ -224,6 +230,31 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether a document failed its schema, with or without a known position.
+    #[must_use]
+    pub fn is_mismatch(&self) -> bool {
+        matches!(self, Self::Syntax | Self::Schema(_))
+    }
+
+    /// Drop the position of a mismatch in text Shield rendered itself, such as
+    /// merged layers, whose lines are not the lines of a file the user has.
+    #[must_use]
+    pub fn unplaced(self) -> Self {
+        match self {
+            Self::Schema(mismatch) => Self::Schema(mismatch.unplaced()),
+            other => other,
+        }
+    }
+
+    /// Whether both report one problem, even when only one knows its position.
+    #[must_use]
+    pub fn same_problem(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Schema(one), Self::Schema(other)) => one.same_problem(other),
+            _ => self.to_string() == other.to_string(),
+        }
+    }
+
     #[must_use]
     pub fn mcp_defaults(
         integration: &str,
@@ -451,6 +482,8 @@ pub struct Match {
     fallback: bool,
     /// A failed pack precondition, deciding its pack before rules compete.
     precondition: bool,
+    /// The rule decided the command an MCP tool maps to, not the tool.
+    mapped_command: bool,
     decision_provenance: Option<provenance::Evidence>,
     pub(crate) operation_ref: Option<String>,
     pub(crate) executable: diagnostics::TextField,
@@ -660,6 +693,7 @@ impl Evaluation {
             check.operation_ref = "mcp-command".into();
         }
         for matched in &mut other.matches {
+            matched.mapped_command = true;
             for check in &mut matched.requirement_checks {
                 check.operation_ref = "mcp-command".into();
             }
@@ -682,6 +716,26 @@ impl Evaluation {
                 .matches
                 .iter()
                 .all(|matched| matched.fallback && !matched.precondition)
+    }
+
+    /// Whether one of the project's own rules, or a session's, decided the
+    /// request itself, not a pack's. A rule for the command an MCP tool maps
+    /// to does not decide the tool.
+    #[must_use]
+    pub fn decided_by_custom_rule(&self) -> bool {
+        self.matches
+            .iter()
+            .any(|matched| matched.applied && matched.tier == 0 && !matched.mapped_command)
+    }
+
+    /// Report a request the agent's own permissions decide: no rule covers it,
+    /// whatever matched the request as written.
+    pub fn leave_to_agent(&mut self) {
+        self.decision = Decision::Ask;
+        self.reason = "unmatched-normalized-request";
+        self.matches.clear();
+        self.guidance.clear();
+        self.requirement_checks.clear();
     }
 
     /// Review that a trusted launched program can yield: fallback Asks, and
@@ -977,7 +1031,9 @@ impl Pack {
         };
         {
             let _trace = shield_trace::span("pack.validate_source");
-            document.validate()?;
+            document
+                .validate()
+                .map_err(|error| model::at_rule(error, input))?;
         }
         if document.settings.values().any(|d| d.setup.is_some()) {
             settings::validate_order(&document.settings, &settings::order::read(input)?)?;
@@ -1467,7 +1523,9 @@ impl CustomRules {
     /// Returns an error for malformed rules, unsupported fields, or invalid ownership.
     pub fn from_yaml(input: &str) -> Result<Self, Error> {
         let mut document: CustomDocument = parse(input)?;
-        document.validate()?;
+        document
+            .validate()
+            .map_err(|error| model::at_rule(error, input))?;
         Self::prepare_yaml(input, document)
     }
 
@@ -1513,7 +1571,12 @@ pub fn parse<T: DeserializeOwned>(input: &str) -> Result<T, Error> {
     match crate::json::parse(input.as_bytes()) {
         Ok(value) => {
             json_budget::check(&value)?;
-            return serde_json::from_value(value).map_err(|_| Error::Syntax);
+            // A decoded value has no positions, so a mismatch is read again
+            // from the source.
+            return serde_json::from_value(value).map_err(|error| {
+                let placed = serde_json::from_str::<T>(input).err().unwrap_or(error);
+                Error::Schema(Mismatch::json(&placed))
+            });
         }
         Err(crate::json::Error::Trailing) if input.trim_start().starts_with(['{', '[']) => {
             return Err(Error::Syntax);
@@ -1524,8 +1587,8 @@ pub fn parse<T: DeserializeOwned>(input: &str) -> Result<T, Error> {
 }
 
 fn parse_yaml<T: DeserializeOwned>(input: &str) -> Result<T, Error> {
-    if tagged(input) {
-        return Err(Error::Syntax);
+    if let Some(tag) = tagged(input) {
+        return Err(Error::Schema(Mismatch::tag(tag)));
     }
     let options = serde_saphyr::options! {
         duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
@@ -1545,35 +1608,33 @@ fn parse_yaml<T: DeserializeOwned>(input: &str) -> Result<T, Error> {
     };
     serde_saphyr::from_str_with_options(input, options).map_err(|error| match error {
         serde_saphyr::Error::Budget { .. } => Error::Limit,
-        _ => Error::Syntax,
+        error => Error::Schema(Mismatch::yaml(&error)),
     })
 }
 
-/// Whether a YAML stream tags any node. Policy refuses every tag, while the
+/// Where a YAML stream first tags a node. Policy refuses every tag, while the
 /// decoder's unsupported-tag check still accepts core-schema tags such as
 /// `!!str`. Parser errors are left to the decoder, which reports them.
-fn tagged(input: &str) -> bool {
+fn tagged(input: &str) -> Option<granit_parser::Marker> {
     use granit_parser::{Event, Parser};
     // Every explicit YAML tag starts with `!`. Without it, the ordinary
     // decoder can validate the document without a second tokenization pass.
     if !input.contains('!') {
-        return false;
+        return None;
     }
     shield_trace::count("policy.tag_scans", 1);
     for next in Parser::new_from_str(input) {
-        let Ok((event, _)) = next else {
-            return false;
-        };
+        let (event, span) = next.ok()?;
         if matches!(
             event,
             Event::Scalar { tag: Some(_), .. }
                 | Event::SequenceStart { tag: Some(_), .. }
                 | Event::MappingStart { tag: Some(_), .. }
         ) {
-            return true;
+            return Some(span.tag_start().unwrap_or(span.start));
         }
     }
-    false
+    None
 }
 
 /// Lowercase hexadecimal SHA-256, the digest of artifacts, sources and revisions.

@@ -1,7 +1,7 @@
 //! User-facing confirmation from a validated retained proposal, never model prose.
 mod arguments;
 mod scope;
-use crate::review::model::Proposal;
+use crate::review::{changes::diff::access_path, model::Proposal};
 use serde_json::Value;
 
 fn text(value: &Value) -> String {
@@ -377,7 +377,11 @@ fn folder_changes(change: &Value) -> Vec<FolderChange> {
                 changes.push(FolderChange {
                     access,
                     added,
-                    shown: paths.iter().take(4).map(|path| text(path)).collect(),
+                    shown: paths
+                        .iter()
+                        .take(4)
+                        .map(|path| access_path(path, text))
+                        .collect(),
                     count: paths.len(),
                 });
             }
@@ -891,6 +895,22 @@ mod tests {
         ));
         assert!(
             lines.contains(&"Remove permission to read files in /srv/old (local only).".to_owned())
+        );
+    }
+
+    #[test]
+    fn confirmation_names_the_project_folder_for_a_dot_entry() {
+        let change = json!({"kind":"access_paths","before":{"deny_read":["."]},"after":{"deny_write":["."]}});
+        assert_eq!(
+            change_lines(&change),
+            [
+                "Remove the explicit denial to read the project folder.",
+                "Deny permission to change the project folder."
+            ]
+        );
+        assert_eq!(
+            brief(&change),
+            "stop denying read access to the project folder and deny write access to the project folder"
         );
     }
 }

@@ -317,6 +317,16 @@ impl AccessPaths {
         }
     }
 
+    /// The path an exclusion covers with everything below it.
+    #[must_use]
+    pub fn exclusion_path(project: &std::path::Path, entry: &str) -> std::path::PathBuf {
+        if entry == "." {
+            project.to_path_buf()
+        } else {
+            project.join(Self::exclusion_name(entry))
+        }
+    }
+
     fn validate(&self, explicit_access: bool) -> Result<(), Error> {
         if self.read.len() + self.write.len() + self.deny_read.len() + self.deny_write.len() > 64 {
             return Err(Error::Limit);
@@ -345,8 +355,10 @@ impl AccessPaths {
                 let valid = if absolute {
                     Self::validate_root(path).is_ok()
                 } else {
-                    !name.contains(['\0', '\\', ':'])
-                        && !name.split('/').any(|part| matches!(part, "" | "." | ".."))
+                    // `.` alone is the project folder, as in the granting lists.
+                    explicit_access && path == "."
+                        || !name.contains(['\0', '\\', ':'])
+                            && !name.split('/').any(|part| matches!(part, "" | "." | ".."))
                 };
                 if !valid || !seen.insert(name) {
                     return Err(Error::Contract(
@@ -629,6 +641,22 @@ impl Candidate {
     #[must_use]
     pub fn access_paths(&self) -> &AccessPaths {
         &self.access_paths
+    }
+
+    /// Validate the shared configuration with its local layer, when present,
+    /// merged over it. A refusal of the shared layer comes before one of the
+    /// local layer, and gives a position only when it is one in the layer the
+    /// user wrote, never in the merged text.
+    ///
+    /// # Errors
+    /// Rejects what [`layers::merge`] and [`Self::from_yaml`] reject.
+    pub fn from_layers(shared: &str, local: Option<&str>) -> Result<Self, Error> {
+        if local.is_none() {
+            return Self::from_yaml(shared);
+        }
+        let shared_or = |error| Self::from_yaml(shared).err().unwrap_or(error);
+        let merged = layers::merge(shared, local).map_err(shared_or)?;
+        Self::from_yaml(&merged).map_err(|error| shared_or(error.unplaced()))
     }
 
     /// Validate a strict project configuration and its portable paths.

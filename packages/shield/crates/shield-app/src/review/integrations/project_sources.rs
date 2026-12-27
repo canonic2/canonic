@@ -187,8 +187,7 @@ fn read_with(config: &Path, retain: bool) -> Result<Sources, Error> {
     } else {
         None
     };
-    let candidate =
-        Candidate::from_yaml(&configuration::layers::merge(&shared, local.as_deref())?)?;
+    let candidate = Candidate::from_layers(&shared, local.as_deref())?;
     if candidate.rules_path().is_none() {
         refuse_unreferenced_rules(root)?;
     }
@@ -229,8 +228,7 @@ pub(in crate::review) fn from_texts(
         "project configuration missing",
     ))?;
     let local = text("config.local.yml");
-    let candidate =
-        Candidate::from_yaml(&configuration::layers::merge(&shared, local.as_deref())?)?;
+    let candidate = Candidate::from_layers(&shared, local.as_deref())?;
     let read = |paths: &mut dyn Iterator<Item = &str>| {
         paths
             .map(|path| {
@@ -285,10 +283,7 @@ pub(in crate::review) fn referenced(bundle: &Value) -> Result<Vec<String>, Error
     let Some(shared) = bundle["config"].as_str() else {
         return Ok(Vec::new());
     };
-    let candidate = Candidate::from_yaml(&configuration::layers::merge(
-        shared,
-        bundle["local_config"].as_str(),
-    )?)?;
+    let candidate = Candidate::from_layers(shared, bundle["local_config"].as_str())?;
     Ok(candidate
         .pack_paths()
         .chain(candidate.disabled_paths())
@@ -305,10 +300,7 @@ pub(in crate::review) fn keep_bundle_artifacts(shield: &Path, bundle: &Value) ->
     let Some(shared) = bundle["config"].as_str() else {
         return Ok(());
     };
-    let candidate = Candidate::from_yaml(&configuration::layers::merge(
-        shared,
-        bundle["local_config"].as_str(),
-    )?)?;
+    let candidate = Candidate::from_layers(shared, bundle["local_config"].as_str())?;
     for (paths, texts) in [
         (candidate.pack_paths().collect::<Vec<_>>(), &bundle["packs"]),
         (candidate.disabled_paths().collect(), &bundle["disabled"]),
@@ -431,7 +423,6 @@ pub(in crate::review) fn invalid_rule(
     ) {
         return None;
     }
-    let failure = failure.to_string();
     let resolved = regular_file(config).ok()?;
     let root = resolved.parent()?;
     let shared = application::read(&resolved).ok()?;
@@ -442,22 +433,16 @@ pub(in crate::review) fn invalid_rule(
             "project",
         ));
     }
-    let merged = match configuration::layers::merge(&shared, local.as_deref()) {
-        Ok(merged) => merged,
-        Err(error) if local.is_some() && error.to_string() == failure => {
-            return Some(InvalidSource::new("config.local.yml", "local"));
-        }
-        Err(_) => return None,
-    };
-    let candidate = match Candidate::from_yaml(&merged) {
+    let candidate = match Candidate::from_layers(&shared, local.as_deref()) {
         Ok(candidate) => candidate,
-        Err(error) if local.is_some() && error.to_string() == failure => {
+        Err(error) if local.is_some() && error.same_problem(failure) => {
             return Some(InvalidSource::new("config.local.yml", "local"));
         }
         Err(_) => return None,
     };
+    // Loading parses a rules.yml that the configuration does not name too.
     for (name, layer) in [
-        (candidate.rules_path(), "project"),
+        (candidate.rules_path().or(Some("rules.yml")), "project"),
         (candidate.local_rules_path(), "local"),
     ] {
         let Some(name) = name else { continue };
@@ -467,7 +452,7 @@ pub(in crate::review) fn invalid_rule(
         let Err(error) = crate::policy::CustomRules::from_retained_yaml(&text) else {
             continue;
         };
-        if error.to_string() != failure {
+        if !error.same_problem(failure) {
             continue;
         }
         let document = crate::policy::parse::<Value>(&text).unwrap_or(Value::Null);
@@ -478,7 +463,7 @@ pub(in crate::review) fn invalid_rule(
             .filter(|_| document["schema_version"] == 1 && document["kind"] == "custom")
         {
             if let Some((id, error)) = crate::policy::rules::invalid_row(row)
-                && error.to_string() == failure
+                && error.same_problem(failure)
             {
                 let mut problem = InvalidSource::new(name, layer);
                 problem.rule = id;
@@ -487,12 +472,13 @@ pub(in crate::review) fn invalid_rule(
         }
         return Some(InvalidSource::new(name, layer));
     }
-    let document: Value = crate::policy::parse(&merged).ok()?;
     for name in candidate.pack_paths().chain(candidate.disabled_paths()) {
         let text = read_artifact(root, name, false).ok()?;
         if let Err(error) = crate::policy::Pack::from_retained_yaml(&text)
-            && error.to_string() == failure
+            && error.same_problem(failure)
         {
+            let merged = configuration::layers::merge(&shared, local.as_deref()).ok()?;
+            let document: Value = crate::policy::parse(&merged).ok()?;
             let selection = document["packs"]
                 .as_array()
                 .into_iter()
@@ -509,7 +495,7 @@ pub(in crate::review) fn invalid_rule(
             problem.pack = selection["id"].as_str().map(str::to_owned);
             for row in pack["rules"].as_array().into_iter().flatten() {
                 if let Some((id, rule_error)) = crate::policy::rules::invalid_row(row)
-                    && rule_error.to_string() == failure
+                    && rule_error.same_problem(failure)
                 {
                     problem.rule = id;
                     return Some(problem);

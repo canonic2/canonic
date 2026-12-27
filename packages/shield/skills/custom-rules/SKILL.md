@@ -49,10 +49,10 @@ works out the document's capabilities itself.
 - `web`: searches and fetches, including plain `curl` and `wget` downloads.
 - `mcp`: calls to another MCP server's tools.
 
-For an MCP rule, copy `data.mcp_match.server` from `policy_evaluate` to
-`conditions.server`. It is present when Shield automatically matches the server
-to a pack, as `host:<configured alias>`. Without it, use the server name you
-passed; a project-managed connection uses its stable ID.
+For an MCP rule, set `conditions.server` to `host:<name>`, with the name the
+server has in the agent's settings. `policy_evaluate` returns it as
+`data.mcp_match.server` when Shield already decides the call. A bare name
+matches only a project-managed connection, by its stable ID.
 
 Keep the scope as small as the need:
 

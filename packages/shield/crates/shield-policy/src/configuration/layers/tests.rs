@@ -63,7 +63,7 @@ fn custom_rule_layers_survive_direct_prepared_and_cached_evaluation() {
         let cached =
             Evaluator::from_authenticated_compiled(prepared.compiled_bytes().to_vec()).unwrap();
         let mut old = prepared.compiled_bytes().to_vec();
-        old[..8].copy_from_slice(b"SHPLAN23");
+        old[..8].copy_from_slice(b"SHPLAN24");
         assert!(Evaluator::from_authenticated_compiled(old).is_err());
         for (command, source) in [
             ("personal", "custom:local"),

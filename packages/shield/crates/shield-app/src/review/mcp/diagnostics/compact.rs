@@ -12,6 +12,7 @@ pub(super) fn evaluation(value: &Value) -> Value {
     for key in [
         "directory_request",
         "mcp_match",
+        "left_to_agent",
         "candidate_id",
         "policy_revision",
         "temporary_roots_observed",

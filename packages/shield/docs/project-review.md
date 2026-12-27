@@ -483,8 +483,8 @@ check unverified.
 `deny_read` starts empty, and `deny_write` starts with the
 [policy and agent settings files](#protected-files). Edit both in `config.yml`
 or `config.local.yml`. Explicit policy accepts project-relative and absolute
-exclusions. Legacy policy accepts project-relative read exclusions. A directory
-name may end in one `/`. An entry
+exclusions, and `.` for the whole project folder. Legacy policy accepts
+project-relative read exclusions. A directory name may end in one `/`. An entry
 covers its named path and descendants, including paths that exist only in Git
 history. Entries from both files apply. Duplicate paths within a list,
 including equivalent spellings with and without the final slash, are invalid.

@@ -1233,12 +1233,19 @@ and the matched pack, version and integration. Use
 `data.mcp_match.server` for a custom rule's `conditions.server`. For example,
 an automatically matched alias `acme` uses `host:acme` in the rule and
 `acme` in the diagnostic input. The match describes the observed settings.
+You can also pass `host:acme` as `server`.
+
 A server no pack matches is evaluated the same way when
 [Hub handed a decision](mcp-connections.md#apply-hubs-tool-decisions) for the
-tool: `data.mcp_match` then names no pack, and the explanation's reason is
-`hub-tool-decision` where Hub's decision settled the call.
+tool or [your own rule](mcp-connections.md#write-your-own-rules-for-a-server)
+names it: `data.mcp_match` then names no pack, and the explanation's reason is
+`hub-tool-decision` where Hub's decision settled the call. When nothing decides
+the call, or the agent's settings hold no such server, `data.left_to_agent` is
+`true` and the agent's own permissions apply. `data.decision` is then `ask`,
+because Shield allows nothing.
+
 For a project-managed connection, pass its stable connection ID as `server`.
-When no automatic match is found, Shield evaluates the submitted server name
+A connection that doesn't name its agent evaluates the submitted server name
 literally.
 
 `policy_compare` selects two handles and `sample`, `literal_argv` or

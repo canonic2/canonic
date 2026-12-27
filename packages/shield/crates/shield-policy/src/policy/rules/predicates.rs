@@ -173,7 +173,7 @@ fn predicate_codes(
                 );
             }
             Input::Mcp { arguments, .. } => {
-                if predicate != arguments {
+                if !selectors::arguments_match(predicate, arguments) {
                     codes.push("predicate_mismatch");
                 }
             }
