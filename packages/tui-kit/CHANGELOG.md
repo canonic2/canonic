@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0
+
+- Add `output::Role` (`Heading`, `Accent`, `Muted`, `Success`, `Warning`, `Error`) with `Role::paint` and `output::row_width` for semantic terminal styling and ANSI-aware width measurement, and update `output::Document::render_with` to style headings, table headers, and field labels while keeping `Document::render` plain.
+- Make `runtime::prompts::PickerPrompt::height` and `PickerPrompt::render` public for rendering guided pickers into a caller-owned frame without opening a terminal, and expose `gallery::render_profiles` under the `gallery` feature to render views across all supported terminal profiles.
+- Unify focus, text, surface, and diff styling across components for Dark and Light themes across TrueColor, ANSI 256, ANSI 16, and NoColor modes, including bold default-foreground headings and theme-aware ANSI 256 diff palettes.
+- Standardize choice row geometry across pickers, question forms, and permission reviews with a dedicated focus cursor (`›` / `>`) separate from selection marks (`◉`/`○` or `[x]`/`[ ]`/`[-]`), full-width row selection highlights, aligned or stacked details, and emphasized key hints.
+- Add `tui-gallery --export-presets DIR` and new picker review/style scenarios (`review-change`, `color-fallbacks`, `styles`) to export versioned multi-profile rendered grid fixtures, and include `"version": 1` and `"wide"` two-cell character positions in `tui-gallery --export` JSON output.
+
 ## 0.7.0
 
 - Add `composer::run_editor_program` to launch an editor executable with explicit arguments directly without a POSIX shell, appending the temporary draft file path as the final argument.
