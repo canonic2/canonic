@@ -99,7 +99,7 @@ checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 
 [[package]]
 name = "canonic-driver-kit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-driver-kit-browser",
  "canonic-driver-kit-core",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-driver-kit-browser"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-driver-kit-core",
  "thiserror",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-driver-kit-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-mcp-kit",
  "serde",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-driver-kit-device"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-driver-kit-core",
  "regex",

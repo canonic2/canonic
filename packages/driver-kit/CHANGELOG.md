@@ -1,15 +1,11 @@
 # Driver Kit changelog
 
-## Unreleased
+## 0.3.0
 
-- **Breaking**. Browser backends implement typed startup, submission, receipt
-  polling and dialog handling. Pages use generation-scoped references.
-  Device backends implement connection, installation, observation, capture,
-  validation and action methods. See the [host guide](docs/README.md).
-- Share page and native input validation, browser transfers, device
-  inspection, media, network control and diagnostic operations across hosts.
-- Refuse inconclusive absence and truncated selections. Validate replacement
-  support before focus changes and allow a fresh query after focus.
+- **Breaking:** Browser backends implement typed startup, submission, receipt polling and dialog handling, and pages use generation-scoped references. Device backends implement connection, installation, observation, capture, validation and action methods. See the [host guide](docs/README.md).
+- **Breaking:** The optional `mcp` feature requires MCP Kit 0.38.
+- Share page and native input validation, browser transfers, device inspection, media, network control and diagnostic operations across hosts.
+- Refuse inconclusive absence and truncated selections. Validate replacement support before focus changes and allow a fresh query after focus.
 
 ## 0.2.0
 

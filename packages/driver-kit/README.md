@@ -13,7 +13,7 @@ Use Rust 1.102 or newer. Add the dependency to your `Cargo.toml`.
 
 ```toml
 [dependencies]
-canonic-driver-kit = "0.2.0"
+canonic-driver-kit = "0.3.0"
 serde_json = "1"
 ```
 

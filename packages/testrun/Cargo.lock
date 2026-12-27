@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-driver-kit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-driver-kit-browser",
  "canonic-driver-kit-core",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-driver-kit-browser"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-driver-kit-core",
  "thiserror 2.0.21",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-driver-kit-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-mcp-kit",
  "serde",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-driver-kit-device"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-driver-kit-core",
  "regex",
