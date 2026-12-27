@@ -7,6 +7,7 @@ mod display;
 mod lifetime;
 mod permission_observation;
 pub(crate) mod relay_feed;
+mod transcript;
 pub(crate) mod wait;
 
 use super::{
@@ -56,6 +57,7 @@ use std::{
 };
 
 use lifetime::Lifetime;
+use transcript::{Moment, Transcript};
 
 const RETAINED_BYTES: usize = 64 * 1024;
 const CLOSED_SESSION_SWEEP_THRESHOLD: usize = 16;
@@ -348,6 +350,20 @@ impl<'a> Launch<'a> {
         result
     }
 
+    /// The terminal's milestones, which say at once when Hub can't read its
+    /// screen.
+    fn journal(&self) -> Result<Journal> {
+        let mut journal = Journal::new(model::id()?, &self.id, self.workspace, self.kind);
+        if !terminal_turn_observable(self.kind) {
+            journal.push(Event::new(
+                "agent.unknown",
+                Source::Terminal,
+                json!({"reason": NOT_OBSERVABLE}),
+            ));
+        }
+        Ok(journal)
+    }
+
     fn open_reserved(
         &self,
         state: &model::Registry,
@@ -372,6 +388,9 @@ impl<'a> Launch<'a> {
         // Task changes count from the terminal's start.
         let task =
             load_task(self.root, state, self.workspace).map(|document| TaskWatch::new(&document));
+        // Before the agent starts, so a resumed conversation's old messages
+        // are left out.
+        let transcript = Transcript::new(&conversation);
         let mut argv = self.argv.clone();
         argv[0] = program;
         argv.splice(1..1, arguments.into_iter().chain(conversation));
@@ -398,14 +417,7 @@ impl<'a> Launch<'a> {
         )?;
         check_terminal_cancellation(cancelled)?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        let mut journal = Journal::new(model::id()?, &self.id, self.workspace, self.kind);
-        if !terminal_turn_observable(self.kind) {
-            journal.push(Event::new(
-                "agent.unknown",
-                Source::Terminal,
-                json!({"reason": NOT_OBSERVABLE}),
-            ));
-        }
+        let journal = self.journal()?;
         let initial_size = window();
         let attached_size = Some(resize(initial_size.rows, initial_size.cols));
         let terminal = Arc::new(Terminal {
@@ -441,7 +453,7 @@ impl<'a> Launch<'a> {
         let root = self.root.to_path_buf();
         let capture = trace.take();
         thread::Builder::new().spawn(move || {
-            track(&root, &tracked, task);
+            track(&root, &tracked, task, transcript);
             if let Some(capture) = capture {
                 settle_trace(&root, capture);
             }
@@ -1698,15 +1710,29 @@ fn collect_screens(terminal: &Terminal, state: &mut State, now: Instant) -> Vec<
     current.filter(|_| !state.closed).into_iter().collect()
 }
 
-/// Journals the terminal's screen and workspace task milestones every poll
-/// until it closes, then the task's last changes, and seals the journal.
-fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
+/// Journals the agent's messages and the terminal's screen and workspace task
+/// milestones every poll until it closes, then the last messages and task
+/// changes, and seals the journal.
+fn track(
+    root: &Path,
+    terminal: &Terminal,
+    mut task: Option<TaskWatch>,
+    mut transcript: Option<Transcript>,
+) {
     use crate::features::agents::wait::POLL;
     let mut screens = ScreenWatch::default();
     loop {
         thread::sleep(POLL);
-        let closed = {
+        let moment = Moment::of(&terminal.state());
+        // Read before the screen, so a turn's messages precede its end.
+        let messages = transcript
+            .as_mut()
+            .map_or_else(Vec::new, |transcript| transcript.read(moment));
+        {
             let mut state = terminal.state();
+            for message in messages {
+                state.journal.push(message);
+            }
             if terminal_turn_observable(&terminal.kind) {
                 let now = Instant::now();
                 for screen in collect_screens(terminal, &mut state, now) {
@@ -1724,8 +1750,7 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
                     state.journal.push(event);
                 }
             }
-            state.closed
-        };
+        }
         let execution = terminal.state().journal.execution().to_owned();
         let events = task_changes(root, &terminal.workspace, &execution, &mut task);
         let mut state = terminal.state();
@@ -1734,7 +1759,7 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
             state.lifetime.report(&event, unavailable.as_ref());
             state.journal.push(event);
         }
-        if closed {
+        if moment.closed {
             state.sealed = true;
             return;
         }

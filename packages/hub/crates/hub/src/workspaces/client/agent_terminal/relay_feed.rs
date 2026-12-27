@@ -109,9 +109,10 @@ impl Feed {
         state.push("agent.turn_settled", json!({"outcome": outcome}));
     }
 
-    /// The milestones after `since`, as one journal page.
+    /// The milestones after `since`, as one journal page. A turn's journal
+    /// holds no messages, so the page has no gaps.
     pub(crate) fn page(&self, since: u64) -> Value {
-        self.state().journal.page(since)
+        self.state().journal.page(since, false)
     }
 
     /// The turn's state and the milestones `request` asks for.

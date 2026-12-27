@@ -1,6 +1,11 @@
-//! Bounded reads of the exact native transcript supplied by a Claude hook.
-//! The SDK's `SessionMessage` contract preserves API message IDs and usage. No
-//! transcript discovery, prompt matching, payload storage or model call occurs.
+//! Bounded reads of one exact native transcript, such as the one supplied by a
+//! Claude hook. The SDK's `SessionMessage` contract preserves API message IDs
+//! and usage. No transcript discovery, prompt matching, payload storage or
+//! model call occurs.
+
+mod messages;
+
+pub use messages::{Message, Messages};
 
 use crate::{
     events::identifier,
@@ -9,7 +14,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs::OpenOptions,
+    fs::{File, Metadata, OpenOptions},
     io::{Read, Seek, SeekFrom},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
@@ -27,6 +32,17 @@ pub struct Cursor {
     inode: u64,
     offset: u64,
     skipping: bool,
+}
+
+impl Cursor {
+    fn at(metadata: &Metadata, offset: u64) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            offset,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -83,7 +99,28 @@ pub fn read(
         }
     }
 
-    let mut file = match OpenOptions::new()
+    let Some((mut file, metadata)) = open(path)? else {
+        return Ok(None);
+    };
+    let mut cursor = before
+        .cloned()
+        .filter(|cursor| {
+            cursor.device == metadata.dev()
+                && cursor.inode == metadata.ino()
+                && cursor.offset <= metadata.len()
+        })
+        .unwrap_or_else(|| Cursor::at(&metadata, 0));
+    cursor.owner = Some(execution.to_owned());
+    file.seek(SeekFrom::Start(cursor.offset))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_READ).read_to_end(&mut bytes)?;
+
+    Ok(Some(Batch { cursor, bytes }))
+}
+
+/// The user's own regular file at `path`, or `None` when there is none.
+fn open(path: &Path) -> Result<Option<(File, Metadata)>, Error> {
+    let file = match OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(path)
@@ -96,27 +133,17 @@ pub fn read(
     if !metadata.is_file() || metadata.uid() != nix::unistd::getuid().as_raw() {
         return Err(Error::Identity);
     }
-    let mut cursor = before
-        .cloned()
-        .filter(|cursor| {
-            cursor.device == metadata.dev()
-                && cursor.inode == metadata.ino()
-                && cursor.offset <= metadata.len()
-        })
-        .unwrap_or(Cursor {
-            owner: Some(execution.to_owned()),
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            ..Cursor::default()
-        });
-    cursor.owner = Some(execution.to_owned());
-    file.seek(SeekFrom::Start(cursor.offset))?;
-    let mut bytes = Vec::new();
-    file.take(MAX_READ).read_to_end(&mut bytes)?;
-
-    Ok(Some(Batch { cursor, bytes }))
+    Ok(Some((file, metadata)))
 }
+
 impl Batch {
+    /// Whether this read continues at `before`, not at the start of a file
+    /// that was replaced or shortened since.
+    fn continues(&self, before: &Cursor) -> bool {
+        (self.cursor.device, self.cursor.inode, self.cursor.offset)
+            == (before.device, before.inode, before.offset)
+    }
+
     /// Return the new cursor and count of malformed or oversized rows. A failed
     /// visitor returns no cursor so the caller can replay the batch safely.
     ///

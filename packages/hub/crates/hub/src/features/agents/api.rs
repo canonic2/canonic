@@ -149,7 +149,7 @@ pub enum Command {
     Watch {
         /// Execution ID from `agent start` or `agent_start`.
         execution: String,
-        /// A milestone type to show; repeat for several, all by default.
+        /// A milestone type to show; repeat for several, all except agent.message by default.
         #[arg(long = "events", value_name = "TYPE", value_delimiter = ',', value_parser = clap::builder::PossibleValuesParser::new(super::wait::TYPES))]
         events: Vec<String>,
         /// Resume after this cursor or milestone ID from an earlier line, without repeats; by default, from now, showing a still-pending needs-input first.

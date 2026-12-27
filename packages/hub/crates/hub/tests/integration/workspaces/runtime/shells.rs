@@ -2272,19 +2272,28 @@ fn assert_closed_terminal_pages(client: &mut Client, execution: &str, cursor: &s
 fn agent_wait_and_watch_follow_prompts_turns_reports_and_exit_from_another_process() {
     let runtime = Runtime::new(json!({"version":2}));
     let tools = runtime.manager.temp().join("tools");
+    let profile = runtime.manager.temp().join("claude");
+    let sessions = profile.join("projects/acme");
     fs::create_dir(&tools).unwrap();
+    fs::create_dir_all(&sessions).unwrap();
     let claude = tools.join("claude");
     // A permission prompt, Claude Code's idle input prompt, then one pasted
-    // turn that works, reports done and returns to the idle prompt.
+    // turn that works, saves what it wrote, reports done and returns to the
+    // idle prompt.
     fs::write(
         &claude,
         format!(
             concat!(
                 "#!/bin/sh\n",
+                "for word in \"$@\"; do\n",
+                "  if [ \"$option\" = --session-id ]; then session=$word; fi\n",
+                "  option=$word\n",
+                "done\n",
                 "printf '\\033[2K Bash command\\r\\n rm -rf build\\r\\n Do you want to proceed?\\r\\n \\342\\235\\257 1. Yes\\r\\n Esc to cancel\\r\\n'\n",
                 "while [ ! -f release-prompt ]; do /bin/sleep 0.02; done\n",
                 "printf '\\033[2K\\033[G> \\r\\n ? for shortcuts'\n",
                 "IFS= read -r line\n",
+                "printf '{{\"type\":\"assistant\",\"uuid\":\"m1\",\"sessionId\":\"%s\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"Running them now.\"}}]}}}}\\n' \"$session\" > '{sessions}'/\"$session.jsonl\"\n",
                 "printf '\\033[2K working (esc to interrupt)'\n",
                 // Long enough for the screen to settle on working.
                 "/bin/sleep 2\n",
@@ -2292,6 +2301,7 @@ fn agent_wait_and_watch_follow_prompts_turns_reports_and_exit_from_another_proce
                 "printf '\\033[2K\\033[G> \\r\\n ? for shortcuts'\n",
                 "while true; do /bin/sleep 1; done\n",
             ),
+            sessions = sessions.display(),
             user = crate::workspaces::user_dir(&runtime.manager.root).display(),
             hub = env!("CARGO_BIN_EXE_hub"),
         ),
@@ -2301,7 +2311,10 @@ fn agent_wait_and_watch_follow_prompts_turns_reports_and_exit_from_another_proce
     let mut client = Client::start_with_env(
         &runtime.manager.root,
         &runtime.manager.checkout,
-        &[("PATH", &format!("{}:/usr/bin:/bin", tools.display()))],
+        &[
+            ("PATH", &format!("{}:/usr/bin:/bin", tools.display())),
+            ("CLAUDE_CONFIG_DIR", profile.to_str().unwrap()),
+        ],
     );
     let started = client.call("agent_start", json!({"kind":"claude"}));
     assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
@@ -2495,6 +2508,17 @@ fn agent_wait_and_watch_follow_prompts_turns_reports_and_exit_from_another_proce
         continued[1]["type"], "agent.input_resolved",
         "{continued:?}"
     );
+
+    // Only a follower that asks for the agent's own text gets it.
+    assert!(!types.contains(&"agent.message"), "{types:?}");
+    let written = since_killed(&["--events", "agent.message"]);
+    let kinds: Vec<_> = written.iter().map(|line| &line["type"]).collect();
+    assert_eq!(
+        kinds,
+        ["watch.started", "agent.message", "watch.ended"],
+        "{written:?}"
+    );
+    assert_eq!(written[1]["text"], "Running them now.", "{written:?}");
 
     // The command an ended watch returns keeps its filter and repeats nothing.
     let shown = since_killed(&["--events", "agent.report", "--timeout-ms", "300"]);
