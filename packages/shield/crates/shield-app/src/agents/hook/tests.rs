@@ -7174,6 +7174,84 @@ fn git_commands_that_rewrite_policy_files_are_blocked_or_asked() {
     }
 }
 
+/// Policy allows the pull and Shield's own check asks, so its messages lead to
+/// the form that check can decide and never to a policy change.
+#[test]
+fn an_allowed_pull_leads_to_its_checkable_form_instead_of_a_policy_change() {
+    let root = settings_fixture("git");
+    let root = root.path();
+    let source = "git pull --rebase";
+    for agent in ["claude", "codex"] {
+        let value = call(root, agent, source);
+        assert_eq!(
+            decision(&value),
+            if agent == "claude" { "ask" } else { "deny" },
+            "{value}"
+        );
+        let output = &value["hookSpecificOutput"];
+        let context = output["additionalContext"].as_str().unwrap();
+        assert!(context.contains("run `git fetch` on its own"), "{value}");
+        let user = output["permissionDecisionReason"].as_str().unwrap();
+        assert!(!user.contains("git fetch"), "{value}");
+    }
+    call(root, "claude", source);
+    let post = json!({"hook_event_name":"PostToolUse","tool_name":"Bash",
+        "tool_use_id":"acme-call","session_id":"acme-session","cwd":root,
+        "tool_input":{"command":source}});
+    let value = translate_for(
+        root,
+        "claude",
+        Event::Completed,
+        &serde_json::to_vec(&post).unwrap(),
+    );
+    let note = value["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    for expected in [
+        "Policy already allows this request.",
+        "No rule or pack removes this prompt",
+    ] {
+        assert!(note.contains(expected), "{expected}: {note}");
+    }
+    assert!(!note.contains("policy_propose"), "{note}");
+}
+
+#[test]
+fn asks_and_refusals_name_the_shield_version_to_the_person() {
+    let (root, _) = fixture();
+    let speaker = format!("Shield {}:", env!("CARGO_PKG_VERSION"));
+    for agent in ["claude", "codex"] {
+        for source in ["git push", "git reset --hard"] {
+            let value = call(root.path(), agent, source);
+            let output = &value["hookSpecificOutput"];
+            let user = output["permissionDecisionReason"].as_str().unwrap();
+            assert!(user.starts_with(&speaker), "{agent} {source}: {user}");
+            let context = output["additionalContext"].as_str().unwrap_or_default();
+            assert!(!context.contains(&speaker), "{agent} {source}: {context}");
+        }
+    }
+    // Every host's own reply format carries it.
+    for adapter in crate::agents::ADAPTERS {
+        for decision in [Decision::Ask, Decision::Deny] {
+            let value = adapter.reply(
+                Event::Before,
+                &crate::agents::Reply {
+                    decision,
+                    reason: "Shield: approval required. Acme reason.".into(),
+                    agent_context: Some("Shield: Acme guidance.".into()),
+                },
+            );
+            assert!(
+                value
+                    .to_string()
+                    .contains(&format!("{speaker} approval required.")),
+                "{}: {value}",
+                adapter.spec().id
+            );
+        }
+    }
+}
+
 #[test]
 fn git_commands_that_move_the_tree_ask_only_when_the_policy_files_change() {
     // Policy allows every Git command, so only the policy-file check decides.
@@ -7241,6 +7319,9 @@ fn git_commands_that_move_the_tree_ask_only_when_the_policy_files_change() {
     ] {
         ask(source);
     }
+    // Shield could check these commits, so fetching first would not help.
+    let value = call(root, "claude", "git merge acme-open");
+    assert!(!value.to_string().contains("git fetch"), "{value}");
     // Staging other policy content is a policy-file write; once it is
     // committed, a reset to it asks.
     let open = git(&["rev-parse", "acme-open:.shield/config.yml"]);
@@ -8210,7 +8291,10 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
     let user = value["hookSpecificOutput"]["permissionDecisionReason"]
         .as_str()
         .unwrap();
-    assert!(user.starts_with("Shield: rewrite needed."), "{user}");
+    assert!(
+        user.starts_with(&format!("{} rewrite needed.", crate::agents::SPEAKER)),
+        "{user}"
+    );
     assert_permitted(
         &call(
             root,

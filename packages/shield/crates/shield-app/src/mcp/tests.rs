@@ -93,6 +93,30 @@ fn mcp_doctor_reports_a_recorded_worker_startup_failure() {
     );
 }
 
+#[test]
+fn status_and_doctor_name_the_running_version_and_build() {
+    let (server, _project) = fixture(Some("claude"));
+    let mut messages = initialize(&json!({}), "claude-code").to_vec();
+    let names = ["status", "doctor"];
+    for (index, name) in names.iter().enumerate() {
+        messages.push(tool(json!(index + 2), name, &json!({})));
+    }
+    let outputs = exchange(server, &messages);
+    for (index, name) in names.iter().enumerate() {
+        let result = &reply(&outputs, &json!(index + 2))["result"];
+        assert_eq!(
+            result["structuredContent"]["data"]["shield"],
+            json!({"version":env!("CARGO_PKG_VERSION"),"build":env!("SHIELD_BUILD")}),
+            "{name}: {result}"
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(concat!("Running Shield ", env!("CARGO_PKG_VERSION"), ".")),
+            "{name}: {text}"
+        );
+    }
+}
+
 /// Hooks run the installed Shield, so a session that cannot load it must not
 /// report the project as configured.
 #[test]

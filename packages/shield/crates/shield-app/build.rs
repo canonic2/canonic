@@ -24,6 +24,11 @@ fn main() -> io::Result<()> {
     println!("cargo:rustc-env=SHIELD_MCP_RESIDENT={resident}");
     let test_resident = blake3::hash(format!("{resident}\0test-support").as_bytes());
     println!("cargo:rustc-env=SHIELD_MCP_TEST_RESIDENT={test_resident}");
+    // The build status reports also covers the MCP sources the resident
+    // identity leaves out, so two builds of one version can be told apart.
+    let mcp = canonic_mcp_kit::build::resident_fingerprint(&["src/mcp_io"])?;
+    let build = blake3::hash(format!("{resident}\0{mcp}").as_bytes()).to_hex();
+    println!("cargo:rustc-env=SHIELD_BUILD={}", &build[..12]);
     Ok(())
 }
 

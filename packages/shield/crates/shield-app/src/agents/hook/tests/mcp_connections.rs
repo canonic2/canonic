@@ -402,7 +402,10 @@ fn mcp_connections_asks_show_the_person_why_the_rule_asks() {
         assert_eq!(output["permissionDecision"], "ask", "{name}: {value}");
         assert_eq!(
             output["permissionDecisionReason"],
-            format!("Shield: approval required. {why}Allow this request?"),
+            format!(
+                "{} approval required. {why}Allow this request?",
+                crate::agents::SPEAKER
+            ),
             "{name}: {value}"
         );
     }

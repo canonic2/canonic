@@ -5,13 +5,26 @@ Look up the exact code shown in a native hook refusal. Start with
 registration, policy state, or storage. From a connected agent, use
 the corresponding Shield MCP tools and follow the reported recovery action.
 
+The message you see starts with the version of Shield that decided the request, such as
+`Shield 0.95.0: denied.` If that isn't the version you expect, see
+[the agent still uses the previous Shield](troubleshooting.md#the-agent-still-uses-the-previous-shield).
+
 ## Requests and permissions
 
 ### `policy-deny`
 
 Active policy denied the request. Inspect the recorded request and its matching
 rule in [history](troubleshooting.md#the-request-was-allowed-or-blocked-unexpectedly).
-Use Shield's reviewed policy workflow for an intended permission change.
+Use Shield's reviewed policy workflow for an intended permission change. In a
+project with legacy policy, you can also
+[allow only this request](project-review.md#allowing-one-blocked-request) when
+the agent asks.
+
+When a rule needed a check that Shield couldn't complete, the message says which
+command it was for. The agent also gets the name of the check and the history
+entry to inspect with `history_show`. If the decision wasn't recorded, for
+example because history is off, the agent is told so and corrects the request
+from the check's name.
 
 ### `unsupported-shell`
 
@@ -63,7 +76,7 @@ Shield could not parse or validate the tool input. Check the tool's argument
 names and types and correct the request before retrying. For a shell command
 Shield can't parse, the refusal names the mistake. For example:
 
-> Shield: refused. Shield could not check this command: unfinished backtick
+> Shield 0.95.0: refused. Shield could not check this command: unfinished backtick
 > substitution (invalid-input).
 
 A backtick inside double quotes starts a command substitution. Put a pattern
@@ -96,7 +109,7 @@ from an agent's shell like any other program.
 When Shield cannot read or write its own state, the refusal names the step that
 failed and the cause, then the fix. For example:
 
-> Shield: refused. Shield could not load its project state: the disk is full.
+> Shield 0.95.0: refused. Shield could not load its project state: the disk is full.
 > Free disk space, then retry (runtime-unavailable).
 
 A full disk, an exceeded storage quota, a read-only file system or missing
@@ -228,6 +241,11 @@ The Git operation would change a file Shield protects, or Shield could not
 establish whether it would. Check the named paths and the
 intended operation. Use the exact approval form if Shield offers it, or use the
 [policy review workflow](project-review.md) for a policy edit.
+
+This check applies even when a rule allows the command, so a new rule or pack
+doesn't lift it. A `git pull` can be split into a form Shield can check: run
+`git fetch` on its own, and when it finishes, run `git merge --ff-only` or
+`git rebase` as a separate command.
 
 ### `git-stash-paths-unverified`
 

@@ -51,7 +51,7 @@ change for the conversation.
   With legacy policy, Codex follows `default_mode.codex`, `deny-asks` or `allow-asks`.
 - **`deny-asks`** holds an agent to policy. An Ask is refused with Shield's
   guidance, so the agent revises the request or reports what it needed. Nobody
-  is there to answer a form, so the refusal starts "Shield: refused; this
+  is there to answer a form, so the refusal tells the agent that "this
   session's Shield mode is deny-asks" and offers no route that opens one: no
   policy apply, pack setup, session grant or one-time approval. For a recurring
   need the agent can still draft a rule with `policy_propose` and report it for

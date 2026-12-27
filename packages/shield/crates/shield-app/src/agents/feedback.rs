@@ -81,7 +81,10 @@ pub(super) fn name_patch_target(
         "write to"
     };
     let target = format!("Patch {action} `{path}`.");
-    reply.reason = format!("{target} {}", reply.reason);
+    // The outcome opens what the person reads, so the edit follows it.
+    if let Some((outcome, rest)) = reply.reason.split_once(". ") {
+        reply.reason = format!("{outcome}. {target} {rest}");
+    }
     if let Some(context) = &mut reply.agent_context {
         *context = format!("{target} {context}");
     }
@@ -284,17 +287,59 @@ pub(super) fn approval_note(
     if !adapter.spec().approval_notes {
         return None;
     }
-    let explanation = crate::review::observations::asked_explanation(root, session, id)?;
+    let (code, explanation) = crate::review::observations::asked_decision(root, session, id)?;
+    if let Some(note) = protection_note(&code, &explanation) {
+        return Some(note);
+    }
     if let Some(change) = web_change(&explanation["guidance"][0], &Value::Null)
         && crate::review::web_reviews::suppressed(root, adapter.spec().id, session, &change)
     {
-        return Some("Shield: this Ask call completed through the host; that alone does not prove individual approval. The saved-domain review was already offered in this session and is suppressed for this site/session. Policy is unchanged unless a review was applied.".into());
+        return Some(format!(
+            "{COMPLETED_ASK} The saved-domain review was already offered in this session and is suppressed for this site/session. Policy is unchanged unless a review was applied."
+        ));
     }
     Some(completed_ask_note(&explanation))
 }
 
+const COMPLETED_ASK: &str = "Shield: this Ask call completed through the host; that alone does not prove individual approval.";
+/// The form of a `git pull` that Shield can check, after a space. The commits a
+/// pull brings are not in the repository when Shield checks it. The fetch has
+/// to finish first: Shield checks every command of one request before any runs.
+fn fetch_first(operation: &Value) -> &'static str {
+    let pulls = operation["source"].as_str().is_some_and(|source| {
+        source
+            .split(|c: char| c.is_whitespace() || ";&|()".contains(c))
+            .any(|word| word == "pull")
+    });
+    if pulls {
+        " Instead of a pull, run `git fetch` on its own. When it finishes, run `git merge --ff-only` or `git rebase` as a separate command: Shield can then check the fetched commits, and this check passes unless they change its files."
+    } else {
+        ""
+    }
+}
+
+/// What to say after an Ask from one of Shield's own checks. Those ask
+/// whatever the rules decide, so the note offers no rule or pack.
+fn protection_note(code: &Value, explanation: &Value) -> Option<String> {
+    let cause = match code.as_str()? {
+        "policy-file-unknown" => {
+            "this Git command can replace Shield's policy files or private state, or its writes to them cannot be determined"
+        }
+        "sensitive-read" => "this reads agent settings that may hold credentials",
+        _ => return None,
+    };
+    let allowed = if explanation["decision"] == "allow" {
+        " Policy already allows this request."
+    } else {
+        ""
+    };
+    Some(format!(
+        "{COMPLETED_ASK} Shield's own protection asked because {cause}.{allowed} No rule or pack removes this prompt, so do not propose one for it."
+    ))
+}
+
 fn completed_ask_note(explanation: &Value) -> String {
-    let mut note = "Shield: this Ask call completed through the host; that alone does not prove individual approval.".to_owned();
+    let mut note = COMPLETED_ASK.to_owned();
     if let Some(reason) = explanation["guidance"][0]["message"].as_str() {
         note.push_str(" It asked because ");
         note.push_str(reason.trim_end_matches('.'));
@@ -492,7 +537,10 @@ fn refused_approval(receipt: &Value, operation: &Value, path: &str) -> String {
             format!("This reads .mcp.json or agent hook settings{path}, which may hold credentials; this request has no read approval.")
         })
     } else {
-        "This Git command can replace Shield's policy files or private state, or its writes to them cannot be determined. Explicit paths excluding policy files avoid that replacement.".to_owned()
+        format!(
+            "This Git command can replace Shield's policy files or private state, or its writes to them cannot be determined. Explicit paths excluding policy files avoid that replacement.{}",
+            fetch_first(operation)
+        )
     };
     format!("{REFUSED_PREFIX} {next}")
 }
@@ -741,7 +789,7 @@ fn response(
     let path = receipt["protected_path"]
         .as_str()
         .map_or_else(String::new, |path| format!(" (`{path}`)"));
-    if let Some(reply) = sensitive_prompt(adapter, approval, receipt, &path) {
+    if let Some(reply) = sensitive_prompt(adapter, approval, receipt, operation, &path) {
         return Some(reply);
     }
     if let Some(
@@ -763,22 +811,7 @@ fn response(
     ]
     .contains(&receipt["code"].as_str()?)
     {
-        let mut value = raw_deny(receipt["code"].as_str()?);
-        if receipt["code"] == "protected-access"
-            && let Some(path) = receipt["protected_path"].as_str()
-        {
-            value.reason = protected_access(path, receipt["protected_group"].as_str());
-        } else if held(receipt) {
-            value.reason = refused_approval(receipt, operation, &path);
-        } else if let Some(reason) = printed_settings(receipt, operation) {
-            value.reason = format!("Shield: {reason}");
-        } else if let Some(reason) =
-            Some(value.reason.as_str()).and_then(|reason| reason.strip_prefix("Shield: "))
-            && !path.is_empty()
-        {
-            value.reason = format!("Shield: refused by a protected path{path}. {reason}");
-        }
-        return Some(value);
+        return protection_denial(receipt, operation, &path);
     }
     if receipt["decision"] == "ask" || receipt["code"] == "approval-required" {
         // A deny-asks session refuses the Ask without a prompt.
@@ -811,6 +844,28 @@ fn response(
         return policy_denial(root, adapter, receipt, operation);
     }
     Some(permitted(adapter.allow_reason(super::AllowNotice::Runtime)))
+}
+
+/// A refusal from one of Shield's own checks, naming the path when it is known.
+fn protection_denial(receipt: &Value, operation: &Value, path: &str) -> Option<Reply> {
+    let mut value = raw_deny(receipt["code"].as_str()?);
+    if receipt["code"] == "protected-access"
+        && let Some(path) = receipt["protected_path"].as_str()
+    {
+        value.reason = protected_access(path, receipt["protected_group"].as_str());
+    } else if held(receipt) {
+        value.reason = refused_approval(receipt, operation, path);
+    } else if let Some(reason) = printed_settings(receipt, operation) {
+        value.reason = format!("Shield: {reason}");
+    } else if let Some(reason) =
+        Some(value.reason.as_str()).and_then(|reason| reason.strip_prefix("Shield: "))
+        && !path.is_empty()
+    {
+        value.reason = format!("Shield: refused by a protected path{path}. {reason}");
+    } else if receipt["code"] == "policy-file-unknown" {
+        value.reason.push_str(fetch_first(operation));
+    }
+    Some(value)
 }
 
 fn policy_denial(
@@ -869,17 +924,21 @@ fn policy_denial(
                 let detail = crate::agent_message::resource_failure(diagnostics)
                     .or_else(|| crate::agent_message::cwd_failure(diagnostics))
                     .unwrap_or_else(|| {
-                        let predicate = check["predicate_path"].as_str().unwrap_or("unknown requirement");
+                        let predicate = check["predicate_path"]
+                            .as_str()
+                            .unwrap_or("unknown requirement");
                         let operation = check["operation_ref"].as_str().unwrap_or("this operation");
                         let command = crate::agent_message::checked_command(diagnostics, check)
                             .map_or_else(String::new, |command| format!(", {command}"));
                         let advice = crate::agent_message::check_guidance(diagnostics, check)
                             .and_then(|guidance| guidance["message"].as_str())
                             .map_or_else(String::new, |message| format!(" {message}"));
-                        format!("Shield could not verify {predicate} for {operation}{command}.{advice} No one-call approval is available for missing evidence.")
+                        format!(
+                            "Shield could not verify {predicate} for {operation}{command}.{advice}"
+                        )
                     });
                 let inspect = entry.map_or_else(
-                    || "Inspect the failed requirement in the recorded evaluation".into(),
+                    || "This decision was not recorded in history, so use the check named here to correct the request".into(),
                     |id| {
                         format!(
                             "Inspect the failed requirement with history_show and entry_id {id}"
@@ -986,6 +1045,7 @@ fn sensitive_prompt(
     adapter: &dyn AgentAdapter,
     approval: NativeApproval,
     receipt: &Value,
+    operation: &Value,
     path: &str,
 ) -> Option<Reply> {
     // A deny-asks session is refused instead; see `refused_approval`.
@@ -1024,9 +1084,10 @@ fn sensitive_prompt(
                 receipt["git_restoration"]["calls"]
             )
         };
+        let advice = fetch_first(operation);
         return Some(Reply {
             decision: Decision::Ask,
-            agent_context: None,
+            agent_context: (!advice.is_empty()).then(|| format!("Shield:{advice}")),
             reason: format!(
                 "Shield: approval required. This Git command can replace Shield's policy files or private state, or its writes to them cannot be determined.{settings}{target} {}",
                 question(adapter)
@@ -1094,37 +1155,103 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_evidence_does_not_request_more_folder_permission() {
-        let root = assert_fs::TempDir::new().unwrap();
-        let receipt = json!({
-            "decision":"deny", "code":"policy-deny",
-            "diagnostics":{
-                "message":"Use approved paths.",
-                "guidance":[{"message":"Use approved paths."}],
-                "requirement_checks":[{"code":"evidence_unavailable","status":"unknown","predicate_path":"requirements.locations","operation_ref":"shell:0"}]
-            }
-        });
-        let reply = respond(
-            root.path(),
-            crate::agents::find("codex").unwrap(),
-            NativeApproval::Fallback,
-            &receipt,
-            &json!({"kind":"shell"}),
-            "acme-session",
-        )
-        .unwrap();
+    fn a_patch_refusal_opens_with_its_outcome_and_names_the_edit() {
+        let mut reply = deny("policy-deny");
+        name_patch_target(
+            Path::new("/srv/acme"),
+            &json!({"path":"/srv/acme/src/note.txt","action":"write"}),
+            &Value::Null,
+            &mut reply,
+        );
+        assert!(
+            reply
+                .reason
+                .starts_with("Shield: denied. Patch write to `src/note.txt`. "),
+            "{}",
+            reply.reason
+        );
         let context = reply.agent_context.unwrap();
-        assert!(context.contains("requirements.locations for shell:0"));
         assert!(
-            context.contains("Another folder approval cannot resolve missing evidence"),
+            context.contains("Patch write to `src/note.txt`."),
             "{context}"
         );
-        assert!(
-            context.contains("Inspect the failed requirement"),
-            "{context}"
-        );
-        assert!(!context.contains("access_path_add"), "{context}");
-        assert!(!context.contains("a revised request can pass"), "{context}");
+    }
+
+    #[test]
+    fn an_ask_from_shields_own_checks_offers_no_policy_change() {
+        for (code, cause) in [
+            ("policy-file-unknown", "this Git command"),
+            ("sensitive-read", "credentials"),
+        ] {
+            let note =
+                |decision: &str| protection_note(&json!(code), &json!({"decision":decision}));
+            let allowed = note("allow").unwrap();
+            assert!(
+                allowed.contains("Policy already allows this request."),
+                "{allowed}"
+            );
+            assert!(allowed.contains(cause), "{allowed}");
+            for wrong in ["policy_propose", "unless policy changes"] {
+                assert!(!allowed.contains(wrong), "{wrong}: {allowed}");
+            }
+            let asked = note("ask").unwrap();
+            assert!(!asked.contains("already allows"), "{asked}");
+        }
+        assert!(protection_note(&json!("approval-required"), &Value::Null).is_none());
+    }
+
+    #[test]
+    fn unavailable_evidence_names_the_check_and_only_an_existing_history_entry() {
+        let root = assert_fs::TempDir::new().unwrap();
+        for (history, inspect) in [
+            (
+                json!({"status":"recorded","request_id":"request-acme"}),
+                "history_show and entry_id request-acme",
+            ),
+            (
+                json!({"status":"failed","request_id":null}),
+                "This decision was not recorded in history",
+            ),
+        ] {
+            let receipt = json!({
+                "decision":"deny", "code":"policy-deny", "history":history,
+                "diagnostics":{
+                    "message":"Use approved paths.",
+                    "guidance":[{"message":"Use approved paths."}],
+                    "requirement_checks":[{"code":"evidence_unavailable","status":"unknown","predicate_path":"requirements.locations","operation_ref":"shell:0"}]
+                }
+            });
+            let reply = respond(
+                root.path(),
+                crate::agents::find("codex").unwrap(),
+                NativeApproval::Fallback,
+                &receipt,
+                &json!({"kind":"shell"}),
+                "acme-session",
+            )
+            .unwrap();
+            let context = reply.agent_context.unwrap();
+            for expected in [
+                "requirements.locations for shell:0",
+                "Another folder approval cannot resolve missing evidence",
+                inspect,
+            ] {
+                assert!(context.contains(expected), "{expected}: {context}");
+            }
+            // The hook can still offer an exact one-time approval.
+            for wrong in [
+                "access_path_add",
+                "a revised request can pass",
+                "No one-call approval",
+            ] {
+                assert!(!context.contains(wrong), "{wrong}: {context}");
+            }
+            assert_eq!(
+                context.contains("history_show"),
+                receipt["history"]["request_id"].is_string(),
+                "{context}"
+            );
+        }
     }
 
     #[test]
@@ -1187,11 +1314,15 @@ mod tests {
             let wire = adapter.reply(Event::Before, &reply);
             let output = &wire["hookSpecificOutput"];
             assert_eq!(output["permissionDecision"], "deny", "{wire}");
-            for text in [
-                output["permissionDecisionReason"].as_str().unwrap(),
-                output["additionalContext"].as_str().unwrap(),
+            for (channel, speaker) in [
+                ("permissionDecisionReason", crate::agents::SPEAKER),
+                ("additionalContext", "Shield:"),
             ] {
-                assert!(text.starts_with("Shield: denied"), "{agent}: {text}");
+                let text = output[channel].as_str().unwrap();
+                assert!(
+                    text.starts_with(&format!("{speaker} denied")),
+                    "{agent}: {text}"
+                );
                 assert!(text.contains("`unclassified-argv`"), "{agent}: {text}");
                 for wrong in ["refused", "requirement is unmet", "revise the request"] {
                     assert!(!text.contains(wrong), "{agent} {wrong}: {text}");
@@ -1414,7 +1545,10 @@ mod tests {
         assert_eq!(wire["hookSpecificOutput"]["permissionDecision"], "ask");
         assert_eq!(
             wire["hookSpecificOutput"]["permissionDecisionReason"],
-            "Shield: approval required. Allow this request?"
+            format!(
+                "{} approval required. Allow this request?",
+                crate::agents::SPEAKER
+            )
         );
         assert!(
             wire["hookSpecificOutput"]["additionalContext"]

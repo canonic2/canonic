@@ -197,7 +197,7 @@ impl AgentAdapter for Codex {
                     json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}})
                 }
                 Decision::Deny => {
-                    json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":r.reason}}})
+                    json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":r.spoken()}}})
                 }
             };
         }
@@ -216,7 +216,7 @@ impl AgentAdapter for Codex {
             }
             value
         } else {
-            let mut value = json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":r.reason}});
+            let mut value = json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":r.spoken()}});
             if let Some(context) = &r.agent_context {
                 value["hookSpecificOutput"]["additionalContext"] = json!(context);
             }
@@ -228,7 +228,8 @@ impl AgentAdapter for Codex {
                     ""
                 };
                 value["hookSpecificOutput"]["permissionDecisionReason"] = json!(format!(
-                    "Shield: approval required. Codex cannot request approval here.{offer}"
+                    "{} approval required. Codex cannot request approval here.{offer}",
+                    super::SPEAKER
                 ));
                 let context = r
                     .agent_context

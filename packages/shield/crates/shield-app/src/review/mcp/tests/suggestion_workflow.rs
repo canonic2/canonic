@@ -324,7 +324,7 @@ fn suggestions_find_a_session_behind_other_sessions_newer_records() {
     }
     let root = Path::new(&context.project_root);
     // The hook reply's bounded tail no longer reaches the session's Ask.
-    assert!(review::observations::asked_explanation(root, "acme-session", "early").is_none());
+    assert!(review::observations::asked_decision(root, "acme-session", "early").is_none());
     let result = listed(&context, &connection);
     assert!(result["error"].is_null(), "{result}");
     assert_eq!(

@@ -6,4 +6,5 @@ $ shield status
 --- terminal
 Shield enforcement is disabled. Protected controls remain guarded; policy and session modes have no effect.
 Use enable to review turning enforcement back on.
+Version: [SHIELD-VERSION] (build [SHORT-DIGEST])
 --- exit 0

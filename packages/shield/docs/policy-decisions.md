@@ -25,7 +25,7 @@ bypass protected administration checks.
 | --- | --- | --- |
 | Allow | Policy permits the supported request in the supplied context. | The host's sandbox and other permissions can still apply. |
 | Ask | Policy requires review, or no rule decides the request. | The host's approval capability and configured Ask handling determine the next step. |
-| Deny | Policy rejects the request. | Change the request or review an appropriate policy change; ordinary approval cannot override Deny. |
+| Deny | Policy rejects the request. | Change the request or review an appropriate policy change; the host's approval cannot override Deny. In legacy policy, you can [allow one blocked request](project-review.md#allowing-one-blocked-request). |
 
 Invalid policy, unavailable required state, and protection failures block rather
 than becoming an unmatched Ask. Unmodeled internal tools in native Claude and
@@ -128,7 +128,7 @@ in-session `request_approve` tool. See [action approvals](project-review.md#acti
 | Your intent | Use | Effect |
 | --- | --- | --- |
 | Let a native agent request proceed after Ask | The host's permission flow, where supported | Handles that request under the host's approval rules. |
-| Let a Claude Code auto-mode request that Shield refused proceed once | The agent's Shield confirmation form | Authorizes one identical retry in the session. |
+| Let one request that an agent's hook refused proceed, including a Deny in legacy policy | [The agent's Shield confirmation form](project-review.md#allowing-one-blocked-request) | Authorizes one identical retry in the session. |
 | Approve a stored SDK read or bounded native-run request | `shield request list`, then `shield request approve REQUEST` | Grants an exact retry under that workflow's limits. |
 | Change how future matching requests are decided | A reviewed pack or custom-rule change | Publishes a new active policy. |
 

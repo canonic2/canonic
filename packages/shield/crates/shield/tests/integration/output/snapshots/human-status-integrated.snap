@@ -5,4 +5,5 @@ expression: text
 $ shield status
 --- terminal
 ✓ Enabled · Claude Code
+Version: [SHIELD-VERSION] (build [SHORT-DIGEST])
 --- exit 0

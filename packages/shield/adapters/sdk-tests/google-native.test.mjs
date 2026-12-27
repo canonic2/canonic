@@ -54,7 +54,7 @@ test('Gemini native hooks enforce Allow, Ask and Deny with a local scripted prov
     let messages = '';
     if (path === f.asked) pending.child.stderr.on('data', chunk => {
       messages += chunk;
-      if (messages.includes('Hook system message: Shield: approval required.')) {
+      if (/Hook system message: Shield \d\S*: approval required\./.test(messages)) {
         awaiting = true;
         pending.child.kill('SIGTERM');
       }

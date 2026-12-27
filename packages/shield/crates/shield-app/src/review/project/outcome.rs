@@ -219,6 +219,7 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
     value["next_action"] = json!(guidance);
     value["summary"] = json!(summary);
     value["next"] = next;
+    value["shield"] = json!({"version":env!("CARGO_PKG_VERSION"),"build":env!("SHIELD_BUILD")});
     value["enforcement_evidence"] = enforcement_evidence(value, unwritable);
     value["state"] = json!(state(value, unwritable, pending));
 }
