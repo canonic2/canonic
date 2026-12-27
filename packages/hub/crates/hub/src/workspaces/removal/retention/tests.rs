@@ -619,7 +619,7 @@ fn opening_the_manager_archives_what_an_earlier_hub_left_of_a_removed_workspace(
             .unwrap();
     }
     let Fixture { _temp, engine, .. } = f;
-    drop(Arc::into_inner(engine).expect("the only engine"));
+    crate::workspaces::engine::release(engine);
     let journal = || fs::read(root.join("journal.jsonl")).unwrap();
     let before = journal().len();
 

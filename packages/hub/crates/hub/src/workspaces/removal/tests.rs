@@ -1800,9 +1800,39 @@ mod git {
             ]
         );
         assert_eq!(done["kept_branches"][0]["branch"], "topic", "{done}");
+        assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
+        // A poll that read the operation just before its record was forgotten
+        // looks for the kept branches just after, and finds none.
+        let mut overtaken = done.clone();
+        for key in ["kept_branches", "forgotten"] {
+            overtaken.as_object_mut().unwrap().remove(key);
+        }
+        let operation = done["operation"]["id"].as_str().unwrap();
+        assert_eq!(
+            super::super::with_forget_outcome(f.engine(), operation, Ok(overtaken)).unwrap(),
+            done
+        );
         assert_eq!(
             git(&repository.source, &["show", "topic:draft"]),
             "valuable"
+        );
+    }
+
+    #[test]
+    fn a_failed_forget_adds_its_error_to_the_live_view() {
+        use serde_json::json;
+        let f = Fixture::new();
+        let error = json!({"code":"data_retained","message":"inspect the retained files"});
+        f.engine().set_forget(super::super::Forget {
+            operation: "removal".into(),
+            selection: all(),
+            view: Some(json!({"workspace":"before","forget_error":error})),
+            done: true,
+        });
+        let live = json!({"workspace":"after"});
+        assert_eq!(
+            super::super::with_forget_outcome(f.engine(), "removal", Ok(live)).unwrap(),
+            json!({"workspace":"after","forget_error":error})
         );
     }
 

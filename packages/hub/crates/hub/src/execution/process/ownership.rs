@@ -98,6 +98,8 @@ pub(super) struct Transfers {
     identity: crate::workspaces::model::Identity,
     membership: std::cell::RefCell<Membership>,
     pending: BTreeMap<u32, (Native, Instant)>,
+    /// How long the guard loop waits for one client.
+    client_timeout: Duration,
 }
 
 pub(super) fn guard(
@@ -140,6 +142,7 @@ impl Transfers {
             identity,
             membership: std::cell::RefCell::new(Membership::default()),
             pending: BTreeMap::new(),
+            client_timeout: Duration::from_millis(100),
         })
     }
 
@@ -181,16 +184,18 @@ impl Transfers {
             };
             if stream
                 .set_nonblocking(false)
-                .and_then(|()| stream.set_read_timeout(Some(Duration::from_millis(100))))
-                .and_then(|()| stream.set_write_timeout(Some(Duration::from_millis(100))))
+                .and_then(|()| stream.set_read_timeout(Some(self.client_timeout)))
+                .and_then(|()| stream.set_write_timeout(Some(self.client_timeout)))
                 .is_err()
             {
                 continue;
             }
             let accepted = if closing {
-                Ok(false)
+                // Closing the stream on a client that is still sending would
+                // fail its write, and it would never read the refusal.
+                self.request(&stream).map(|_| false)
             } else {
-                Self::accept(&stream, report)
+                self.accept(&stream, report)
             };
             let response = match accepted {
                 Ok(true) => {
@@ -205,16 +210,31 @@ impl Transfers {
         Ok(())
     }
 
-    fn accept(stream: &UnixStream, report: &mut Report) -> Result<bool> {
+    /// What the client sends until it stops writing, reaches 16 KiB or runs out
+    /// of time, so a slow client cannot hold up the guard loop.
+    fn request(&self, mut stream: &UnixStream) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + self.client_timeout;
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 4096];
+        while bytes.len() < 16 * 1024 && Instant::now() < deadline {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(bytes)
+    }
+
+    fn accept(&self, stream: &UnixStream, report: &mut Report) -> Result<bool> {
         use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
         let pid = u32::try_from(
             getsockopt(stream, LocalPeerPid)
                 .map_err(|_| Error::new("peer_identity", "transfer peer is unavailable"))?,
         )
         .map_err(|_| Error::new("peer_identity", "invalid transfer peer"))?;
-        let mut bytes = Vec::new();
-        stream.take(16 * 1024).read_to_end(&mut bytes)?;
-        let transfer: Transfer = storage::decode(&bytes)?;
+        let transfer: Transfer = storage::decode(&self.request(stream)?)?;
         let peer = native::identity(pid)?;
         let root = Root::explicit(&transfer.endpoint)
             .map_err(|_| Error::new("ownership_transfer", "invalid independent owner endpoint"))?;

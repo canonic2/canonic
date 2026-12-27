@@ -453,7 +453,7 @@ fn quiet_work_pins_the_manager_and_observers_cannot_keep_an_empty_manager_alive(
     let state = storage::Store::snapshot(&root).unwrap();
     assert_eq!(state.workspaces.len(), 1);
     assert!(state.executions.executions.is_empty());
-    drop(engine);
+    crate::workspaces::engine::release(engine);
     let next = Engine::open(&root).unwrap();
     assert_eq!(
         next.control_identity().unwrap()["lifecycle_events"]
