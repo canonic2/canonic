@@ -594,6 +594,7 @@ fn take_observation(value: &mut Value, native: bool) -> Value {
     }
     if !native {
         fields.remove("_mcp_binding");
+        fields.remove("_answers_prompt");
     }
     fields.remove("_observation").unwrap_or(Value::Null)
 }
@@ -1485,6 +1486,13 @@ fn evaluate_mcp_policy(
     let hub = prepared
         .hub
         .filter(|hub| hub.decides(evaluation.evaluation()));
+    let left_to_agent = prepared.left_to_agent(evaluation.evaluation());
+    // An Allow the developer wrote for this tool, in a rule of the project or
+    // in Hub's definition, answers the agent's prompt.
+    let answers_prompt = evaluation.evaluation().decided_by_custom_rule()
+        || prepared
+            .hub
+            .is_some_and(|hub| hub.decision() == policy::Decision::Allow);
     let project_decision = prepared
         .project_resolved
         .as_ref()
@@ -1540,12 +1548,14 @@ fn evaluate_mcp_policy(
     let (decision, code) = match hub.map_or(own, Hub::decision) {
         policy::Decision::Allow => ("allow", "policy-allow"),
         policy::Decision::Deny => ("deny", "policy-deny"),
+        policy::Decision::Ask if left_to_agent => ("ask", "host-policy"),
         policy::Decision::Ask => ("ask", "approval-required"),
     };
     (
         json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,"code":code,
         "identity":snapshot.identity(),"operation":null,"_observation":observation,
         "_mcp_binding":prepared.resolved.connection_digest,"_project_policy_decision":project_decision,
+        "_answers_prompt":answers_prompt,
         "mcp_match":{"alias":prepared.alias,"source":prepared.resolved.source,"matches":prepared.resolved.matches,"effective_connection_identity":"unverified"}}),
         0,
     )

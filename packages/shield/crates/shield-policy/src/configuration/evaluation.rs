@@ -277,6 +277,20 @@ impl Evaluator {
         self.plan.has_mcp_integrations()
     }
 
+    /// The strictest decision one of the project's own rules, or a session's,
+    /// can give for `tool` on `server`, or on any server when `server` is
+    /// `None`. `None` means none of them names the tool.
+    ///
+    /// # Errors
+    /// Returns an error if the compiled rules are invalid.
+    pub fn custom_mcp_rule(
+        &self,
+        server: Option<&str>,
+        tool: &str,
+    ) -> Result<Option<policy::Decision>, Error> {
+        self.plan.custom_mcp_rule(server, tool)
+    }
+
     #[must_use]
     pub fn has_mcp_tool_permissions(&self) -> bool {
         self.plan.has_mcp_tool_permissions()

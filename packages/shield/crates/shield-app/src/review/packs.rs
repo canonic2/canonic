@@ -183,6 +183,7 @@ fn candidate_artifact(
         }
         Err(
             policy::Error::Syntax
+            | policy::Error::Schema(_)
             | policy::Error::Contract(_)
             | policy::Error::Capabilities(_)
             | policy::Error::Engine { .. }
@@ -539,6 +540,7 @@ pub(super) fn info(context: &Context, query: &str) -> Result<Value, Error> {
         Ok(pack) => matches_entry(&pack, selected)?,
         Err(
             policy::Error::Syntax
+            | policy::Error::Schema(_)
             | policy::Error::Contract(_)
             | policy::Error::Capabilities(_)
             | policy::Error::Engine { .. }

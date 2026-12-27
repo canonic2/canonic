@@ -2,7 +2,7 @@
 use super::Plan;
 use crate::{
     mcp_connections::{Connection, Connections},
-    policy::{Decision, Error, selectors},
+    policy::{Decision, Error, rules::Rule, selectors},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -105,6 +105,47 @@ impl Plan {
             .packs
             .iter()
             .any(|p| !p.document.mcp_integrations.is_empty())
+    }
+
+    /// The strictest decision a current custom rule can give for `tool` on
+    /// `server`, or on any server when `server` is `None`. `None` means no
+    /// rule names the tool. A rule's other conditions can still leave a call
+    /// undecided.
+    pub(crate) fn custom_mcp_rule(
+        &self,
+        server: Option<&str>,
+        tool: &str,
+    ) -> Result<Option<Decision>, Error> {
+        let mut strictest = None;
+        for domain in ["mcp", "exact_request"] {
+            let query = super::query(8, domain);
+            for position in self.bound(&query, false)?..self.bound(&query, true)? {
+                let entry = self.entry(position)?;
+                // Custom rules own the index after the packs.
+                if entry.owner < self.metadata.packs.len() {
+                    continue;
+                }
+                let rule: Rule = serde_json::from_slice(&self.bytes[entry.key_end..entry.end])
+                    .map_err(|_| Error::Syntax)?;
+                let named = if domain == "mcp" {
+                    &rule.conditions
+                } else if rule.conditions["input"]["kind"] == "mcp" {
+                    &rule.conditions["input"]
+                } else {
+                    continue;
+                };
+                if selectors::matches(&named["tool"], tool, self)?
+                    && server.map_or(Ok(true), |server| {
+                        selectors::matches(&named["server"], server, self)
+                    })?
+                    && !super::expired(&rule)?
+                {
+                    let unmet = rule.on_unmet.as_ref().map(|unmet| unmet.decision);
+                    strictest = strictest.max(Some(rule.decision)).max(unmet);
+                }
+            }
+        }
+        Ok(strictest)
     }
 
     pub(crate) fn resolve_mcp(

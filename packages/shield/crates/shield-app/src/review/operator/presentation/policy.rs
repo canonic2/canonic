@@ -389,7 +389,12 @@ pub(super) fn access_paths(paths: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|(kind, list)| {
-            let list: Vec<_> = list.as_array().into_iter().flatten().map(label).collect();
+            let list: Vec<_> = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|path| crate::review::changes::diff::access_path(path, label))
+                .collect();
             format!(
                 "{kind} {}",
                 if list.is_empty() {

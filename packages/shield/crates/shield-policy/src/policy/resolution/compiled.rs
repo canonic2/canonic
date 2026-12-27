@@ -24,7 +24,7 @@ use std::{
 /// The plan format this engine writes and loads. Change it whenever compiled
 /// bytes would decide differently, such as how patterns are prepared, so
 /// plans written before the change are rebuilt instead of loaded.
-pub const FORMAT: &str = "SHPLAN24";
+pub const FORMAT: &str = "SHPLAN25";
 const MAGIC: &[u8] = FORMAT.as_bytes();
 const HEADER: usize = 16;
 const ENTRY: usize = 16;
@@ -54,6 +54,15 @@ impl ExpirationWindow {
 fn policy_time() -> Result<Timestamp, Error> {
     canonic_registry_kit::timestamp::parse(&crate::evidence::policy_now())
         .ok_or(Error::Contract("current clock unavailable"))
+}
+
+/// An expired rule decides nothing.
+fn expired(rule: &Rule) -> Result<bool, Error> {
+    let Some(expiry) = &rule.expires_at else {
+        return Ok(false);
+    };
+    let expiry = canonic_registry_kit::timestamp::parse(expiry).ok_or(Error::Syntax)?;
+    Ok(expiry <= policy_time()?)
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

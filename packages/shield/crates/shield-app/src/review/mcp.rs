@@ -1514,6 +1514,11 @@ fn invalid_input_message(error: &Error) -> String {
         Error::Invalid(reason) | Error::Policy(crate::policy::Error::Contract(reason)) => {
             format!("Invalid input: {reason}")
         }
+        // Names from the schema. A position in the submitted rules means
+        // nothing to the caller, because Shield renders them again.
+        Error::Policy(crate::policy::Error::Schema(mismatch)) => {
+            format!("Invalid input: {}", mismatch.clone().unplaced())
+        }
         Error::Policy(crate::policy::Error::Capabilities(message)) => {
             format!("Invalid capability declarations: {message}")
         }

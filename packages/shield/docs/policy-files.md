@@ -105,10 +105,12 @@ checkout's `.shield/state/` and cache, and your own `~/.shield` folder if you
 list it. Only `deny_read` and Deny rules take reads away. Writes to Shield's
 state, cache and policy files stay protected in every folder.
 
-Grant entries use absolute native paths. A `.` entry names the project root,
-which is already included, so it changes nothing.
-Exclusions take project-relative or absolute paths and cover descendants, and
-they win over every grant, including the project's own.
+In every list, `.` on its own names the project folder. Grants otherwise use
+absolute native paths, and a `.` grant changes nothing because the project is
+already included. Exclusions take project-relative or absolute paths and cover
+descendants, and they win over every grant, including the project's own. For
+example, `deny_write: [.]` lets agents read the project without changing it, and
+`deny_read: [.]` keeps them from reading anything in it.
 Use `config.local.yml` to add personal roots and exclusions. An exclusion
 applies even when a matching command rule allows the request. `gate explain
 .env` uses metadata. A diff reads content, and a real discard can write the
@@ -219,7 +221,10 @@ You can also edit the files by hand. Shield reads them on the next request; an
 edit that makes them invalid prevents policy from authorizing requests, and
 `shield status` names the problem. When one custom rule is invalid, status,
 doctor and the hook refusal name its file and rule ID, such as
-`.shield/custom.json, rule acme-scripts`. Supported native requests can still use an
+`.shield/custom.json, rule acme-scripts`. For a file that does not match the
+schema, they also give the problem with its line and column, such as
+``missing field `kind` (line 1, column 1)``, without repeating the file's
+contents. Supported native requests can still use an
 exact one-time review through `request_approve`; fixed protected paths stay
 closed. Other MCP servers' tools are refused until the files are repaired, while
 Shield's own `status`, `doctor` and `policy_review` tools stay available to

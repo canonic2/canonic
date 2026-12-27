@@ -1,6 +1,7 @@
 //! Native callback regressions with real files and isolated agent homes.
 use super::*;
 mod copilot;
+mod custom_rules;
 mod host_scopes;
 mod hub_decisions;
 
@@ -20,6 +21,12 @@ fn automatic_mcp_matching_copilot_fixture() {
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn hub_tool_decisions_fixture() {
     hub_decisions::check();
+}
+
+#[test]
+#[ignore = "run by parent with isolated agent configuration homes"]
+fn custom_mcp_rules_fixture() {
+    custom_rules::check();
 }
 
 fn accept_admin_review(
@@ -112,6 +119,7 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
         "automatic_mcp_matching_review_fixture",
         "automatic_mcp_matching_host_scope_fixture",
         "hub_tool_decisions_fixture",
+        "custom_mcp_rules_fixture",
         "automatic_mcp_matching_large_admin_fixture",
         "automatic_mcp_matching_preview_fixture",
         "claude_mcp_follows_the_session_project_after_cd_fixture",

@@ -479,7 +479,11 @@ shield status
 ```
 
 For an invalid policy, run `shield doctor`. Its report names the failing file
-and layer when identified, and the rule ID when a rule fails validation.
+and layer when identified, and the rule ID when a rule fails validation. When
+a file does not match the schema, the report adds what is wrong, naming a
+missing field, and the line and column. A missing field is reported at the
+start of the entry that needs it, and a problem inside a rule's conditions or
+requirements at the start of that rule.
 Capability errors list the missing or unused capability names and the rules
 using each missing feature. Correct that file and run `shield doctor` again.
 For a cached pack, follow the reported selection recovery instead of editing

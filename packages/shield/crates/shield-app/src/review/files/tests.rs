@@ -357,6 +357,80 @@ fn status_reports_malformed_custom_rules_like_requests_do() {
 }
 
 #[test]
+fn a_schema_mismatch_reaches_doctor_and_load_with_its_file_rule_and_position() {
+    let header = "schema_version: 1\nkind: custom\ncapabilities: [structured-rules-v1]\nrules:\n";
+    let conditions = "  conditions: {domain: argv, executable: acme, arguments: {kind: any}}\n";
+    let good = format!("- id: good\n  decision: allow\n{conditions}");
+    for (rules, rule, detail) in [
+        (
+            format!("schema_version: 1\nrules:\n{good}"),
+            None,
+            "missing field `kind` (line 1, column 1)",
+        ),
+        (
+            format!("{header}{good}- id: acme-second\n{conditions}"),
+            Some("acme-second"),
+            "missing field `decision` (line 8, column 3)",
+        ),
+        (
+            format!(
+                "{header}{good}- id: acme-second\n  decision: allow\n  secret: 1\n{conditions}"
+            ),
+            Some("acme-second"),
+            "unknown field (line 10, column 3)",
+        ),
+        (
+            format!(
+                "{header}{good}- id: acme-second\n  decision: allow\n  conditions: {{domain: argv, executable: acme, arguments: {{kind: exact, values: [1]}}}}\n"
+            ),
+            Some("acme-second"),
+            "unsupported value in the rule (line 8, column 3)",
+        ),
+    ] {
+        let (root, context) = crate::review::tests::enrolled();
+        root.child(".shield/config.yml").write_str(CONFIG).unwrap();
+        root.child(".shield/rules.yml").write_str(&rules).unwrap();
+        let named = rule.map_or_else(String::new, |rule| format!(", rule {rule}"));
+        let expected =
+            format!(".shield/rules.yml (project layer){named}: invalid policy document: {detail}");
+        let report = crate::review::project::doctor(&context).unwrap();
+        assert_eq!(report["policy_files"]["error"], expected, "{report}");
+        let Err(Error::PolicyFiles(load)) = crate::review::project::load(&context) else {
+            panic!("{rules}");
+        };
+        assert_eq!(load.to_string(), expected);
+    }
+}
+
+#[test]
+fn a_local_mismatch_keeps_its_own_file_and_position() {
+    let (root, context) = crate::review::tests::enrolled();
+    root.child(".shield/config.yml").write_str(CONFIG).unwrap();
+    root.child(".shield/rules.yml").write_str(RULES).unwrap();
+    root.child(".shield/config.local.yml")
+        .write_str("schema_version: 1\nrules: personal.yml\n")
+        .unwrap();
+    root.child(".shield/personal.yml")
+        .write_str("schema_version: 1\nkind: custom\ncapabilities: []\n")
+        .unwrap();
+    let report = crate::review::project::doctor(&context).unwrap();
+    assert_eq!(
+        report["policy_files"]["error"],
+        ".shield/personal.yml (local layer): invalid policy document: missing field `rules` (line 1, column 1)",
+        "{report}"
+    );
+    root.child(".shield/config.local.yml")
+        .write_str("schema_version: 1\nacme: 1\n")
+        .unwrap();
+    let report = crate::review::project::doctor(&context).unwrap();
+    assert_eq!(
+        report["policy_files"]["error"],
+        ".shield/config.local.yml (local layer): invalid policy document: unknown field (line 2, column 1)",
+        "{report}"
+    );
+}
+
+#[test]
 fn malformed_shared_lists_and_invalid_packs_keep_their_own_recovery() {
     for packs in [serde_json::json!({}), serde_json::Value::Null] {
         let root = project();

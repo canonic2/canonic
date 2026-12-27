@@ -1,5 +1,5 @@
 //! Whether a decision holds whatever the unknown arguments of a request are.
-use super::{Plan, executable_candidate, policy_time, query};
+use super::{Plan, executable_candidate, expired, query};
 use crate::policy::{
     Error, Request,
     rules::{Rule, patterns::Provider},
@@ -120,12 +120,8 @@ fn rule_ignores_values(
     rule: &Rule,
     independent: &dyn Fn(&Value) -> Result<bool, Error>,
 ) -> Result<bool, Error> {
-    if let Some(expiry) = &rule.expires_at {
-        let expiry = canonic_registry_kit::timestamp::parse(expiry).ok_or(Error::Syntax)?;
-        // An expired rule decides nothing.
-        if expiry <= policy_time()? {
-            return Ok(true);
-        }
+    if expired(rule)? {
+        return Ok(true);
     }
     Ok(rule.legacy.is_none()
         && rule.legacy_normalized.is_none()

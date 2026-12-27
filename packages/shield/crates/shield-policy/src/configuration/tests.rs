@@ -142,6 +142,60 @@ fn access_paths_are_strict_bounded_and_bound_to_the_lock() {
 }
 
 #[test]
+fn an_exclusion_names_the_project_folder_only_as_a_single_dot() {
+    for list in ["deny_read", "deny_write"] {
+        let accepted = |version: u8, entries: Value| {
+            let config = json!({"schema_version":version,"packs":[],"access_paths":{list:entries}});
+            Candidate::from_yaml(&config.to_string()).is_ok()
+        };
+        assert!(accepted(2, json!(["."])), "{list}");
+        assert!(accepted(2, json!([".", "private/"])), "{list}");
+        assert!(!accepted(1, json!(["."])), "{list}");
+        for entries in [
+            json!([".", "."]),
+            json!([".", "./"]),
+            json!(["./"]),
+            json!(["./private"]),
+            json!(["private/."]),
+            json!(["private/./key.txt"]),
+            json!([".."]),
+        ] {
+            assert!(!accepted(2, entries.clone()), "{list} {entries}");
+        }
+    }
+}
+
+#[test]
+fn a_layered_mismatch_is_placed_only_in_a_file_the_user_wrote() {
+    let problem = |shared: &str, local: &str| {
+        Candidate::from_layers(shared, Some(local))
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    let shared = "schema_version: 2\npacks: []\n";
+    let local = "schema_version: 2\naccess_paths:\n  deny_read: [private/]\n";
+    // Each file's own mistake keeps the position it has in that file, although
+    // the layers join into text that has other lines.
+    assert_eq!(
+        problem("schema_version: 2\npacks: []\nacme: 1\n", local),
+        "invalid policy document: unknown field (line 3, column 1)"
+    );
+    assert_eq!(
+        problem(shared, "schema_version: 2\nacme: 1\n"),
+        "invalid policy document: unknown field (line 2, column 1)"
+    );
+    // With a mistake in both, the shared file's comes first.
+    assert_eq!(
+        problem(
+            "schema_version: 2\npacks: []\nacme: 1\n",
+            "schema_version: 2\nacme: 1\n"
+        ),
+        "invalid policy document: unknown field (line 3, column 1)"
+    );
+}
+
+#[test]
 fn write_exclusions_require_explicit_shared_and_local_schemas() {
     let legacy = "schema_version: 1\npacks: []\n";
     let explicit = "schema_version: 2\npacks: []\n";

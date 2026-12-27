@@ -1333,6 +1333,71 @@ fn typed_mcp_field_negation_matches_only_present_unequal_json_values() {
 }
 
 #[test]
+fn a_home_path_in_listed_mcp_arguments_matches_the_absolute_path_and_nothing_else() {
+    let listed = json!({"kind":"mcp","program":"~/.local/bin/acme","args":["serve"],
+        "mounts":[{"path":"~/acme"}]});
+    let evaluator = prepared(vec![
+        json!({"id":"connect","decision":"allow","conditions":{
+        "domain":"mcp","server":"host:acme","tool":"connect","arguments":listed}}),
+    ]);
+    let home = std::env::home_dir().unwrap();
+    let in_home = |path: &str| {
+        let mut absolute = home.clone();
+        absolute.extend(path.split('/'));
+        absolute.to_str().unwrap().to_owned()
+    };
+    let absolute = json!({"kind":"mcp","program":in_home(".local/bin/acme"),"args":["serve"],
+        "mounts":[{"path":in_home("acme")}]});
+    let with = |name: &str, value: Value| {
+        let mut arguments = absolute.clone();
+        arguments[name] = value;
+        arguments
+    };
+    for environment in [
+        None,
+        Some(std::collections::BTreeMap::from([(
+            "HOME".to_owned(),
+            home.to_str().unwrap().to_owned(),
+        )])),
+    ] {
+        let context = Context {
+            cwd: request(&[]).cwd,
+            environment,
+            working_files: None,
+        };
+        for (arguments, expected) in [
+            (absolute.clone(), "allow"),
+            (listed.clone(), "allow"),
+            (with("program", json!(in_home(".local/bin/other"))), "ask"),
+            (with("program", json!("/srv/acme/.local/bin/acme")), "ask"),
+            (with("program", json!("acme")), "ask"),
+            (with("args", json!(["serve", "--all"])), "ask"),
+            (with("env", json!({})), "ask"),
+            (with("root", json!("/srv/acme")), "ask"),
+        ] {
+            let input = Input::Mcp {
+                server: "host:acme".into(),
+                tool: "connect".into(),
+                arguments,
+                connection: None,
+                original_input: json!({}),
+            };
+            let result = evaluator
+                .evaluate_normalized(
+                    &input,
+                    &context,
+                    &context.cwd,
+                    None,
+                    &crate::evidence::now(),
+                    &|| Ok(()),
+                )
+                .unwrap();
+            assert_eq!(result["decision"], expected, "{}", json!(input));
+        }
+    }
+}
+
+#[test]
 fn typed_mcp_fields_distinguish_missing_null_and_unlisted_fields() {
     let row = json!({"id":"publish","decision":"allow","conditions":{"domain":"mcp","server":{"glob":"acme-*"},"tool":"publish"},"requirements":{"fields":{"/force":{"exact":false},"/label":{"text":{"regex":"[a-z]+"}}}},"on_unmet":{"decision":"deny","message":"Use ordinary publication with a lowercase label."}});
     let evaluator = prepared(vec![row]);

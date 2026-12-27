@@ -3,7 +3,7 @@
 #[cfg(test)]
 use super::Request;
 use super::{
-    Error, resolution,
+    Error, Mismatch, resolution,
     rules::{
         Precondition, Rule,
         code_variables::{self, CodeVariable},
@@ -474,6 +474,32 @@ impl CustomDocument {
     }
 }
 
+/// Place a mismatch that validation found in a document decoded from `input`.
+/// Conditions and requirements are checked after decoding, when their
+/// positions are gone, so the first rule with a mismatch gives the position.
+pub(super) fn at_rule(error: Error, input: &str) -> Error {
+    #[derive(Deserialize)]
+    struct Rows {
+        rules: Vec<serde_saphyr::Spanned<Rule>>,
+    }
+    if !error.is_mismatch() {
+        return error;
+    }
+    super::parse_yaml::<Rows>(input)
+        .ok()
+        .and_then(|document| {
+            document.rules.iter().find_map(|rule| {
+                let mismatch = match rule.value.validate().err()? {
+                    Error::Syntax => Mismatch::rule(),
+                    Error::Schema(mismatch) => mismatch,
+                    _ => return None,
+                };
+                Some(Error::Schema(mismatch.within(rule.referenced)))
+            })
+        })
+        .unwrap_or(error)
+}
+
 /// The capability a document declares when it holds directory options.
 pub(super) const DIRECTORY_OPTIONS: &str = "directory-options-v1";
 /// Whether a requirement that excludes `running` asks for a newer Shield: a
@@ -520,7 +546,7 @@ pub(super) fn decode_pack(input: &str) -> Result<PackDocument, Error> {
         kind: Option<String>,
     }
     super::parse(input).map_err(|error| {
-        if !matches!(error, Error::Syntax) {
+        if !error.is_mismatch() {
             return error;
         }
         match super::parse::<Header>(input) {

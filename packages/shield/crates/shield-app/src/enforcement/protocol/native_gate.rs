@@ -794,6 +794,10 @@ fn explicit_codex_prefix(
 }
 
 fn defers_to_host(value: &Value) -> bool {
+    // An MCP call the evaluation already left to the host.
+    if value["code"] == "host-policy" {
+        return true;
+    }
     let explanation = explanation(value);
     value["decision"] == "ask"
         && value["code"] == "approval-required"
@@ -1036,7 +1040,7 @@ fn disposition(
             Some(DefaultMode::AllowAsks) => "allowed",
             Some(DefaultMode::DenyAsks) => "blocked",
         }
-    } else if value["decision"] == "allow" {
+    } else if value["decision"] == "allow" || value["code"] == "host-policy" {
         // Native hooks decide submitted requests using available host context.
         // Missing vendor fields are evidence limits, not another approval policy.
         "allowed"

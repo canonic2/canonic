@@ -10,7 +10,8 @@
 //! both tools go by the same values. An entry that is not a decision decides
 //! nothing.
 use super::mcp_scopes::HostServer;
-use crate::policy::{self, Decision};
+use crate::configuration;
+use crate::policy::{self, Decision, resolution::compiled::ResolvedMcp};
 use crate::review::Error;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -45,28 +46,33 @@ fn handed(root: &Path) -> bool {
 
 /// The server `agent` configures as `namespace`, with Hub's decision for
 /// `tool`, where something could decide the call: pack integrations are
-/// installed (`integrations`) or Hub handed a decision for the tool. The
-/// agent's hook and `policy_evaluate` both start here, so they bind the same
-/// server. `None` leaves the call to the host's own permissions.
+/// installed, Hub handed decisions, or one of the project's own rules names
+/// the tool. The agent's hook and `policy_evaluate` both start here, so they
+/// bind the same server. `None` leaves the call to the agent's own
+/// permissions.
 ///
 /// # Errors
 /// The agent's MCP settings cannot identify the server while pack
-/// integrations depend on it. With Hub's decisions alone, the host decides.
+/// integrations or a rule that asks or denies depend on it. Otherwise the
+/// agent decides.
 pub(crate) fn host_server(
-    integrations: bool,
+    evaluator: &configuration::Evaluator,
     agent: &str,
     root: &Path,
     cwd: &Path,
     (namespace, tool): (&str, &str),
-    managed: &crate::mcp_connections::Connections,
 ) -> Result<Option<(HostServer, Option<Hub>)>, Error> {
-    if !integrations && !handed(root) {
+    let integrations = evaluator.has_mcp_integrations();
+    if !integrations && !handed(root) && evaluator.custom_mcp_rule(None, tool)?.is_none() {
         return Ok(None);
     }
+    let managed = evaluator.effective().mcp_connections();
     let host = match super::mcp_scopes::host_server(agent, root, cwd, namespace, managed) {
         Ok(Some(host)) => host,
         Ok(None) => return Ok(None),
-        Err(_) if !integrations => return Ok(None),
+        Err(_) if !integrations && !restricted(evaluator, agent, namespace, tool)? => {
+            return Ok(None);
+        }
         Err(error) => return Err(error),
     };
     // The project's policy for a connection Shield manages decides its calls.
@@ -78,7 +84,52 @@ pub(crate) fn host_server(
     } else {
         Hub::find(root, agent, &host.alias, host.source, tool)
     };
-    Ok((integrations || hub.is_some()).then_some((host, hub)))
+    Ok(Some((host, hub)))
+}
+
+/// Whether one of the project's own rules can ask about or deny `tool` on the
+/// server `agent` calls as `namespace`. Codex spells a hyphen in a server's
+/// name as an underscore, so there such a rule for any server counts.
+fn restricted(
+    evaluator: &configuration::Evaluator,
+    agent: &str,
+    namespace: &str,
+    tool: &str,
+) -> Result<bool, Error> {
+    let rewritten = agent == "codex" && namespace.contains('_');
+    let server = (!rewritten).then(|| format!("host:{namespace}"));
+    let decision = evaluator.custom_mcp_rule(server.as_deref(), tool)?;
+    Ok(decision.is_some_and(|decision| decision > Decision::Allow))
+}
+
+/// Whether Shield takes calls of `tool` on `server`: a pack matches it, Hub
+/// handed a decision or one of the project's own rules names the tool. Any
+/// other call is the agent's, whatever its context.
+///
+/// # Errors
+/// The compiled rules are invalid.
+pub(crate) fn takes(
+    evaluator: &configuration::Evaluator,
+    server: &ResolvedMcp,
+    hub: Option<Hub>,
+    tool: &str,
+) -> Result<bool, Error> {
+    Ok(!server.matches.is_empty()
+        || hub.is_some()
+        || evaluator
+            .custom_mcp_rule(Some(&server.server), tool)?
+            .is_some())
+}
+
+/// Whether a call Shield [`takes`] still goes to the agent's own permissions:
+/// a rule names the tool but did not decide `evaluation`, and neither a pack
+/// nor Hub covers the call.
+pub(crate) fn left_to_agent(
+    server: &ResolvedMcp,
+    hub: Option<Hub>,
+    evaluation: &policy::Evaluation,
+) -> bool {
+    server.matches.is_empty() && hub.is_none() && undecided(evaluation)
 }
 
 /// The decision a handed value spells.

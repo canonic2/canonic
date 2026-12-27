@@ -268,6 +268,7 @@ impl Precondition {
             legacy: false,
             fallback: false,
             precondition: true,
+            mapped_command: false,
             decision_provenance: None,
             operation_ref: None,
             executable: TextField::Absent,

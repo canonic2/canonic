@@ -30,7 +30,7 @@ impl<'a> ReadAccess<'a> {
             .deny_read
             .iter()
             .map(|entry| {
-                let declared = project.join(AccessPaths::exclusion_name(entry));
+                let declared = AccessPaths::exclusion_path(project, entry);
                 let resolved = resolve_existing(&declared);
                 (declared, resolved)
             })

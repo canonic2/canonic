@@ -398,8 +398,7 @@ fn write_local(context: &Context, root: &Path, changes: &Layer) -> Result<(), Er
         .ok_or(Error::Invalid("config.local.yml must be a mapping"))?;
     settings::set_into(fields, changes);
     let written = crate::policy_files::write(previous.as_deref(), &document)?;
-    let merged = crate::configuration::layers::merge(&shared, Some(&written.text))?;
-    crate::configuration::Candidate::from_yaml(&merged)?;
+    crate::configuration::Candidate::from_layers(&shared, Some(&written.text))?;
     super::publication::projections::materialize(
         context,
         &BTreeMap::from([(LOCAL.to_owned(), written.text)]),

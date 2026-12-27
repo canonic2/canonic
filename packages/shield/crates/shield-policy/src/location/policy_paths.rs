@@ -155,9 +155,7 @@ impl Observer {
                 || target.recursive && native_path_within(excluded, path)
         };
         entries.iter().find_map(|entry| {
-            let excluded = self
-                .project
-                .join(crate::configuration::AccessPaths::exclusion_name(entry));
+            let excluded = crate::configuration::AccessPaths::exclusion_path(&self.project, entry);
             let resolved_exclusion = self.observed(&excluded, true);
             let reaches = contains(&lexical, &excluded)
                 || resolved_target.as_deref().is_some_and(|path| {

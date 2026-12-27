@@ -1,14 +1,12 @@
 //! Strict, reusable selectors. Patterns are prepared by the owning policy snapshot.
-use crate::policy::{Error, rules::patterns::Provider};
+use crate::policy::{Error, Mismatch, rules::patterns::Provider};
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path};
 
 pub(crate) fn fields(value: &Value, allowed: &[&str]) -> Result<(), Error> {
-    if value
-        .as_object()
-        .is_none_or(|v| v.keys().any(|k| !allowed.contains(&k.as_str())))
-    {
-        return Err(Error::Contract("unknown predicate fields"));
+    let object = value.as_object().ok_or(Error::Syntax)?;
+    if object.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err(Error::Schema(Mismatch::unknown_field()));
     }
     Ok(())
 }
@@ -160,6 +158,33 @@ pub(super) fn expand_home_executable(suffix: &str, home: &Path) -> Option<String
 
 pub(in crate::policy) fn executable_literal_matches(literal: &str, value: &str) -> bool {
     executable_literal_is(literal, value, str::eq)
+}
+
+/// Compare a tool call's arguments with the ones a rule lists. They match
+/// exactly, except that a listed `~/` path also stands for the same path in
+/// the home folder, so shared policy need not hold one person's.
+pub(super) fn arguments_match(listed: &Value, value: &Value) -> bool {
+    match (listed, value) {
+        (Value::Object(listed), Value::Object(value)) => {
+            listed.len() == value.len()
+                && listed.iter().all(|(name, listed)| {
+                    value
+                        .get(name)
+                        .is_some_and(|value| arguments_match(listed, value))
+                })
+        }
+        (Value::Array(listed), Value::Array(value)) => {
+            listed.len() == value.len()
+                && listed
+                    .iter()
+                    .zip(value)
+                    .all(|(listed, value)| arguments_match(listed, value))
+        }
+        (Value::String(listed), Value::String(value)) => {
+            listed == value || executable_literal_matches(listed, value)
+        }
+        _ => listed == value,
+    }
 }
 
 /// Compare a value with a literal executable, expanding `~/` first.

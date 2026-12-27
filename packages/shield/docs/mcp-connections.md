@@ -94,8 +94,8 @@ cannot place:
 
 Servers added with `--additional-mcp-config` or by a plugin are in none of
 these files. Give them names that no configured server's name begins, and that
-begin none. With policy schema version 2, a policy Allow leaves approval to
-Copilot; Ask and Deny decisions still apply. `shield status` and `shield doctor`
+begin none. With policy schema version 2, a pack's Allow leaves approval to
+Copilot; Ask and Deny decisions and your own rules' Allow still apply. `shield status` and `shield doctor`
 do not list the servers Shield finds for Copilot; a refusal names the problem
 instead.
 
@@ -112,8 +112,9 @@ must be installed and loaded for decisions to reach the agent. Codex uses its
 PermissionRequest hook to allow a call that otherwise needs a generic tool prompt.
 Shell prefix rules do not decide MCP calls.
 
-With policy schema version 2, a policy Allow for a third-party MCP call in
-Claude Code's Accept Edits mode leaves approval to Claude Code. An active pack
+With policy schema version 2, a pack's Allow for a third-party MCP call in
+Claude Code's Accept Edits mode leaves approval to Claude Code, while
+[your own rule's Allow](#write-your-own-rules-for-a-server) answers it. An active pack
 can [declare a native permission](#declare-native-tool-permissions) for an
 exact tool. Shield's PreToolUse hook still returns applicable policy Ask and
 Deny decisions. Claude reports the server name and configuration scope. A session
@@ -139,6 +140,36 @@ otherwise unrelated servers: Shield cannot exclude a conflicting alias in that
 file. The current per-file limit is 1 MiB. Inspect `shield doctor` and repair the
 file. A malformed entry for a different, identifiable alias does not block the
 requested server; an unparseable whole file cannot provide that isolation.
+When no active pack declares MCP integrations, a call whose server Shield
+cannot identify keeps the agent's own permissions, unless one of your own rules
+asks about or denies that tool on that server. Shield then refuses the call and
+names the problem in the agent's settings.
+
+## Write your own rules for a server
+
+A project rule can decide a tool of any server in the settings of Claude Code,
+Codex, Antigravity CLI or Copilot CLI, whether or not a pack covers the server.
+Name the server as `host:` and its name in the agent's settings:
+
+```yaml
+- id: acme-status
+  decision: allow
+  conditions:
+    domain: mcp
+    server: "host:acme"
+    tool: status
+```
+
+This Allow runs `status` without the agent's prompt. Ask and Deny rules apply
+the same way. When the rule does not decide a call, because it lists other
+arguments for example, or no rule names the tool, the agent's own permissions
+do, unless a pack covers the server or Hub decides the tool. In other agents
+MCP calls keep the agent's own permissions.
+
+The name says which entry of the agent's settings a rule means, not which
+program that entry starts. To check the program too, add a
+[`connection` condition](#write-mcp-permission-rules). Preview a call with
+[`policy_evaluate`](project-mcp.md#diagnostic-input-and-snapshots).
 
 ## Apply Hub's tool decisions
 
@@ -174,7 +205,7 @@ Both declarations count:
 | Allow | A rule asks or denies | Shield's Ask or Deny |
 | Ask or Deny | No rule decides the call | Hub's Ask or Deny |
 | Ask or Deny | A rule allows | Hub's Ask or Deny |
-| No decision | Any | As without Hub: Shield's rules where a pack matches the server, otherwise the agent's own prompt |
+| No decision | Any | As without Hub: Shield's rules where a pack matches the server or your own rules name the tool, otherwise the agent's own prompt |
 
 A pack's rules and your own rules count as Shield's rules for the tools they
 name. A pack's fallback rule, which asks about the tools the pack does not
@@ -193,8 +224,8 @@ A connection you [declare in Shield](#declare-a-connection) keeps the
 project's policy for it. Hub's decisions apply to the servers Shield finds
 only in the agent's settings.
 
-To restrict the calls of a tool Hub allows, add a rule for the server as the
-agent names it, `server: "host:acme"` for the alias `acme`. This one denies a
+To restrict the calls of a tool Hub allows, add
+[your own rule](#write-your-own-rules-for-a-server) for it. This one denies a
 search outside two regions and leaves the others to run:
 
 ```yaml
@@ -316,8 +347,9 @@ explicit connection settings when their pack is removed.
 Project rules address the stable ID (`cloud`), while pack rules address their
 declared integration (`hosted`). Host aliases route requests to configured
 connections. Enabled servers matching installed pack criteria receive the current
-pack policy automatically. Reliably identified servers with no applicable pack
-or project policy retain host permissions. Managed calls are checked against
+pack policy automatically. Your own rules address other servers in the agent's
+settings as [`host:<name>`](#write-your-own-rules-for-a-server). Calls no
+policy decides retain host permissions. Managed calls are checked against
 their reviewed host entry; drift blocks them pending a new `mcp_setup` review
 in the session.
 Classification and enforcement share one loaded policy per call.

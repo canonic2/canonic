@@ -2,7 +2,7 @@
 //! the predicates they use: argv grammars, patterns, selectors, resource
 //! evidence, directory options and agent outputs.
 use super::{
-    Decision, Error, Match,
+    Decision, Error, Match, Mismatch,
     model::Matcher,
     resolution::{
         diagnostics::{RuleReference, TextField},
@@ -485,9 +485,12 @@ impl Rule {
     }
 
     fn validate_conditions(&self) -> Result<(), Error> {
-        let domain = self.conditions["domain"]
+        let domain = self
+            .conditions
+            .get("domain")
+            .ok_or_else(|| Error::Schema(Mismatch::missing_field("domain")))?
             .as_str()
-            .ok_or(Error::Contract("domain required"))?;
+            .ok_or(Error::Syntax)?;
         if domain == "exact_request" {
             selectors::fields(
                 &self.conditions,
@@ -771,9 +774,12 @@ fn accepts_hostname_resolution(conditions: &Value) -> bool {
 /// the rule an invalid rules file fails on; a valid row gives `None`.
 pub fn invalid_row(row: &Value) -> Option<(Option<String>, Error)> {
     let checked = serde_json::from_value::<Rule>(row.clone())
-        .map_err(|_| Error::Syntax)
+        .map_err(|error| Error::Schema(Mismatch::json(&error)))
         .and_then(|rule| {
-            rule.validate()?;
+            rule.validate().map_err(|error| match error {
+                Error::Syntax => Error::Schema(Mismatch::rule()),
+                error => error,
+            })?;
             rule.validate_patterns()
         });
     let error = checked.err()?;
@@ -1183,6 +1189,7 @@ impl Rule {
                     legacy: true,
                     fallback: false,
                     precondition: false,
+                    mapped_command: false,
                     decision_provenance: None,
                     operation_ref: None,
                     executable: TextField::Absent,
@@ -1295,6 +1302,7 @@ impl Rule {
                 && requirements.get(command_environment::KEY).is_some(),
             fallback: self.fallback == Some(true),
             precondition: false,
+            mapped_command: false,
             decision_provenance: None,
             operation_ref: None,
             executable: TextField::Absent,

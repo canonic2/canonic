@@ -178,6 +178,9 @@ Path predicates use `exact`, `within`, `outside`, or `reaches`. References use `
 `access-paths-v1`. Each union holds the project, verified Hub worktrees and
 applicable working folders, plus the declared grants. See
 [additional access paths](project-review.md#additional-access-paths).
+The four `access_paths` lists that add and exclude folders, `read`, `write`,
+`deny_read` and `deny_write`, accept `.` for the whole project folder under
+`schema_version: 2`. An exclusion wins over every grant and Allow rule.
 Use a root-relative value such as
 `{exact: {root: write, path: acme-build-output}}` to match a named destination
 across writable roots and native path aliases.
@@ -287,13 +290,33 @@ any uses `code-variables-v1`. See
 ### MCP servers
 
 For a custom rule with `domain: mcp`, set `conditions.server` to the server
-identity Shield evaluated. A project-managed connection uses its stable ID.
-When an installed pack automatically matches a server in the agent's settings,
-or [Hub handed a decision](mcp-connections.md#apply-hubs-tool-decisions) for
-the tool, Shield uses `host:<configured alias>`. For example, the configured alias
-`acme` becomes `server: "host:acme"` in the rule. Use
-`data.mcp_match.server` from `policy_evaluate` to read the exact identity of a
-matched server. See [MCP diagnostics](project-mcp.md#diagnostic-input-and-snapshots).
+identity Shield evaluated. A project-managed connection uses its stable ID. Any
+other server in the agent's settings is `host:<configured alias>`, so the
+configured alias `acme` becomes `server: "host:acme"` in the rule.
+[No pack needs to cover the server](mcp-connections.md#write-your-own-rules-for-a-server).
+Use `policy_evaluate` to preview a call; `data.mcp_match.server` holds the
+identity of a server Shield decides. See
+[MCP diagnostics](project-mcp.md#diagnostic-input-and-snapshots).
+
+`arguments` lists the complete arguments of a call: one with a missing, added
+or different value does not match. A value that starts with `~/` also matches
+the same path written in full under your home folder, so a shared rule can name
+a per-user program:
+
+```yaml
+- id: acme-tool-startup
+  decision: allow
+  conditions:
+    domain: mcp
+    server: host:testrun
+    tool: connect
+    arguments:
+      kind: mcp
+      program: ~/.local/bin/acme-tool
+      args: [mcp, serve]
+```
+
+To check some arguments and ignore the others, use `fields` instead.
 
 MCP rules can check explicit path arguments with `field_paths`, for example
 `field_paths: {/project: {path: {within: {root: write}}, absolute: true}}`.
