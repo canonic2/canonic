@@ -40,7 +40,7 @@ pub(crate) use surface::{definition, tools};
 use tokio::sync::watch;
 
 pub(crate) fn handles(name: &str) -> bool {
-    surface::NAMES.contains(&name)
+    canonic_driver_kit::capability::Diagnostic::named(name).is_some()
 }
 pub(crate) fn inspects(name: &str) -> bool {
     matches!(

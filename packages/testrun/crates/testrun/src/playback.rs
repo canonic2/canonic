@@ -12,11 +12,17 @@ pub(crate) mod schema;
 #[cfg(test)]
 mod tests;
 
+#[must_use]
 pub(crate) fn operation(name: &str) -> bool {
     matches!(
         name,
         "media_status" | "media_send" | "volume_get" | "volume_set" | "audio_probe"
     )
+}
+
+#[must_use]
+pub(crate) fn mutation(name: &str) -> bool {
+    matches!(name, "media_send" | "volume_set" | "audio_probe")
 }
 
 /// What the selected target's platform supports. Android capture reroutes
@@ -50,27 +56,13 @@ pub(crate) fn validate_platform(name: &str, args: &Value, android: bool) -> Resu
         _ => Ok(()),
     }
 }
-pub(crate) fn mutation(name: &str) -> bool {
-    matches!(name, "media_send" | "volume_set" | "audio_probe")
-}
 pub(crate) fn validate(name: &str, args: &Value) -> Result<()> {
     let definition = schema::tools()
         .into_iter()
         .find(|v| v["name"] == name)
         .ok_or_else(|| Error::invalid("Media operation is not registered"))?;
     crate::schema::validate(&definition["inputSchema"], args)?;
-    let destination = &args["destination"];
-    if destination.is_object()
-        && (destination["kind"] == "media_session") != destination["id"].is_string()
-    {
-        return Err(Error::invalid(
-            "destination needs an id for media_session and no id otherwise",
-        ));
-    }
-    if name == "volume_set" && args.get("value").is_some() == args.get("adjust").is_some() {
-        return Err(Error::invalid("Supply exactly one of value or adjust"));
-    }
-    Ok(())
+    canonic_driver_kit::capability::validate_playback(name, args)
 }
 
 #[derive(Default)]

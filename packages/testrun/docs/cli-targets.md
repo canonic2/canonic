@@ -629,8 +629,15 @@ from a browser when it reads the goal.
   scroll the other way, as in `scroll up to text 'Today'`.
 - `expect`, `save`, `screenshot` and `close` work as on a page.
 
-The target's capabilities still apply. Physical iOS has no key chords or URL
-opening through its XCTest runner; those steps report the platform's refusal.
+On Android, `fill` needs an enabled text field with a unique identifier or
+label. Testrun resolves the field again after the tap and verifies that it
+has focus. Physical iOS through XCTest cannot replace text, send key chords
+or open URLs. A refused replacement leaves the field untouched when the
+target cannot support it.
+
+An incomplete accessibility tree cannot confirm that an element is gone.
+The iOS simulator reports partial coverage, so use a positive check for the
+next screen there. When traversal is cut short, Testrun also cannot confirm a unique match.
 
 Elements use the app's accessibility labels. A role names what the platform
 reports: `button`, `switch`, `checkbox` (which also finds a switch), `textbox`

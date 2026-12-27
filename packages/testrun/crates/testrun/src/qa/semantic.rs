@@ -2,7 +2,7 @@
 use super::{ReadContext, Server, arguments::only_fields};
 use crate::{
     error::{Error, Result},
-    ui::semantic::{Condition, Target, parse_target, parse_wait},
+    ui::semantic::{Condition, Target, parse_target},
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -139,7 +139,7 @@ impl ReadContext {
                 json!({"snapshotId":snapshot_id,"element":element,"quality":snapshot["quality"],"coverage":snapshot["coverage"],"truncated":snapshot["truncated"],"frameUnit":if self.target.kind=="android"{"pixels"}else{"points"},"artifactPath":path}),
             );
         }
-        let (conditions, ms) = parse_wait(&self.target.kind, &args)?;
+        let (conditions, ms) = crate::mobile::parse_wait(&self.target.kind, &args)?;
         if ms == 0 {
             let (satisfied, evidence) =
                 tokio::time::timeout(Duration::from_secs(30), self.conditions(&conditions, &args))

@@ -1,6 +1,7 @@
 //! Serialized lifecycle workflows; protocol objects never enter public results.
 
 use super::*;
+use crate::browser::http_adapter::RouteFetch as _;
 use crate::browser::{contract::ContextOptions, objects::ObjectRef, values};
 
 pub(super) fn validate_engine(
@@ -281,18 +282,7 @@ pub(super) fn validate(request: &Request) -> Result<(), Error> {
             }
             Ok(())
         }
-        Request::Batch { requests } => {
-            if !(1..=8).contains(&requests.len()) {
-                return Err("BATCH_BOUNDS".into());
-            }
-            for request in requests {
-                if matches!(request, Request::Batch { .. } | Request::InputRelease {}) {
-                    return Err("INVALID_BATCH_ACTION".into());
-                }
-                validate(request)?;
-            }
-            Ok(())
-        }
+        Request::Batch { requests } => Request::validate_batch(requests, validate),
         Request::ContextClock { action, .. } => action.validate().map_err(Error::from),
         Request::ContextCredentials { action, .. } => action.validate().map_err(Error::from),
         Request::AuthSignIn {
@@ -319,11 +309,6 @@ pub(super) fn validate(request: &Request) -> Result<(), Error> {
         Request::PageSetExtraHttpHeaders { headers, .. } => {
             super::super::http::validate_headers(headers)
         }
-        Request::PageInput {
-            actions,
-            observation,
-            ..
-        } => super::super::input::validate(actions, *observation).map_err(Error::from),
         Request::PageResize { viewport, .. } => {
             if !(1..=8192).contains(&viewport.width) || !(1..=8192).contains(&viewport.height) {
                 return Err("INVALID_VIEWPORT".into());
@@ -356,19 +341,9 @@ pub(super) fn validate(request: &Request) -> Result<(), Error> {
         Request::DirectoryRegister { name, entries } => {
             crate::browser::directory::validate(name, entries).map_err(Error::from)
         }
-        Request::PageUpload {
-            locator, fixtures, ..
-        } => {
-            locator.selector()?;
-            if fixtures.len() > 16 {
-                return Err("FIXTURE_BOUNDS".into());
-            }
-            Ok(())
+        Request::ChooserResolve { .. } | Request::PageUpload { .. } => {
+            request.validate_page().map_err(Error::from)
         }
-        Request::ChooserResolve { fixtures, .. } if fixtures.len() > 16 => {
-            Err("FIXTURE_BOUNDS".into())
-        }
-        Request::PageNavigate { navigation, .. } => navigation.validate().map_err(Error::from),
         Request::PageReadUrl { url, max_bytes, .. } => {
             crate::browser::page::validate_read_url(url, *max_bytes).map_err(Error::from)
         }
@@ -386,58 +361,15 @@ pub(super) fn validate(request: &Request) -> Result<(), Error> {
             }
             crate::browser::developer_tools::validate_parameters(parameters).map_err(Error::from)
         }
-        Request::PageStyles {
-            locator,
-            properties,
-            max_bytes,
-            ..
-        } => crate::browser::page::validate_styles(locator, properties, *max_bytes)
-            .map_err(Error::from),
-        Request::PageRead {
-            locator, max_bytes, ..
-        } => {
-            if !(256..=8192).contains(max_bytes) {
-                return Err("READ_BOUNDS".into());
-            }
-            locator
-                .as_ref()
-                .map(|l| l.selector())
-                .transpose()
-                .map(|_| ())
-                .map_err(Error::from)
-        }
-        Request::PageAction {
-            locator,
-            action,
-            force,
-            postcondition,
-            ..
-        } => {
-            locator.selector()?;
-            if let Some(condition) = postcondition {
-                condition.validate()?;
-            }
-            action.validate(*force).map_err(Error::from)
-        }
-        Request::PageWait {
-            locator, condition, ..
-        } => {
-            condition.validate()?;
-            locator
-                .as_ref()
-                .map(|l| l.selector())
-                .transpose()
-                .map(|_| ())
-                .map_err(Error::from)
-        }
-        Request::FrameEnter { locator, .. } => locator.selector().map(|_| ()).map_err(Error::from),
-        Request::PageScreenshot { capture, .. } => capture.validate().map_err(Error::from),
-        Request::PageSnapshot { locator, .. } => locator
-            .as_ref()
-            .map(|locator| locator.selector())
-            .transpose()
-            .map(|_| ())
-            .map_err(Error::from),
+        Request::PageInput { .. }
+        | Request::PageNavigate { .. }
+        | Request::PageRead { .. }
+        | Request::PageAction { .. }
+        | Request::PageWait { .. }
+        | Request::PageStyles { .. }
+        | Request::PageScreenshot { .. }
+        | Request::PageSnapshot { .. }
+        | Request::FrameEnter { .. } => request.validate_page().map_err(Error::from),
         Request::PageAnnotate { markers, .. } => {
             crate::browser::evidence::validate_markers(markers).map_err(Error::from)
         }
@@ -629,7 +561,7 @@ impl Host {
             state.context_options.insert(reference, effective);
             reference
         };
-        connection.retained(&context, "registerSelectorEngine", json!({"selectorEngine":{"name":"testrun","source":crate::browser::reading::REFERENCES,"contentScript":false}}), deadline, false).await?;
+        connection.retained(&context, "registerSelectorEngine", json!({"selectorEngine":{"name":canonic_driver_kit_core::locator::ELEMENT_ENGINE,"source":crate::browser::reading::REFERENCES,"contentScript":false}}), deadline, false).await?;
         connection
             .retained(
                 &context,

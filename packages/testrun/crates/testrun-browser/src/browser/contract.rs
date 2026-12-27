@@ -4,8 +4,8 @@ pub use super::context_proxy::ContextProxy;
 pub use super::har::CaptureContent as HarCaptureContent;
 pub use super::har::CaptureMode as HarCaptureMode;
 pub use super::har::NotFound as HarNotFound;
-pub use super::routing::Header as RouteHeader;
 pub use super::routing::Overrides as RouteOverrides;
+pub use super::routing::{Header as RouteHeader, Matcher as UrlMatcher};
 pub use super::socket_routes::{Destination as WebSocketDestination, Message as WebSocketMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -629,12 +629,7 @@ impl RecordHar {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Viewport {
-    pub width: u32,
-    pub height: u32,
-}
+pub use canonic_driver_kit_core::browser::Viewport;
 
 impl Default for ContextOptions {
     fn default() -> Self {
@@ -930,962 +925,101 @@ impl LaunchOptions {
 /// accepted without checking the live owner/connection/resource table.
 pub use canonic_testrun_foundation::browser_reference::Reference;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request {
-    HttpRequestInputsSet {
-        context: Reference,
-        enabled: bool,
-    },
-    HttpFetchRequest {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        #[serde(rename = "sourceRequestId")]
-        source_request_id: Uuid,
-        #[serde(default)]
-        options: super::http::request_inputs::Overrides,
-    },
-    HttpRequestInputRemove {
-        #[serde(rename = "sourceRequestId")]
-        source_request_id: Uuid,
-    },
-    HttpContextCreate {
-        #[serde(default)]
-        options: super::http::Options,
-    },
-    HttpContextList {},
-    HttpContextStorageState {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        #[serde(default)]
-        options: super::http::StorageStateOptions,
-    },
-    HttpEvidenceFinalize {
-        #[serde(rename = "captureId")]
-        capture_id: Uuid,
-    },
-    HttpContextRemove {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-    },
-    HttpContextDispose {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        #[serde(default)]
-        options: super::http::DisposeOptions,
-    },
-    HttpContextRead {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        #[serde(default, rename = "includeReason")]
-        include_reason: bool,
-        #[serde(default = "super::http::response_read_limit", rename = "maxBytes")]
-        max_bytes: usize,
-    },
-    HttpResponseBodyRead {
-        #[serde(rename = "requestId")]
-        request_id: Uuid,
-        format: super::http::BodyFormat,
-        #[serde(default = "super::http::response_read_limit", rename = "maxBytes")]
-        max_bytes: usize,
-    },
-    HttpResponseDispose {
-        #[serde(rename = "requestId")]
-        request_id: Uuid,
-    },
-    HttpContextCookiesClear {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        #[serde(default)]
-        options: super::http::CookieFilter,
-    },
-    HttpContextCookiesAdd {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        cookies: Vec<Value>,
-    },
-    HttpContextCookiesRead {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        #[serde(default)]
-        urls: super::http::CookieUrls,
-    },
-    HttpFetch {
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        request: super::http::Fetch,
-    },
-    /// Pinned `route.fetch()`: send a pending route callback's request through an
-    /// HTTP client; the callback stays pending for its own reply.
-    RouteFetch {
-        callback: Reference,
-        #[serde(rename = "httpContext")]
-        http_context: Reference,
-        #[serde(default, rename = "maxRedirects")]
-        max_redirects: Option<u32>,
-        #[serde(default, rename = "timeoutMs")]
-        timeout_ms: Option<u64>,
-        #[serde(default, rename = "maxRetries")]
-        max_retries: Option<u32>,
-        /// Replaces the paused request's URL, method, headers or body for this fetch only.
-        #[serde(default)]
-        overrides: Option<crate::browser::routing::Overrides>,
-    },
-    HttpResponseFinalize {
-        #[serde(rename = "requestId")]
-        request_id: Uuid,
-    },
-    HttpResponseDiscard {
-        #[serde(rename = "requestId")]
-        request_id: Uuid,
-    },
-    HttpResponseRead {
-        #[serde(rename = "requestId")]
-        request_id: Uuid,
-        #[serde(default, rename = "includeHeadersObject")]
-        include_headers_object: bool,
-        #[serde(rename = "maxBytes", default = "super::http::response_read_limit")]
-        max_bytes: usize,
-    },
-    HttpResponseRemove {
-        #[serde(rename = "requestId")]
-        request_id: Uuid,
-    },
-    HttpEvidenceList {},
-    HttpEvidenceRead {
-        #[serde(rename = "evidenceId")]
-        evidence_id: Uuid,
-        format: super::http::BodyFormat,
-        #[serde(rename = "maxBytes", default = "super::http::response_read_limit")]
-        max_bytes: usize,
-    },
-    HttpEvidenceRemove {
-        #[serde(rename = "evidenceId")]
-        evidence_id: Uuid,
-    },
-    WebSocketRouteAdd {
-        scope: Reference,
-        url: String,
-        #[serde(default = "super::socket_routes::sdk_defaults", rename = "sdkDefaults")]
-        sdk_defaults: bool,
-    },
-    WebSocketRouteAddMatcher {
-        scope: Reference,
-        matcher: super::socket_routes::Matcher,
-        #[serde(default = "super::socket_routes::sdk_defaults", rename = "sdkDefaults")]
-        sdk_defaults: bool,
-    },
-    WebSocketRouteList {
-        scope: Reference,
-    },
-    WebSocketRouteSend {
-        scope: Reference,
-        frame: Reference,
-        #[serde(rename = "routeId")]
-        route_id: Uuid,
-        #[serde(rename = "socketId")]
-        socket_id: String,
-        to: WebSocketDestination,
-        message: WebSocketMessage,
-    },
-    WebSocketRouteClose {
-        scope: Reference,
-        frame: Reference,
-        #[serde(rename = "routeId")]
-        route_id: Uuid,
-        #[serde(rename = "socketId")]
-        socket_id: String,
-        to: WebSocketDestination,
-        #[serde(default)]
-        options: super::socket_routes::CloseOptions,
-    },
-    WebSocketRouteHandlers {
-        scope: Reference,
-        frame: Reference,
-        #[serde(rename = "routeId")]
-        route_id: Uuid,
-        #[serde(rename = "socketId")]
-        socket_id: String,
-        handlers: super::socket_routes::Handlers,
-    },
-    WebSocketRouteRemove {
-        scope: Reference,
-        #[serde(rename = "routeId")]
-        route_id: Uuid,
-    },
-    BindingAdd {
-        scope: Reference,
-        name: String,
-    },
-    BindingList {
-        scope: Reference,
-    },
-    BindingRemove {
-        scope: Reference,
-        #[serde(rename = "bindingId")]
-        binding_id: Uuid,
-    },
-    BindingRead {
-        callback: Reference,
-    },
-    EventsRead {
-        context: Reference,
-        #[serde(default)]
-        cursor: Option<String>,
-        #[serde(default = "event_limit")]
-        limit: usize,
-    },
-    EventsWait {
-        context: Reference,
-        after: u64,
-        conditions: Vec<super::activity::Condition>,
-    },
-    StorageRegister {
-        path: String,
-    },
-    StorageExport {
-        context: Reference,
-        #[serde(default)]
-        options: super::storage::Options,
-    },
-    StorageApply {
-        context: Reference,
-        snapshot: Reference,
-        mode: super::storage::ApplyMode,
-        /// Required for a snapshot carrying virtual credentials: restoring them
-        /// installs the virtual authenticator in place of real ones.
-        #[serde(default, rename = "installAuthenticator")]
-        install_authenticator: bool,
-    },
-    StorageForget {
-        snapshot: Reference,
-    },
-    /// Pinned `BrowserContext.cookies(urls)`, one keyset page at a time.
-    ContextCookiesRead {
-        context: Reference,
-        #[serde(default)]
-        urls: super::http::CookieUrls,
-        #[serde(default)]
-        cursor: Option<String>,
-        #[serde(default)]
-        limit: Option<u64>,
-    },
-    /// Pinned `BrowserContext.addCookies`.
-    ContextCookiesAdd {
-        context: Reference,
-        cookies: Vec<Value>,
-    },
-    /// Pinned `BrowserContext.clearCookies`, optionally filtered.
-    ContextCookiesClear {
-        context: Reference,
-        #[serde(default)]
-        options: super::http::CookieFilter,
-    },
-    /// Pinned `WebStorage` reads on a page's main frame.
-    PageWebStorageRead {
-        page: Reference,
-        kind: super::storage::web::Kind,
-        #[serde(default)]
-        name: Option<String>,
-        #[serde(default)]
-        cursor: Option<String>,
-        #[serde(default)]
-        limit: Option<u64>,
-    },
-    /// Pinned `WebStorage` `setItem`/`removeItem`/`clear` on a page's main frame.
-    PageWebStorageUpdate {
-        page: Reference,
-        kind: super::storage::web::Kind,
-        update: super::storage::web::Update,
-    },
-    /// Native Chrome Cache Storage: an origin's caches, one cache's entries,
-    /// or one entry's response.
-    ContextCacheStorageRead {
-        context: Reference,
-        origin: String,
-        #[serde(default, rename = "cacheName")]
-        cache_name: Option<String>,
-        #[serde(default)]
-        url: Option<String>,
-        #[serde(default)]
-        cursor: Option<String>,
-        #[serde(default)]
-        limit: Option<u64>,
-    },
-    /// Native Chrome Cache Storage: delete one cache or one of its entries.
-    ContextCacheStorageDelete {
-        context: Reference,
-        origin: String,
-        #[serde(rename = "cacheName")]
-        cache_name: String,
-        #[serde(default)]
-        url: Option<String>,
-    },
-    Batch {
-        requests: Vec<Request>,
-    },
-    ContextClock {
-        context: Reference,
-        action: super::clock::Action,
-    },
-    /// Virtual WebAuthn authenticator of an owned context.
-    ContextCredentials {
-        context: Reference,
-        action: super::credentials::Action,
-    },
-    /// Credential brokers in the private broker directory, without values.
-    AuthBrokerList {
-        #[serde(default)]
-        cursor: Option<String>,
-        #[serde(default)]
-        limit: Option<u64>,
-    },
-    /// Trusted sign-in: broker values entered into the journey's origin.
-    AuthSignIn {
-        page: Reference,
-        broker: String,
-        account: String,
-        journey: super::authentication::Journey,
-        #[serde(default, rename = "expectedIdentity")]
-        expected_identity: Option<String>,
-    },
-    /// Read-only sign-in state of the page's document.
-    AuthStatus {
-        page: Reference,
-        journey: super::authentication::Journey,
-        #[serde(default, rename = "expectedIdentity")]
-        expected_identity: Option<String>,
-    },
-    ContextConfigure {
-        context: Reference,
-        setting: super::settings::ContextSetting,
-    },
-    PageEmulateMedia {
-        page: Reference,
-        options: super::settings::MediaOptions,
-    },
-    /// Chrome-only page CPU and network throttling.
-    PageEmulateThrottling {
-        page: Reference,
-        options: super::settings::ThrottlingOptions,
-    },
-    PageSetExtraHttpHeaders {
-        page: Reference,
-        headers: Vec<super::http::Header>,
-    },
-    /// SDK `Page.requestGC()`: ask the page's JavaScript engine to collect garbage.
-    PageRequestGc {
-        page: Reference,
-    },
-    /// One page of function timings from a saved `v8-cpu-profile` report.
-    ProfileQuery {
-        #[serde(rename = "evidenceId")]
-        evidence_id: Uuid,
-        query: super::profiling::cpu::Query,
-    },
-    PageInput {
-        page: Reference,
-        #[serde(default)]
-        observation: Option<Reference>,
-        actions: Vec<super::input::Action>,
-    },
-    InputRelease {},
-    PageResize {
-        page: Reference,
-        viewport: Viewport,
-    },
-    PreviewStart {
-        page: Reference,
-        #[serde(default)]
-        options: super::preview::Options,
-    },
-    PreviewStatus {
-        preview: Reference,
-    },
-    PreviewStop {
-        preview: Reference,
-    },
-    RecordingStart {
-        page: Reference,
-        #[serde(default)]
-        options: super::recording::Options,
-    },
-    RecordingStatus {
-        recording: Reference,
-    },
-    RecordingStop {
-        recording: Reference,
-    },
-    DiagnosticsStart {
-        context: Reference,
-        #[serde(default, rename = "retainResponseBodies")]
-        retain_response_bodies: bool,
-    },
-    PageRouteSet {
-        page: Reference,
-        url: Option<String>,
-        #[serde(default, rename = "authenticationChallenges")]
-        authentication_challenges: bool,
-    },
-    NetworkRoute {
-        scope: Reference,
-        action: super::routing::HandlerAction,
-    },
-    ContextRouteSet {
-        context: Reference,
-        url: Option<String>,
-        #[serde(default, rename = "authenticationChallenges")]
-        authentication_challenges: bool,
-    },
-    PageHarSet {
-        page: Reference,
-        #[serde(default, rename = "urlFilter")]
-        url_filter: Option<super::routing::Matcher>,
-        #[serde(rename = "archiveId")]
-        archive_id: Option<Uuid>,
-        #[serde(default, rename = "notFound")]
-        not_found: HarNotFound,
-    },
-    ContextHarSet {
-        context: Reference,
-        #[serde(default, rename = "urlFilter")]
-        url_filter: Option<super::routing::Matcher>,
-        #[serde(rename = "archiveId")]
-        archive_id: Option<Uuid>,
-        #[serde(default, rename = "notFound")]
-        not_found: HarNotFound,
-    },
-    PageInitScriptAdd {
-        page: Reference,
-        source: String,
-    },
-    PageInitScriptList {
-        page: Reference,
-    },
-    PageInitScriptRemove {
-        page: Reference,
-        #[serde(rename = "scriptId")]
-        script_id: Uuid,
-    },
-    ContextInitScriptAdd {
-        context: Reference,
-        source: String,
-    },
-    ContextInitScriptList {
-        context: Reference,
-    },
-    ContextInitScriptRemove {
-        context: Reference,
-        #[serde(rename = "scriptId")]
-        script_id: Uuid,
-    },
-    ContextFrameworkPrepare {
-        context: Reference,
-    },
-    NetworkRead {
-        context: Reference,
-        #[serde(rename = "requestId")]
-        request_id: Uuid,
-        #[serde(default)]
-        options: super::network::Read,
-    },
-    NetworkEvidenceList {},
-    HarRegister {
-        path: String,
-    },
-    HarList {},
-    HarCaptureStart {
-        context: Reference,
-        #[serde(default)]
-        page: Option<Reference>,
-        #[serde(default, rename = "urlFilter")]
-        url_filter: Option<super::routing::Matcher>,
-        /// Omitted: `attach` for a re-record (pinned `routeFromHAR` update), otherwise `omit`.
-        #[serde(default)]
-        content: Option<HarCaptureContent>,
-        #[serde(default)]
-        mode: HarCaptureMode,
-        /// Also write the published archive to this new private `.har`/`.zip` file.
-        #[serde(default)]
-        path: Option<String>,
-        #[serde(default, rename = "resourcesDir")]
-        resources_dir: Option<String>,
-        #[serde(default, rename = "replacesArchiveId")]
-        replaces_archive_id: Option<Uuid>,
-    },
-    HarCaptureStatus {
-        context: Reference,
-    },
-    HarCaptureStop {
-        context: Reference,
-    },
-    HarFinalize {
-        #[serde(rename = "archiveId")]
-        archive_id: Uuid,
-    },
-    HarRemove {
-        #[serde(rename = "archiveId")]
-        archive_id: Uuid,
-    },
-    NetworkEvidenceRemove {
-        #[serde(rename = "evidenceId")]
-        evidence_id: Uuid,
-    },
-    DeveloperOpen {
-        page: Reference,
-        #[serde(default)]
-        panel: Option<String>,
-    },
-    DeveloperStatus {
-        developer: Reference,
-    },
-    DeveloperClose {
-        developer: Reference,
-    },
-    PageAudit {
-        page: Reference,
-        #[serde(default)]
-        options: super::audits::Options,
-    },
-    ProfileStart {
-        page: Reference,
-        #[serde(default)]
-        options: super::profiling::Options,
-    },
-    ProfileStatus {
-        page: Reference,
-    },
-    ProfileStop {
-        page: Reference,
-    },
-    ProfileTakeCoverage {
-        page: Reference,
-    },
-    HeapCapture {
-        page: Reference,
-        #[serde(default = "super::heap::default_bytes", rename = "maxBytes")]
-        max_bytes: usize,
-    },
-    HeapStop {
-        page: Reference,
-    },
-    PerformanceLoad {
-        developer: Reference,
-        #[serde(rename = "evidenceId")]
-        evidence_id: Uuid,
-    },
-    PerformanceQuery {
-        developer: Reference,
-        #[serde(rename = "analysisId")]
-        analysis_id: Uuid,
-        query: super::performance::Query,
-    },
-    PerformanceRelease {
-        developer: Reference,
-        #[serde(rename = "analysisId")]
-        analysis_id: Uuid,
-    },
-    HeapImport {
-        developer: Reference,
-        path: String,
-        #[serde(default = "super::heap::default_bytes", rename = "maxBytes")]
-        max_bytes: usize,
-        #[serde(default, rename = "identityGroup")]
-        identity_group: Option<Uuid>,
-    },
-    HeapLoad {
-        developer: Reference,
-        #[serde(rename = "evidenceId")]
-        evidence_id: Uuid,
-    },
-    HeapQuery {
-        developer: Reference,
-        #[serde(rename = "snapshotId")]
-        snapshot_id: Uuid,
-        query: super::heap::Query,
-        #[serde(default = "super::heap::default_name_length", rename = "maxNameLength")]
-        max_name_length: usize,
-    },
-    HeapCompare {
-        developer: Reference,
-        #[serde(rename = "snapshotId")]
-        snapshot_id: Uuid,
-        #[serde(rename = "baseSnapshotId")]
-        base_snapshot_id: Uuid,
-        #[serde(default, rename = "classIndex")]
-        class_index: Option<usize>,
-        #[serde(default = "super::heap::default_name_length", rename = "maxNameLength")]
-        max_name_length: usize,
-        #[serde(default)]
-        offset: usize,
-        #[serde(default = "super::heap::default_limit")]
-        limit: usize,
-    },
-    HeapRelease {
-        developer: Reference,
-        #[serde(rename = "snapshotId")]
-        snapshot_id: Uuid,
-    },
-    DeveloperEvidenceList {},
-    DeveloperEvidenceFinalize {
-        #[serde(rename = "captureId")]
-        capture_id: Uuid,
-    },
-    PageDebugger {
-        page: Reference,
-        action: super::debugging::Action,
-    },
-    ContextDebugger {
-        context: Reference,
-        action: super::automation_debugger::Action,
-    },
-    TraceStart {
-        context: Reference,
-        #[serde(default)]
-        options: super::tracing::Options,
-    },
-    TraceStatus {},
-    TraceStop {
-        #[serde(default, rename = "filePath", skip_serializing_if = "Option::is_none")]
-        file_path: Option<String>,
-        #[serde(
-            default,
-            rename = "analysisDeveloper",
-            skip_serializing_if = "Option::is_none"
-        )]
-        analysis_developer: Option<Reference>,
-        #[serde(
-            default,
-            rename = "analysisPage",
-            skip_serializing_if = "Option::is_none"
-        )]
-        analysis_page: Option<Reference>,
-    },
-    TraceChunkStart {
-        #[serde(default = "super::tracing::default_title")]
-        title: String,
-        #[serde(default)]
-        name: Option<String>,
-    },
-    TraceChunkStop {},
-    TraceGroupStart {
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        location: Option<super::automation_debugger::Location>,
-    },
-    TraceGroupEnd {},
-    DeveloperEvidenceRemove {
-        #[serde(rename = "evidenceId")]
-        evidence_id: Uuid,
-    },
-    DiagnosticsStop {
-        context: Reference,
-    },
-    DiagnosticsRead {
-        context: Reference,
-        #[serde(default)]
-        query: super::diagnostics::Query,
-    },
-    DiagnosticsArgumentsSet {
-        context: Reference,
-        enabled: bool,
-    },
-    DiagnosticsArgumentsList {
-        context: Reference,
-    },
-    DiagnosticsArgumentsRead {
-        context: Reference,
-        #[serde(rename = "groupId")]
-        group_id: Uuid,
-        #[serde(default)]
-        query: super::diagnostic_arguments::Read,
-    },
-    DiagnosticsArgumentsRemove {
-        context: Reference,
-        #[serde(rename = "groupId")]
-        group_id: Uuid,
-    },
-    DiagnosticsWait {
-        context: Reference,
-        after: u64,
-        conditions: Vec<super::diagnostics::EventCondition>,
-    },
-    Evaluate {
-        scope: Reference,
-        expression: String,
-        #[serde(default, rename = "isFunction")]
-        is_function: Option<bool>,
-        #[serde(default)]
-        argument: super::evaluation::EvaluationValue,
-        #[serde(default, rename = "returnHandle")]
-        return_handle: bool,
-    },
-    SelectorEvaluate {
-        scope: Reference,
-        options: super::evaluation::SelectorOptions,
-    },
-    HandleRead {
-        handle: Reference,
-    },
-    HandleOwnerFrame {
-        handle: Reference,
-    },
-    HandleContentFrame {
-        handle: Reference,
-    },
-    FrameElement {
-        frame: Reference,
-    },
-    /// Retain a frame's identity across its document changes (SDK `Frame`).
-    FrameRetain {
-        frame: Reference,
-    },
-    FrameOwnerRelease {
-        frame: Reference,
-    },
-    WorkerList {
-        page: Reference,
-    },
-    ContextWorkerList {
-        context: Reference,
-    },
-    HandleProperty {
-        handle: Reference,
-        name: String,
-    },
-    HandleProperties {
-        handle: Reference,
-        #[serde(default)]
-        query: super::evaluation::PropertyQuery,
-    },
-    FixtureRegister {
-        fixture: super::transfer::Registration,
-    },
-    DirectoryRegister {
-        name: String,
-        entries: Vec<super::directory::Entry>,
-    },
-    FixtureList {},
-    FixtureVerify {
-        fixture: Reference,
-    },
-    PageUpload {
-        page: Reference,
-        #[serde(default)]
-        frame: Option<Reference>,
-        locator: super::page::Locator,
-        fixtures: Vec<Reference>,
-    },
-    ChooserResolve {
-        chooser: Reference,
-        fixtures: Vec<Reference>,
-    },
-    DownloadList {},
-    DownloadStatus {
-        download: Reference,
-    },
-    DownloadCancel {
-        download: Reference,
-    },
-    DownloadDelete {
-        download: Reference,
-    },
-    PageNavigate {
-        page: Reference,
-        navigation: super::page::Navigation,
-    },
-    PageRead {
-        page: Reference,
-        #[serde(default)]
-        frame: Option<Reference>,
-        #[serde(default)]
-        locator: Option<super::page::Locator>,
-        read: super::page::Read,
-        #[serde(default = "read_limit", rename = "maxBytes")]
-        max_bytes: usize,
-    },
-    PageAction {
-        page: Reference,
-        #[serde(default)]
-        frame: Option<Reference>,
-        locator: super::page::Locator,
-        action: super::page::Action,
-        #[serde(default)]
-        force: bool,
-        #[serde(default)]
-        postcondition: Option<super::page::Condition>,
-    },
-    PageReadUrl {
-        page: Reference,
-        url: String,
-        #[serde(default = "read_limit", rename = "maxBytes")]
-        max_bytes: usize,
-    },
-    PageClipboard {
-        page: Reference,
-        origin: String,
-        action: super::clipboard::Action,
-    },
-    FrameworkPrepare {
-        page: Reference,
-    },
-    FrameworkOpen {
-        scope: Reference,
-    },
-    FrameworkQuery {
-        registry: Reference,
-        query: super::framework::Query,
-    },
-    FrameworkRelease {
-        registry: Reference,
-    },
-    DeveloperToolsDiscover {
-        scope: Reference,
-    },
-    WebMcpDebug {
-        scope: Reference,
-        action: super::webmcp_debug::Action,
-    },
-    DeveloperToolCall {
-        registry: Reference,
-        #[serde(rename = "toolId")]
-        tool_id: String,
-        #[serde(default = "tool_parameters")]
-        parameters: Value,
-        #[serde(default = "tool_handle", rename = "returnHandle")]
-        return_handle: bool,
-    },
-    DeveloperToolsRelease {
-        registry: Reference,
-    },
-    DeveloperToolResultRead {
-        handle: Reference,
-    },
-    PageCss {
-        developer: Reference,
-        page: Reference,
-        #[serde(default)]
-        frame: Option<Reference>,
-        locator: super::page::Locator,
-        #[serde(default)]
-        offset: usize,
-        #[serde(default = "css_limit")]
-        limit: usize,
-    },
-    PageStyles {
-        page: Reference,
-        #[serde(default)]
-        frame: Option<Reference>,
-        locator: super::page::Locator,
-        #[serde(default)]
-        properties: Vec<String>,
-        #[serde(default = "read_limit", rename = "maxBytes")]
-        max_bytes: usize,
-    },
-    PageWait {
-        page: Reference,
-        #[serde(default)]
-        frame: Option<Reference>,
-        #[serde(default)]
-        locator: Option<super::page::Locator>,
-        condition: super::page::Condition,
-    },
-    FrameEnter {
-        page: Reference,
-        #[serde(default)]
-        frame: Option<Reference>,
-        locator: super::page::Locator,
-    },
-    PageScreenshot {
-        page: Reference,
-        #[serde(default)]
-        capture: super::page::Screenshot,
-    },
-    CaptureCompare {
-        baseline: Uuid,
-        actual: Uuid,
-        #[serde(default)]
-        threshold: u8,
-        #[serde(default, rename = "maxChangedRatio")]
-        max_changed_ratio: f64,
-    },
-    PageSnapshot {
-        page: Reference,
-        #[serde(default)]
-        frame: Option<Reference>,
-        #[serde(default)]
-        locator: Option<super::page::Locator>,
-    },
-    PageAnnotate {
-        page: Reference,
-        markers: Vec<super::evidence::Marker>,
-    },
-    PagePdf {
-        page: Reference,
-        #[serde(default)]
-        options: super::evidence::PdfOptions,
-    },
-    ContextCreate {
-        #[serde(default, deserialize_with = "super::devices::context_options")]
-        options: ContextOptions,
-    },
-    ContextList {},
-    ContextSelect {
-        context: Reference,
-    },
-    ContextClose {
-        context: Reference,
-    },
-    PageCreate {
-        context: Reference,
-        #[serde(default)]
-        select: bool,
-    },
-    PageList {},
-    PageSelect {
-        page: Reference,
-    },
-    PageClose {
-        page: Reference,
-    },
-    HandleCreate {
-        page: Reference,
-        expression: String,
-    },
-    HandleDispose {
-        handle: Reference,
-    },
-    CallbackResolve {
-        callback: Reference,
-        response: CallbackResponse,
-    },
-    WebMcp {
-        scope: Reference,
-        action: super::webmcp_debug::PageAction,
-    },
-    BrowserExtension {
-        action: super::extensions::Action,
-    },
-    BrowserPwa {
-        action: super::pwa::Action,
-    },
+/// Bind the shared browser API to this runtime's engine and evidence codecs.
+#[derive(Clone, Debug)]
+pub struct RuntimeOptions;
+
+impl canonic_driver_kit_core::browser::Platform for RuntimeOptions {
+    type HttpRequestInputsOverrides = super::http::request_inputs::Overrides;
+    type HttpOptions = super::http::Options;
+    type HttpStorageStateOptions = super::http::StorageStateOptions;
+    type HttpDisposeOptions = super::http::DisposeOptions;
+    type HttpBodyFormat = super::http::BodyFormat;
+    type HttpCookieFilter = super::http::CookieFilter;
+    type HttpCookieUrls = super::http::CookieUrls;
+    type HttpFetch = super::http::Fetch;
+    type RoutingOverrides = super::routing::Overrides;
+    type SocketRoutesMatcher = super::socket_routes::Matcher;
+    type WebSocketDestination = WebSocketDestination;
+    type WebSocketMessage = WebSocketMessage;
+    type SocketRoutesCloseOptions = super::socket_routes::CloseOptions;
+    type SocketRoutesHandlers = super::socket_routes::Handlers;
+    type ActivityCondition = super::activity::Condition;
+    type StorageOptions = super::storage::Options;
+    type StorageApplyMode = super::storage::ApplyMode;
+    type StorageWebKind = super::storage::web::Kind;
+    type StorageWebUpdate = super::storage::web::Update;
+    type ClockAction = super::clock::Action;
+    type CredentialsAction = super::credentials::Action;
+    type AuthenticationJourney = super::authentication::Journey;
+    type SettingsContextSetting = super::settings::ContextSetting;
+    type SettingsMediaOptions = super::settings::MediaOptions;
+    type SettingsThrottlingOptions = super::settings::ThrottlingOptions;
+    type HttpHeader = super::http::Header;
+    type ProfilingCpuQuery = super::profiling::cpu::Query;
+    type PreviewOptions = super::preview::Options;
+    type RecordingOptions = super::recording::Options;
+    type RoutingHandlerAction = super::routing::HandlerAction;
+    type RoutingMatcher = super::routing::Matcher;
+    type HarNotFound = HarNotFound;
+    type NetworkRead = super::network::Read;
+    type HarCaptureContent = HarCaptureContent;
+    type HarCaptureMode = HarCaptureMode;
+    type AuditsOptions = super::audits::Options;
+    type ProfilingOptions = super::profiling::Options;
+    type PerformanceQuery = super::performance::Query;
+    type HeapQuery = super::heap::Query;
+    type DebuggingAction = super::debugging::Action;
+    type AutomationDebuggerAction = super::automation_debugger::Action;
+    type TracingOptions = super::tracing::Options;
+    type AutomationDebuggerLocation = super::automation_debugger::Location;
+    type DiagnosticsQuery = super::diagnostics::Query;
+    type DiagnosticArgumentsRead = super::diagnostic_arguments::Read;
+    type DiagnosticsEventCondition = super::diagnostics::EventCondition;
+    type EvaluationValue = super::evaluation::EvaluationValue;
+    type EvaluationSelectorOptions = super::evaluation::SelectorOptions;
+    type EvaluationPropertyQuery = super::evaluation::PropertyQuery;
+    type TransferRegistration = super::transfer::Registration;
+    type DirectoryEntry = super::directory::Entry;
+    type ClipboardAction = super::clipboard::Action;
+    type FrameworkQuery = super::framework::Query;
+    type WebMcpDebugAction = super::webmcp_debug::Action;
+    type EvidenceMarker = super::evidence::Marker;
+    type EvidencePdfOptions = super::evidence::PdfOptions;
+    type ContextOptions = ContextOptions;
+    type CallbackResponse = CallbackResponse;
+    type WebMcpDebugPageAction = super::webmcp_debug::PageAction;
+    type ExtensionsAction = super::extensions::Action;
+    type PwaAction = super::pwa::Action;
+    type CompiledUrl = super::page::CompiledUrl;
+    fn check_location(source: &Self::AutomationDebuggerLocation) -> Result<(), &'static str> {
+        source.validate()
+    }
+    fn check_key(key: &str) -> Result<(), &'static str> {
+        super::keyboard::code(key).map(drop)
+    }
+    fn chord_len(key: &str) -> Result<usize, &'static str> {
+        super::keyboard::press_codes(key).map(|codes| codes.len())
+    }
+    fn context_options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ContextOptions, D::Error> {
+        super::devices::context_options(d)
+    }
+    fn preflight(request: &Request) -> Result<(), &'static str> {
+        use super::base_url::ResolveBase as _;
+        request
+            .syntax_probe()
+            .as_ref()
+            .unwrap_or(request)
+            .validate_page()
+    }
+
+    fn default_title() -> String {
+        super::tracing::default_title()
+    }
 }
 
-fn event_limit() -> usize {
-    50
-}
-fn tool_parameters() -> Value {
-    json!({})
-}
-fn tool_handle() -> bool {
-    true
-}
-fn css_limit() -> usize {
-    10
-}
-fn read_limit() -> usize {
-    8192
-}
+pub type Request = canonic_driver_kit_core::browser::Request<RuntimeOptions>;
+
 /// A present `json` field, including an explicit `null`, as the SDK's `!== undefined`.
 fn present_json<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(input).map(Some)

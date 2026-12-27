@@ -331,7 +331,7 @@ impl Host {
             let previous = held.clone();
             match &primitive.effect {
                 Effect::Key { code, key, down } => {
-                    if held.blocked_keys.contains(code) {
+                    if held.cleanup.blocked_keys.contains(code) {
                         return Err("INPUT_RELEASE_UNKNOWN".into());
                     }
                     if !down && !held.keys.contains_key(code) {
@@ -342,7 +342,7 @@ impl Host {
                     }
                 }
                 Effect::Button { button, down } => {
-                    if held.blocked_buttons.contains(button) {
+                    if held.cleanup.blocked_buttons.contains(button) {
                         return Err("INPUT_RELEASE_UNKNOWN".into());
                     }
                     if !down && !held.buttons.contains(button) {
@@ -412,13 +412,13 @@ impl Host {
                         Effect::Key {
                             code, down: false, ..
                         } => {
-                            held.blocked_keys.insert(code.clone());
+                            held.cleanup.blocked_keys.insert(code.clone());
                         }
                         Effect::Button {
                             button,
                             down: false,
                         } => {
-                            held.blocked_buttons.insert(*button);
+                            held.cleanup.blocked_buttons.insert(*button);
                         }
                         _ => {}
                     }
@@ -469,7 +469,7 @@ impl Host {
                 || code.starts_with("Meta")
         });
         for (code, k) in keys {
-            if held.blocked_keys.contains(code) {
+            if held.cleanup.blocked_keys.contains(code) {
                 continue;
             }
             match key(k, false) {
@@ -482,7 +482,7 @@ impl Host {
             }
         }
         for b in held.buttons {
-            if held.blocked_buttons.contains(&b) {
+            if held.cleanup.blocked_buttons.contains(&b) {
                 continue;
             }
             if let Err(error) = self
@@ -500,8 +500,8 @@ impl Host {
         if complete {
             current.uncertain = false;
         }
-        current.cleanup_failed = !complete;
-        json!({"complete":complete,"failures":failures,"state":current.snapshot(),"requiresOwnedPageClose":!current.blocked_keys.is_empty()||!current.blocked_buttons.is_empty()||current.touch_uncertain})
+        current.cleanup.failed = !complete;
+        json!({"complete":complete,"failures":failures,"state":current.snapshot(),"requiresOwnedPageClose":!current.cleanup.blocked_keys.is_empty()||!current.cleanup.blocked_buttons.is_empty()||current.touch_uncertain})
     }
     #[expect(
         clippy::too_many_lines,

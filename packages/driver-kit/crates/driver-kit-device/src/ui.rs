@@ -56,7 +56,7 @@ pub fn normalize_roles(node: &mut Value) {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Point {
     pub x: f64,
@@ -109,15 +109,19 @@ impl Display {
         Ok(())
     }
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Query {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub identifier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<TextMatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<TextMatch>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextMatch {
     pub text: String,
@@ -177,16 +181,26 @@ impl Query {
     /// # Errors
     /// Returns an error if a label or value matcher is invalid.
     pub fn matches_node(&self, node: &Value) -> Result<bool> {
+        Ok(self.observed(node)? == Some(true))
+    }
+
+    /// None means a truncated property could change this decision.
+    pub(crate) fn observed(&self, node: &Value) -> Result<Option<bool>> {
         let text = |field: &str| node[field].as_str().unwrap_or_default();
-        let structural = self
-            .identifier
-            .as_ref()
-            .is_none_or(|id| text("identifier") == id)
-            && self.role.as_ref().is_none_or(|role| {
-                canonical_role(text("role")) == canonical_role(role)
-                    || text("nativeRole") == role
-                    || text("nativeRole").strip_prefix("AX") == Some(role)
-            });
+        let identifier = self.identifier.as_ref().map_or(Some(true), |id| {
+            let prefix = text("identifier");
+            if node["identifierTruncated"] == true {
+                (!id.starts_with(prefix) || id == prefix).then_some(false)
+            } else {
+                Some(prefix == id)
+            }
+        });
+        let structural = self.role.as_ref().is_none_or(|role| {
+            canonical_role(text("role")) == canonical_role(role)
+                || text("nativeRole") == role
+                || text("nativeRole").strip_prefix("AX") == Some(role)
+                || text("role").strip_prefix("AX") == Some(role)
+        });
         let label = self.label.as_ref().map_or(Ok(Some(true)), |matcher| {
             matcher.matches_observed(text("label"), node["labelTruncated"] == true)
         })?;
@@ -197,7 +211,17 @@ impl Query {
                 matcher.matches_observed(text("value"), node["valueTruncated"] == true)
             }
         })?;
-        Ok(structural && label == Some(true) && value == Some(true))
+        Ok(
+            if !structural
+                || identifier == Some(false)
+                || label == Some(false)
+                || value == Some(false)
+            {
+                Some(false)
+            } else {
+                identifier.and(label).and(value)
+            },
+        )
     }
     /// Rejects an empty query and invalid text matchers before any observation.
     ///
@@ -223,14 +247,9 @@ impl Query {
         Ok(json!({"matches":matches,"truncated":truncated}))
     }
 
-    fn find_matches(&self, root: &Value, limit: usize) -> Result<(Vec<Value>, bool)> {
+    pub(crate) fn find_matches(&self, root: &Value, limit: usize) -> Result<(Vec<Value>, bool)> {
         self.validate()?;
-        if !(1..=200).contains(&limit)
-            || self.identifier.is_none()
-                && self.role.is_none()
-                && self.label.is_none()
-                && self.value.is_none()
-        {
+        if !(1..=200).contains(&limit) {
             return Err(Error::invalid("Provide a query criterion and limit 1..200"));
         }
         let mut nodes = vec![root];
@@ -238,52 +257,14 @@ impl Query {
         let mut truncated = false;
         let mut summary_bytes = 0;
         while let Some(node) = nodes.pop() {
-            let text = |name: &str| node.get(name).and_then(Value::as_str).unwrap_or("");
-            let label = self.label.as_ref().map_or(Ok(Some(true)), |m| {
-                m.matches_observed(text("label"), node["labelTruncated"] == true)
-            })?;
-            let value = self.value.as_ref().map_or(Ok(Some(true)), |m| {
-                if node["secure"] == true {
-                    Ok(Some(false))
-                } else {
-                    m.matches_observed(text("value"), node["valueTruncated"] == true)
-                }
-            })?;
-            let structural = self
-                .identifier
-                .as_ref()
-                .is_none_or(|v| text("identifier") == v)
-                && self.role.as_ref().is_none_or(|v| {
-                    canonical_role(text("role")) == canonical_role(v)
-                        || text("nativeRole") == v
-                        || text("nativeRole").strip_prefix("AX") == Some(v.as_str())
-                        || text("role").strip_prefix("AX") == Some(v.as_str())
-                });
-            // A node whose cut text decides the match leaves the result unproven.
-            if structural
-                && label != Some(false)
-                && value != Some(false)
-                && (label.is_none() || value.is_none())
-            {
-                truncated = true;
-            }
-            let found = structural && label == Some(true) && value == Some(true);
-            if found {
+            let observed = self.observed(node)?;
+            truncated |= observed.is_none();
+            if observed == Some(true) {
                 if matches.len() == limit {
                     truncated = true;
                     break;
                 }
-                let result = Value::Object(
-                    node.as_object()
-                        .ok_or_else(|| Error::new("PLATFORM_PROTOCOL", "UI node is not an object"))?
-                        .iter()
-                        .filter(|(key, _)| {
-                            key.as_str() != "children"
-                                && !(node["secure"] == true && key.as_str() == "value")
-                        })
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect(),
-                );
+                let result = summary(node)?;
                 let size = serde_json::to_vec(&result)
                     .map_err(|_| Error::new("INTERNAL", "Cannot encode query summary"))?
                     .len();
@@ -301,6 +282,20 @@ impl Query {
         Ok((matches, truncated))
     }
 }
+pub(crate) fn summary(node: &Value) -> Result<Value> {
+    Ok(Value::Object(
+        node.as_object()
+            .ok_or_else(|| Error::new("PLATFORM_PROTOCOL", "UI node is not an object"))?
+            .iter()
+            .filter(|(key, _)| {
+                !(matches!(key.as_str(), "children" | "center")
+                    || node["secure"] == true && key.as_str() == "value")
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    ))
+}
+
 /// Adds each match's frame center as the display fraction that taps take.
 /// A center outside the display, or a frame or display without usable
 /// numbers, gets no point rather than a guess.
@@ -311,35 +306,27 @@ pub fn add_centers(matches: &mut Value, display: &Value) {
 }
 
 pub(crate) fn add_node_centers(nodes: &mut [Value], display: &Value) {
-    let number = |value: &Value, name: &str| value[name].as_f64();
-    let (Some(width), Some(height)) = (number(display, "width"), number(display, "height")) else {
-        return;
-    };
-    if width <= 0.0 || height <= 0.0 {
-        return;
-    }
-    let (left, top) = (
-        number(display, "x").unwrap_or(0.0),
-        number(display, "y").unwrap_or(0.0),
-    );
     for element in nodes {
-        let frame = &element["frame"];
-        let (Some(x), Some(y), Some(w), Some(h)) = (
-            number(frame, "x"),
-            number(frame, "y"),
-            number(frame, "width"),
-            number(frame, "height"),
-        ) else {
-            continue;
-        };
-        let point = Point {
-            x: (x + w / 2.0 - left) / width,
-            y: (y + h / 2.0 - top) / height,
-        };
-        if w > 0.0 && h > 0.0 && point.validate().is_ok() {
+        if let Some(point) = node_center(element, display) {
             element["center"] = json!({"x":point.x,"y":point.y});
         }
     }
+}
+
+pub(crate) fn node_center(element: &Value, display: &Value) -> Option<Point> {
+    let width = display["width"].as_f64()?;
+    let height = display["height"].as_f64()?;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let frame = &element["frame"];
+    let w = frame["width"].as_f64()?;
+    let h = frame["height"].as_f64()?;
+    let point = Point {
+        x: (frame["x"].as_f64()? + w / 2.0 - display["x"].as_f64().unwrap_or(0.0)) / width,
+        y: (frame["y"].as_f64()? + h / 2.0 - display["y"].as_f64().unwrap_or(0.0)) / height,
+    };
+    (w > 0.0 && h > 0.0 && point.validate().is_ok()).then_some(point)
 }
 /// # Errors
 /// Rejects invalid PNG headers and dimensions outside `1..=16384`.

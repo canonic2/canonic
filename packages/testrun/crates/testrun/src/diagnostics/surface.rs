@@ -1,24 +1,5 @@
 //! Strict public diagnostic schemas shared by CLI, MCP and manager admission.
 use serde_json::{Value, json};
-pub(crate) const NAMES: &[&str] = &[
-    "diagnostics_open",
-    "diagnostics_start",
-    "diagnostics_status",
-    "diagnostics_read",
-    "diagnostics_stop",
-    "diagnostics_close",
-    "diagnostics_remove",
-    "diagnostics_analyze",
-    "diagnostics_analysis_status",
-    "diagnostics_analysis_cancel",
-    "diagnostics_query",
-    "diagnostics_compare",
-    "diagnostics_capabilities",
-    "diagnostics_plan",
-    "diagnostics_prepare",
-    "diagnostics_project",
-    "diagnostics_export",
-];
 fn definitions() -> &'static Vec<Value> {
     static DEFINITIONS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     DEFINITIONS.get_or_init(build)

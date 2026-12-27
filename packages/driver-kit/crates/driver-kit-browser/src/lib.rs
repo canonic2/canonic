@@ -1,10 +1,27 @@
 //! Launch owned headless sessions, keep page names scoped to a run, and
 //! settle actions against the right document before returning to the caller.
 
+mod management;
 use canonic_driver_kit_core::element::Element;
 use canonic_driver_kit_core::locator::Locator;
 use canonic_driver_kit_core::{MAX_TIMEOUT, error};
-use serde_json::{Value, json};
+pub use canonic_driver_kit_core::{
+    browser::{Platform, Portable, Request, Viewport},
+    browser_reference::Reference,
+    input, page,
+};
+pub use management::{Management, Session};
+
+pub type Action<P> = page::Action<<P as Platform>::AutomationDebuggerLocation>;
+pub type Condition<P> =
+    page::Condition<<P as Platform>::RoutingMatcher, <P as Platform>::CompiledUrl>;
+pub type Page = Reference;
+
+mod reply;
+pub use reply::{Dialog, Download, DownloadState, Reading, Refusal, Reply};
+
+pub type Response<B> = Reply<<B as Backend>::Output, <B as Backend>::Artifact>;
+pub type Outcome<T> = Result<T, Refusal>;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -14,6 +31,10 @@ use uuid::Uuid;
 /// The driver never connects to an existing personal profile.
 pub trait Backend: Clone + Send + Sync + 'static {
     type Engine: Send;
+    type Platform: Platform;
+    type Output: Send;
+    type Artifact: Send;
+    type Receipt: Send + Sync;
     fn connect(
         &self,
         pool: &str,
@@ -21,13 +42,34 @@ pub trait Backend: Clone + Send + Sync + 'static {
         connection: Uuid,
         engine: Self::Engine,
     ) -> impl Future<Output = error::Result<()>> + Send;
-    fn call(
+    /// Return the selected page once startup completes. None means still starting.
+    fn ready(
         &self,
         pool: &str,
-        operation: &str,
-        args: Value,
         connection: Uuid,
-    ) -> impl Future<Output = error::Result<Value>> + Send;
+        wait: Duration,
+    ) -> impl Future<Output = error::Result<Option<Page>>> + Send;
+    /// Submit once. Unsupported operations must fail before dispatch.
+    fn submit(
+        &self,
+        pool: &str,
+        connection: Uuid,
+        request: Request<Self::Platform>,
+        timeout: Duration,
+    ) -> impl Future<Output = Outcome<Self::Receipt>> + Send;
+    /// None means still pending. Report lost replies as uncertain.
+    fn poll(
+        &self,
+        pool: &str,
+        connection: Uuid,
+        receipt: &Self::Receipt,
+        wait: Duration,
+    ) -> impl Future<Output = Outcome<Option<Response<Self>>>> + Send;
+    fn dialogs(&self, pool: &str, page: Page) -> impl Future<Output = Outcome<Vec<Dialog>>> + Send;
+    fn dialog_response(
+        accept: bool,
+        prompt: Option<String>,
+    ) -> <Self::Platform as Platform>::CallbackResponse;
     fn active(&self, pool: &str) -> bool;
     fn close_connection(
         &self,
@@ -44,7 +86,7 @@ const EVIDENCE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bound of closing every browser; one disconnect takes up to 31 s.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(35);
 /// Page text a failure keeps.
-const PAGE_BYTES: u64 = 8192;
+const PAGE_BYTES: usize = 8192;
 /// Pause before repeating a step whose document was replaced.
 const RETRY_PAUSE: Duration = Duration::from_millis(50);
 
@@ -55,68 +97,6 @@ pub struct Browsers<B: Backend> {
     pages: BTreeMap<String, Page>,
     /// The page `click`, `press` and `close` act on; `None` is the program.
     current: Option<String>,
-}
-
-#[derive(Clone)]
-pub struct Page {
-    pub connection: Uuid,
-    pub reference: Value,
-}
-
-/// A browser request that did not succeed.
-#[derive(Debug, thiserror::Error)]
-#[error("browser action refused ({code})")]
-pub struct Refusal {
-    pub code: String,
-    /// Whether the page may have received the input.
-    pub uncertain: bool,
-}
-
-impl Refusal {
-    fn new(code: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            uncertain: false,
-        }
-    }
-
-    /// Reads a settled operation that did not succeed.
-    fn settled(operation: &Value) -> Self {
-        let result = &operation["result"];
-        let code = [&result["cause"], &operation["code"], &operation["outcome"]]
-            .into_iter()
-            .find_map(Value::as_str);
-        Self {
-            code: code.unwrap_or("UNKNOWN").to_owned(),
-            // A cause such as a stale page can follow input that was sent.
-            uncertain: !matches!(operation["outcome"].as_str(), Some("failed" | "refused"))
-                || operation["code"] == "INPUT_PARTIAL"
-                || result["dispatchCompleted"] == true,
-        }
-    }
-
-    /// Adds to `message` that input may have been sent.
-    #[must_use]
-    pub fn qualify(&self, mut message: String) -> String {
-        if self.uncertain {
-            message.push_str("; the page may have received part of the input");
-        }
-        message
-    }
-
-    /// Whether the page replaced its document before anything happened, so
-    /// the request can be made again.
-    #[must_use]
-    pub fn replaced(&self) -> bool {
-        !self.uncertain
-            && matches!(
-                self.code.as_str(),
-                "DOCUMENT_CHANGED"
-                    | "STALE_REFERENCE"
-                    | "STALE_INPUT_OBSERVATION"
-                    | "INPUT_OBSERVATION_STALE"
-            )
-    }
 }
 
 impl<B: Backend> Drop for Browsers<B> {
@@ -157,13 +137,11 @@ impl<B: Backend> Browsers<B> {
     /// and connections that this run does not own.
     pub fn attach(&mut self, name: &str, page: Page) -> Result<(), String> {
         if name.is_empty()
-            || !page.reference.is_object()
+            || page.id.is_nil()
+            || page.generation.is_nil()
             || self.pages.contains_key(name)
-            || !self.owns(page.connection)
-            || self
-                .pages
-                .values()
-                .any(|p| p.connection == page.connection && p.reference == page.reference)
+            || !self.owns(page.connection_id)
+            || self.pages.values().any(|p| *p == page)
         {
             return Err("the page name is in use or its browser is not open".into());
         }
@@ -174,7 +152,7 @@ impl<B: Backend> Browsers<B> {
     fn owns(&self, connection: Uuid) -> bool {
         self.pages
             .values()
-            .any(|page| page.connection == connection)
+            .any(|page| page.connection_id == connection)
     }
 
     fn insert(&mut self, name: &str, page: Page) {
@@ -282,19 +260,19 @@ impl<B: Backend> Browsers<B> {
         };
         // Popups share their opener's connection. Keep it alive until the
         // last named page closes, or closing a popup also kills its opener.
-        if self
-            .pages
-            .values()
-            .any(|other| other.connection == page.connection)
-        {
+        if self.owns(page.connection_id) {
             return self
-                .send(&page, json!({"operation":"page_close"}), ACTION_TIMEOUT)
+                .request(
+                    page.connection_id,
+                    Request::PageClose { page },
+                    ACTION_TIMEOUT,
+                )
                 .await
                 .map(|_| ())
                 .map_err(|refusal| refusal.code);
         }
         self.owners
-            .close_connection(&self.pool, page.connection)
+            .close_connection(&self.pool, page.connection_id)
             .await
             .map_err(|error| error.message)
     }
@@ -305,387 +283,672 @@ impl<B: Backend> Browsers<B> {
         self.current
             .as_ref()
             .and_then(|name| self.pages.get(name))
-            .cloned()
+            .copied()
             .ok_or_else(|| Refusal::new("NO_PAGE"))
     }
 
-    /// Wait for the first page of the newly opened browser.
     async fn start(&self, connection: Uuid, timeout: Duration) -> Result<Page, String> {
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or("invalid browser timeout")?;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let wait = left.as_millis().clamp(1, 30_000);
-            let status = self
-                .call(connection, "browser_status", json!({"waitMs":wait}))
+        let deadline = Instant::now() + timeout;
+        while !left(deadline).is_zero() {
+            if let Some(page) = self
+                .owners
+                .ready(&self.pool, connection, left(deadline))
                 .await
-                .map_err(|error| error.message)?;
-            let browser = &status["browser"];
-            if browser["phase"] == "ready" && browser["selectedPage"].is_object() {
-                return Ok(Page {
-                    connection,
-                    reference: browser["selectedPage"].clone(),
-                });
-            }
-            let code = [
-                &status["failure"],
-                &browser["failure"]["code"],
-                &browser["failure"],
-            ]
-            .into_iter()
-            .find_map(Value::as_str);
-            if let Some(code) = code {
-                return Err(code.to_owned());
-            }
-            if status["waitExpired"] != true {
-                return Err(format!(
-                    "it stopped while starting ({})",
-                    browser["phase"].as_str().unwrap_or("unknown")
-                ));
-            }
-            if left.is_zero() {
-                return Err("it was still starting when the run's time ran out".to_owned());
+                .map_err(|e| e.message)?
+            {
+                return scoped(connection, page).map_err(|e| e.code);
             }
         }
+        Err("browser startup timed out".into())
     }
 
-    async fn call(&self, connection: Uuid, operation: &str, args: Value) -> error::Result<Value> {
-        self.owners
-            .call(&self.pool, operation, args, connection)
-            .await
-    }
-
-    /// Makes one request to `page` and waits for its result.
-    ///
+    /// Submit a typed request to an owned session. Only the backend knows
+    /// the transport, receipt representation and storage of artifacts.
     /// # Errors
-    /// Returns a refusal for invalid page requests or a failed browser operation.
-    /// Check `uncertain` before deciding whether another attempt is safe.
-    pub async fn send(
-        &self,
-        page: &Page,
-        mut request: Value,
-        timeout: Duration,
-    ) -> Result<Value, Refusal> {
-        if !request.is_object() {
-            return Err(Refusal::new("INVALID_ARGUMENT"));
-        }
-        request["page"] = page.reference.clone();
-        self.request(page.connection, request, timeout).await
-    }
-
-    /// Makes one request to a browser and waits for its result.
-    ///
-    /// # Errors
-    /// Rejects invalid requests, timeouts and foreign connections. A transport
-    /// or receipt failure can leave the operation's outcome uncertain.
+    /// Reject invalid deadlines, foreign connections and failed operations.
     pub async fn request(
         &self,
         connection: Uuid,
-        request: Value,
+        request: Request<B::Platform>,
         timeout: Duration,
-    ) -> Result<Value, Refusal> {
-        if !request.is_object() || timeout.is_zero() || timeout > MAX_TIMEOUT {
-            return Err(Refusal::new("INVALID_ARGUMENT"));
+    ) -> Outcome<Response<B>> {
+        if timeout.is_zero() || timeout > MAX_TIMEOUT {
+            return Err(Refusal::new("INVALID_TIMEOUT"));
         }
         if !self.owns(connection) {
             return Err(Refusal::new("NO_BROWSER"));
         }
-        let refused = |error: error::Error| Refusal {
-            uncertain: matches!(
-                error.code.as_str(),
-                "TRANSPORT_IO"
-                    | "SESSION_UNCERTAIN"
-                    | "BATCH_OUTCOME_UNKNOWN"
-                    | "CLIENT_STOPPED"
-                    | "CONNECTION_CLOSED"
-            ),
-            code: error.code,
+        B::Platform::preflight(&request).map_err(Refusal::new)?;
+        let input = match &request {
+            Request::PageAction { page, .. } | Request::PageInput { page, .. } => {
+                Some(scoped(connection, *page)?)
+            }
+            _ => None,
         };
-        let sent = self
-            .call(
-                connection,
-                "browser_send",
-                json!({"request":request,"timeoutMs":timeout.as_millis().max(1)}),
-            )
-            .await
-            .map_err(refused)?;
-        let id = sent["operation"]["id"].clone();
-        if id.is_null() {
-            return Err(Refusal {
-                code: "NO_RECEIPT".into(),
-                uncertain: true,
-            });
-        }
-        // A dialog that input opens holds the input's reply until it is
-        // answered, so input that opened one has been delivered.
-        let input = matches!(
-            request["operation"].as_str(),
-            Some("page_action" | "page_input")
-        );
-        let wait_ms = if input { 250 } else { 1000 };
-        // The browser settles its own timeouts; this only bounds a lost reply.
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .and_then(|t| t.checked_add(EVIDENCE_TIMEOUT))
-            .ok_or_else(|| Refusal::new("INVALID_TIMEOUT"))?;
-        loop {
-            let status = self
-                .call(
-                    connection,
-                    "browser_status",
-                    json!({"operationId":id,"waitMs":wait_ms}),
-                )
-                .await
-                .map_err(|error| Refusal {
-                    code: error.code,
-                    uncertain: true,
-                })?;
-            let operation = &status["operation"];
-            if operation["settled"] == true {
-                if operation["outcome"] == "succeeded" {
-                    return Ok(operation["result"].clone());
+        let wait = Duration::from_millis(if input.is_some() { 250 } else { 1000 });
+        let settle = async {
+            let receipt = self
+                .owners
+                .submit(&self.pool, connection, request, timeout)
+                .await?;
+            loop {
+                if let Some(reply) = self
+                    .owners
+                    .poll(&self.pool, connection, &receipt, wait)
+                    .await?
+                {
+                    return Ok(reply);
                 }
-                return Err(Refusal::settled(operation));
+                // Input opening a modal is delivered but its receipt may
+                // stay pending until the next step answers that dialog.
+                if let Some(page) = input
+                    && !self
+                        .owners
+                        .dialogs(&self.pool, page)
+                        .await
+                        .map_err(|e| Refusal::uncertain(e.code))?
+                        .is_empty()
+                {
+                    return Ok(Reply::Done);
+                }
             }
-            if input
-                && !self
-                    .dialogs(connection, &request["page"])
-                    .await
-                    .map_err(|error| Refusal {
-                        uncertain: true,
-                        ..error
-                    })?
-                    .is_empty()
-            {
-                return Ok(Value::Null);
-            }
-            if Instant::now() >= deadline {
-                return Err(Refusal {
-                    code: "CONDITION_TIMEOUT".to_owned(),
-                    uncertain: true,
-                });
-            }
-        }
+        };
+        tokio::time::timeout(timeout + EVIDENCE_TIMEOUT, settle)
+            .await
+            .map_err(|_| Refusal::uncertain("CONDITION_TIMEOUT"))?
     }
 
-    /// The frame an element is in, once the page shows it.
+    /// # Errors
+    /// Reject invalid URLs or report a navigation failure.
+    pub async fn navigate(&self, navigation: page::Navigation, timeout: Duration) -> Outcome<()> {
+        let page = self.page()?;
+        self.request(
+            page.connection_id,
+            Request::PageNavigate { page, navigation },
+            timeout,
+        )
+        .await
+        .map(drop)
+    }
+
+    /// # Errors
+    /// Report a refused or unsatisfied page condition.
+    pub async fn wait_page(
+        &self,
+        condition: Condition<B::Platform>,
+        timeout: Duration,
+    ) -> Outcome<()> {
+        let page = self.page()?;
+        self.request(
+            page.connection_id,
+            Request::PageWait {
+                page,
+                frame: None,
+                locator: None,
+                condition,
+            },
+            timeout,
+        )
+        .await
+        .map(drop)
+    }
+
     async fn frame(
         &self,
-        page: &Page,
+        page: Page,
         name: Option<&str>,
         deadline: Instant,
-    ) -> Result<Value, Refusal> {
-        let Some(name) = name else {
-            return Ok(Value::Null);
-        };
+    ) -> Outcome<Option<Reference>> {
+        let Some(name) = name else { return Ok(None) };
         let locator = Element::frame_locator(name);
-        let found = async {
-            self.send(
+        self.request(
+            page.connection_id,
+            Request::PageWait {
                 page,
-                json!({"operation":"page_wait","locator":locator,"condition":{"kind":"attached"}}),
-                left(deadline),
+                frame: None,
+                locator: Some(locator.clone()),
+                condition: page::Condition::Attached {},
+            },
+            remaining(deadline)?,
+        )
+        .await
+        .map_err(|mut e| {
+            if !e.uncertain {
+                match e.code.as_str() {
+                    "CONDITION_TIMEOUT" | "ELEMENT_NOT_FOUND" => e.code = "NO_FRAME".into(),
+                    "AMBIGUOUS_LOCATOR" => e.code = "AMBIGUOUS_FRAME".into(),
+                    _ => {}
+                }
+            }
+            e
+        })?;
+        match self
+            .request(
+                page.connection_id,
+                Request::FrameEnter {
+                    page,
+                    frame: None,
+                    locator,
+                },
+                remaining(deadline)?,
             )
-            .await?;
-            self.send(
-                page,
-                json!({"operation":"frame_enter","locator":locator}),
-                left(deadline),
-            )
-            .await
-        };
-        match found.await {
-            Ok(entered) => Ok(entered["frame"].clone()),
-            Err(refusal) => Err(match refusal.code.as_str() {
-                "CONDITION_TIMEOUT" | "ELEMENT_NOT_FOUND" => Refusal::new("NO_FRAME"),
-                "AMBIGUOUS_LOCATOR" => Refusal::new("AMBIGUOUS_FRAME"),
-                _ => refusal,
-            }),
+            .await?
+        {
+            Reply::Frame(frame) => scoped(page.connection_id, frame).map(Some),
+            _ => Err(Refusal::new("FRAME_ENTER_FAILED")),
         }
     }
 
-    /// Makes a request about `element`, again if its document is replaced
-    /// before anything happened.
-    ///
-    /// # Errors
-    /// Fails if the target cannot be resolved or the browser refuses the
-    /// request. A lost reply can leave the outcome uncertain.
-    pub async fn about(
+    async fn about(
         &self,
         element: &Element,
-        request: &Value,
         deadline: Instant,
-    ) -> Result<Value, Refusal> {
+        build: impl Fn(Page, Option<Reference>) -> Request<B::Platform>,
+    ) -> Outcome<Response<B>> {
         let page = self.page()?;
         retry_replaced(deadline, || async {
-            let frame = self
-                .frame(&page, element.frame.as_deref(), deadline)
-                .await?;
-            self.send(&page, framed(request, &frame), left(deadline))
+            let frame = self.frame(page, element.frame.as_deref(), deadline).await?;
+            self.request(page.connection_id, build(page, frame), remaining(deadline)?)
                 .await
         })
         .await
     }
 
-    /// Waits until exactly one visible match meets `condition`.
-    ///
     /// # Errors
-    /// Returns a refusal if the condition cannot be confirmed by the deadline
-    /// or the browser cannot observe the page.
+    /// Report a refused or unsatisfied element condition.
     pub async fn wait(
         &self,
         element: &Element,
-        condition: Value,
+        condition: Condition<B::Platform>,
         deadline: Instant,
-    ) -> Result<(), Refusal> {
-        let request =
-            json!({"operation":"page_wait","locator":element.locator(),"condition":condition});
-        self.about(element, &request, deadline).await.map(|_| ())
+    ) -> Outcome<()> {
+        self.about(element, deadline, |page, frame| Request::PageWait {
+            page,
+            frame,
+            locator: Some(element.locator()),
+            condition: condition.clone(),
+        })
+        .await
+        .map(drop)
     }
 
-    /// Acts on the one visible match.
-    ///
     /// # Errors
-    /// Fails if the element cannot be resolved or the action fails. An
-    /// uncertain outcome means the input may already have reached the page.
+    /// Report a failed assertion after resolving the element's current frame.
+    pub async fn expect(
+        &self,
+        element: &Element,
+        state: canonic_driver_kit_core::command::State,
+        deadline: Instant,
+    ) -> Outcome<()> {
+        use canonic_driver_kit_core::command::State;
+        let absent = matches!(state, State::Gone);
+        let condition = match state {
+            State::Visible => page::Condition::Visible {},
+            State::Gone => page::Condition::Count { value: 0 },
+            State::Enabled => page::Condition::Enabled {},
+            State::Disabled => page::Condition::Disabled {},
+            State::On => page::Condition::Checked {},
+            State::Off => page::Condition::Unchecked {},
+            State::Value(value) => page::Condition::Value { value },
+        };
+        match self.wait(element, condition, deadline).await {
+            Err(e) if absent && e.code == "NO_FRAME" && !e.uncertain => {
+                let Some(name) = &element.frame else {
+                    return Err(e);
+                };
+                let page = self.page()?;
+                let evidence = self
+                    .request(
+                        page.connection_id,
+                        Request::PageRead {
+                            page,
+                            frame: None,
+                            locator: Some(Element::frame_locator(name)),
+                            read: page::Read::Count,
+                            max_bytes: PAGE_BYTES,
+                        },
+                        EVIDENCE_TIMEOUT,
+                    )
+                    .await?;
+                match evidence {
+                    Reply::Reading(Reading {
+                        count: Some(0),
+                        truncated: false,
+                        ..
+                    }) => Ok(()),
+                    _ => Err(e),
+                }
+            }
+            result => result,
+        }
+    }
+
+    /// # Errors
+    /// Report ambiguity, resolution failure or refused input.
     pub async fn act(
         &self,
         element: &Element,
-        action: Value,
+        action: Action<B::Platform>,
         deadline: Instant,
-    ) -> Result<(), Refusal> {
-        // An ambiguous action would leave the page's input uncertain, so the
-        // match is settled first.
-        self.wait(element, json!({"kind":"visible"}), deadline)
+    ) -> Outcome<()> {
+        self.wait(element, page::Condition::Visible {}, deadline)
             .await?;
-        let request =
-            json!({"operation":"page_action","locator":element.locator(),"action":action});
-        self.about(element, &request, deadline).await.map(|_| ())
-    }
-
-    /// Presses a key wherever the page's focus is.
-    ///
-    /// # Errors
-    /// Returns a refusal if no page is selected or the key press cannot be
-    /// confirmed by the deadline.
-    pub async fn press(&self, key: &str, deadline: Instant) -> Result<(), Refusal> {
-        let page = self.page()?;
-        retry_replaced(deadline, || async {
-            let seen = self
-                .send(
-                    &page,
-                    json!({"operation":"page_read","read":"geometry"}),
-                    left(deadline),
-                )
-                .await?;
-            let request = json!({
-                "operation":"page_input","observation":seen["inputObservation"],
-                "actions":[{"kind":"key_press","key":key}],
-            });
-            self.send(&page, request, left(deadline)).await
+        self.about(element, deadline, |page, frame| Request::PageAction {
+            page,
+            frame,
+            locator: element.locator(),
+            action: action.clone(),
+            force: false,
+            postcondition: None,
         })
         .await
-        .map(|_| ())
+        .map(drop)
     }
 
-    /// Reads `read` of one match; `None` when the page cannot answer.
-    pub async fn read(&self, element: &Element, locator: Locator, read: &str) -> Option<Value> {
-        let request = json!({
-            "operation":"page_read","locator":locator,"read":read,"maxBytes":PAGE_BYTES,
-        });
-        let deadline = Instant::now() + EVIDENCE_TIMEOUT;
-        let result = self.about(element, &request, deadline).await.ok()?;
-        Some(result["result"].clone())
+    /// # Errors
+    /// Reject input without a fresh observation or a confirmed outcome.
+    pub async fn press(&self, key: &str, deadline: Instant) -> Outcome<()> {
+        let page = self.page()?;
+        retry_replaced(deadline, || async {
+            let read = self
+                .page_read(page, page::Read::Geometry, remaining(deadline)?)
+                .await?;
+            let observation = scoped(
+                page.connection_id,
+                read.observation
+                    .ok_or_else(|| Refusal::new("INPUT_OBSERVATION_REQUIRED"))?,
+            )?;
+            self.request(
+                page.connection_id,
+                Request::PageInput {
+                    page,
+                    observation: Some(observation),
+                    actions: vec![input::Action::KeyPress {
+                        key: key.into(),
+                        delay_ms: 0,
+                    }],
+                },
+                remaining(deadline)?,
+            )
+            .await
+            .map(drop)
+        })
+        .await
+    }
+
+    async fn page_read(&self, page: Page, read: page::Read, timeout: Duration) -> Outcome<Reading> {
+        let request = Request::PageRead {
+            page,
+            frame: None,
+            locator: None,
+            read,
+            max_bytes: PAGE_BYTES,
+        };
+        match self.request(page.connection_id, request, timeout).await? {
+            Reply::Reading(value) => Ok(value),
+            _ => Err(Refusal::new("READ_FAILED")),
+        }
+    }
+
+    async fn read_until(
+        &self,
+        element: &Element,
+        locator: Locator,
+        read: page::Read,
+        deadline: Instant,
+    ) -> Outcome<Reading> {
+        match self
+            .about(element, deadline, |page, frame| Request::PageRead {
+                page,
+                frame,
+                locator: Some(locator.clone()),
+                read: read.clone(),
+                max_bytes: PAGE_BYTES,
+            })
+            .await?
+        {
+            Reply::Reading(value) => Ok(value),
+            _ => Err(Refusal::new("READ_FAILED")),
+        }
+    }
+
+    pub async fn read(
+        &self,
+        element: &Element,
+        locator: Locator,
+        read: page::Read,
+    ) -> Option<Reading> {
+        self.read_until(element, locator, read, Instant::now() + EVIDENCE_TIMEOUT)
+            .await
+            .ok()
+    }
+
+    /// Read an input's value, falling back to rendered text for other elements.
+    /// # Errors
+    /// Refuse to save truncated values or inaccessible elements.
+    pub async fn value(&self, element: &Element, deadline: Instant) -> Outcome<String> {
+        self.wait(element, page::Condition::Visible {}, deadline)
+            .await?;
+        let reading = match self
+            .read(element, element.locator(), page::Read::State)
+            .await
+        {
+            Some(result) if result.text.is_some() => result,
+            _ => {
+                self.read_until(
+                    element,
+                    element.locator(),
+                    page::Read::Text,
+                    Instant::now() + EVIDENCE_TIMEOUT,
+                )
+                .await?
+            }
+        };
+        if reading.truncated {
+            return Err(Refusal::new("VALUE_TRUNCATED"));
+        }
+        reading.text.ok_or_else(|| Refusal::new("READ_FAILED"))
     }
 
     pub async fn count(&self, element: &Element, locator: Locator) -> Option<u64> {
-        self.read(element, locator, "count").await?["value"].as_u64()
+        self.read(element, locator, page::Read::Count).await?.count
     }
-
-    /// The page as assistive technology reads it, and whether it was cut.
     pub async fn text(&self) -> Option<(String, bool)> {
-        let page = self.page().ok()?;
-        let request = json!({"operation":"page_read","read":"aria","maxBytes":PAGE_BYTES});
-        let result = self.send(&page, request, EVIDENCE_TIMEOUT).await.ok()?;
-        let result = &result["result"];
-        Some((
-            result["value"].as_str()?.to_owned(),
-            result["truncated"] == true,
-        ))
+        let value = self
+            .page_read(self.page().ok()?, page::Read::Aria, EVIDENCE_TIMEOUT)
+            .await
+            .ok()?;
+        Some((value.text?, value.truncated))
     }
-
-    /// # Errors
-    /// Fails if the active page cannot be captured or its attachment is unreadable.
-    pub async fn screenshot(&self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
-        let page = self.page()?;
-        let request = json!({"operation":"page_screenshot","capture":{}});
-        let result = self.send(&page, request, timeout).await?;
-        result["attachment"]["path"]
-            .as_str()
-            .and_then(|path| std::fs::read(path).ok())
-            .ok_or_else(|| Refusal::new("CAPTURE_UNREADABLE"))
-    }
-
     pub async fn url(&self) -> Option<String> {
-        let page = self.page().ok()?;
-        let request = json!({"operation":"page_read","read":"geometry"});
-        let result = self.send(&page, request, EVIDENCE_TIMEOUT).await.ok()?;
-        result["result"]["url"].as_str().map(str::to_owned)
+        self.page_read(self.page().ok()?, page::Read::Geometry, EVIDENCE_TIMEOUT)
+            .await
+            .ok()?
+            .url
     }
 
-    /// The dialogs `page` is waiting on: each one's reference and its type,
-    /// message and default prompt.
-    ///
     /// # Errors
-    /// Fails for a foreign connection or if the browser status request fails.
-    pub async fn dialogs(
-        &self,
-        connection: Uuid,
-        page: &Value,
-    ) -> Result<Vec<(Value, Value)>, Refusal> {
-        if !self.owns(connection) {
-            return Err(Refusal::new("NO_BROWSER"));
+    /// Report a refused or unreadable capture.
+    pub async fn screenshot(&self, timeout: Duration) -> Outcome<Vec<u8>> {
+        let page = self.page()?;
+        match self
+            .request(
+                page.connection_id,
+                Request::PageScreenshot {
+                    page,
+                    capture: page::Screenshot::default(),
+                },
+                timeout,
+            )
+            .await?
+        {
+            Reply::Screenshot(bytes) => Ok(bytes),
+            _ => Err(Refusal::new("CAPTURE_UNREADABLE")),
         }
-        let status = self
-            .call(connection, "browser_status", json!({"includeDetails":true}))
-            .await
-            .map_err(|error| Refusal::new(error.code))?;
-        let browser = &status["browser"];
-        let on_page = |parent: &Value| parent["id"] == page["id"];
-        // Chrome lists callbacks; the other engines list dialogs as resources.
-        let listed = ["callbacks", "resources"].into_iter().flat_map(|field| {
-            browser[field]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|item| item["kind"] == "dialog")
-                .filter(|item| on_page(&item["page"]) || on_page(&item["parent"]))
-        });
-        Ok(listed
-            .map(|item| (item["reference"].clone(), item["details"].clone()))
-            .collect())
     }
 
-    /// Every download the browser holds.
-    pub async fn downloads(&self, connection: Uuid) -> Vec<Value> {
-        let listed = self
-            .request(
-                connection,
-                json!({"operation":"download_list"}),
-                EVIDENCE_TIMEOUT,
-            )
-            .await
-            .unwrap_or_default();
-        listed["items"].as_array().cloned().unwrap_or_default()
+    /// Find a single previously unnamed page in this connection.
+    /// # Errors
+    /// Reject ambiguous, foreign or missing pages.
+    pub async fn popup(&self, deadline: Instant) -> Outcome<Page> {
+        let id = self.page()?.connection_id;
+        loop {
+            if left(deadline).is_zero() {
+                return Err(Refusal::new("NO_POPUP"));
+            }
+            let Reply::Pages(pages) = self
+                .request(id, Request::PageList {}, EVIDENCE_TIMEOUT)
+                .await?
+            else {
+                return Err(Refusal::new("PAGE_LIST_FAILED"));
+            };
+            let mut fresh = pages
+                .into_iter()
+                .filter(|p| !self.pages.values().any(|known| known == p));
+            if let Some(page) = fresh.next() {
+                if fresh.next().is_some() {
+                    return Err(Refusal::new("AMBIGUOUS_POPUP"));
+                }
+                return scoped(id, page);
+            }
+            pause(deadline, "NO_POPUP").await?;
+        }
+    }
+
+    /// Wait for a dialog without accepting one the caller did not expect.
+    /// # Errors
+    /// Report missing dialogs or an unavailable browser.
+    pub async fn dialog(&self, deadline: Instant) -> Outcome<Dialog> {
+        let page = self.page()?;
+        loop {
+            let dialogs =
+                tokio::time::timeout(left(deadline), self.owners.dialogs(&self.pool, page))
+                    .await
+                    .map_err(|_| Refusal::new("NO_DIALOG"))??;
+            if let Some(dialog) = dialogs.into_iter().next() {
+                scoped(page.connection_id, dialog.reference)?;
+                return Ok(dialog);
+            }
+            pause(deadline, "NO_DIALOG").await?;
+        }
+    }
+
+    /// # Errors
+    /// Report a stale dialog or an unconfirmed response.
+    pub async fn answer(
+        &self,
+        dialog: Dialog,
+        accept: bool,
+        prompt: Option<String>,
+        timeout: Duration,
+    ) -> Outcome<()> {
+        let id = self.page()?.connection_id;
+        let callback = scoped(id, dialog.reference)?;
+        self.request(
+            id,
+            Request::CallbackResolve {
+                callback,
+                response: B::dialog_response(accept, prompt),
+            },
+            timeout,
+        )
+        .await
+        .map(drop)
+    }
+
+    /// # Errors
+    /// Report an invalid or refused host-cleared upload.
+    pub async fn register(
+        &self,
+        fixture: <B::Platform as Platform>::TransferRegistration,
+        timeout: Duration,
+    ) -> Outcome<Reference> {
+        let id = self.page()?.connection_id;
+        match self
+            .request(id, Request::FixtureRegister { fixture }, timeout)
+            .await?
+        {
+            Reply::Fixture(reference) => scoped(id, reference),
+            _ => Err(Refusal::new("FIXTURE_UNAVAILABLE")),
+        }
+    }
+
+    /// Attach files to a file input, including a hidden one.
+    /// # Errors
+    /// Reject foreign fixtures or an unresolved file input.
+    pub async fn upload(
+        &self,
+        element: &Element,
+        fixtures: Vec<Reference>,
+        deadline: Instant,
+    ) -> Outcome<()> {
+        let id = self.page()?.connection_id;
+        for fixture in &fixtures {
+            scoped(id, *fixture)?;
+        }
+        self.about(element, deadline, |page, frame| Request::PageWait {
+            page,
+            frame,
+            locator: Some(element.locator_any()),
+            condition: page::Condition::Attached {},
+        })
+        .await?;
+        self.about(element, deadline, |page, frame| Request::PageUpload {
+            page,
+            frame,
+            locator: element.locator_any(),
+            fixtures: fixtures.clone(),
+        })
+        .await
+        .map(drop)
+    }
+
+    async fn downloads(&self, id: Uuid) -> Outcome<Vec<Download<B::Artifact>>> {
+        let Reply::Downloads(items) = self
+            .request(id, Request::DownloadList {}, EVIDENCE_TIMEOUT)
+            .await?
+        else {
+            return Err(Refusal::new("DOWNLOAD_LIST_FAILED"));
+        };
+        for item in &items {
+            scoped(id, item.reference)?;
+        }
+        Ok(items)
+    }
+
+    /// Establish a baseline before clicking. A failed listing cannot prove
+    /// that a completed download came from the new click.
+    /// # Errors
+    /// Report listing, click or transfer failures and ambiguous downloads.
+    pub async fn download(&self, element: &Element, deadline: Instant) -> Outcome<B::Artifact> {
+        let id = self.page()?.connection_id;
+        remaining(deadline)?;
+        let before: Vec<_> = self
+            .downloads(id)
+            .await?
+            .into_iter()
+            .map(|item| item.reference)
+            .collect();
+        self.act(
+            element,
+            page::Action::Click {},
+            deadline.min(Instant::now() + ACTION_TIMEOUT),
+        )
+        .await?;
+        self.await_download(
+            id,
+            &before,
+            deadline.min(Instant::now() + Duration::from_secs(30)),
+        )
+        .await
+        .map_err(|mut error| {
+            // The click already happened. No failure here makes it safe to repeat.
+            error.uncertain = true;
+            error
+        })
+    }
+
+    async fn await_download(
+        &self,
+        id: Uuid,
+        before: &[Reference],
+        deadline: Instant,
+    ) -> Outcome<B::Artifact> {
+        loop {
+            let items = match self.downloads(id).await {
+                Ok(items) => items,
+                Err(error) => {
+                    if matches!(
+                        error.code.as_str(),
+                        "FOREIGN_REFERENCE"
+                            | "NO_BROWSER"
+                            | "NOT_CONNECTED"
+                            | "CAPABILITY_UNAVAILABLE"
+                    ) || pause(deadline, "DOWNLOAD_TIMEOUT").await.is_err()
+                    {
+                        return Err(error);
+                    }
+                    continue;
+                }
+            };
+            let mut fresh = items
+                .into_iter()
+                .filter(|item| !before.contains(&item.reference));
+            let item = fresh.next();
+            if fresh.next().is_some() {
+                return Err(Refusal::new("AMBIGUOUS_DOWNLOAD"));
+            }
+            match item.map(|d| d.state) {
+                Some(DownloadState::Complete(artifact)) => return Ok(artifact),
+                Some(DownloadState::Failed(code)) => return Err(Refusal::new(code)),
+                Some(DownloadState::Pending) => pause(deadline, "DOWNLOAD_TIMEOUT").await?,
+                None => pause(deadline, "NO_DOWNLOAD").await?,
+            }
+        }
     }
 }
 
-async fn retry_replaced<F>(
-    deadline: Instant,
-    attempt: impl Fn() -> F + Send,
-) -> Result<Value, Refusal>
+fn scoped(id: Uuid, reference: Reference) -> Outcome<Reference> {
+    if reference.connection_id != id || reference.id.is_nil() || reference.generation.is_nil() {
+        return Err(Refusal::new("FOREIGN_REFERENCE"));
+    }
+    Ok(reference)
+}
+
+async fn pause(deadline: Instant, code: &str) -> Outcome<()> {
+    let delay = RETRY_PAUSE * 4;
+    if left(deadline) <= delay {
+        return Err(Refusal::new(code));
+    }
+    tokio::time::sleep(delay).await;
+    Ok(())
+}
+
+/// Normalize key names before the host checks its layout.
+#[must_use]
+pub fn key_name(key: &str) -> String {
+    let mut modifiers = Vec::new();
+    let mut rest = key;
+    while let Some((prefix, after)) = rest.split_once(['-', '+']) {
+        let modifier = match prefix.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Control",
+            "alt" => "Alt",
+            "shift" => "Shift",
+            "meta" | "cmd" => "Meta",
+            "controlormeta" => "ControlOrMeta",
+            _ => break,
+        };
+        if after.is_empty() {
+            break;
+        }
+        modifiers.push(modifier);
+        rest = after;
+    }
+    let name = match rest.to_ascii_lowercase().as_str() {
+        "esc" | "escape" => "Escape",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        "space" => "Space",
+        "enter" => "Enter",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        _ => rest,
+    };
+    modifiers.push(name);
+    modifiers.join("+")
+}
+
+async fn retry_replaced<F, T>(deadline: Instant, attempt: impl Fn() -> F) -> Result<T, Refusal>
 where
-    F: Future<Output = Result<Value, Refusal>> + Send,
+    F: Future<Output = Result<T, Refusal>>,
 {
     loop {
         match attempt().await {
@@ -697,35 +960,14 @@ where
     }
 }
 
+fn remaining(deadline: Instant) -> Outcome<Duration> {
+    let time = left(deadline);
+    if time.is_zero() {
+        return Err(Refusal::new("CONDITION_TIMEOUT"));
+    }
+    Ok(time)
+}
+
 fn left(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
-}
-
-fn framed(request: &Value, frame: &Value) -> Value {
-    let mut request = request.clone();
-    if !frame.is_null() {
-        request["frame"] = frame.clone();
-    }
-    request
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A stale page is safe to try again only when nothing was sent to it.
-    #[test]
-    fn input_that_was_sent_is_never_repeated() {
-        let before = json!({"outcome":"failed","code":"INPUT_OBSERVATION_STALE","result":null});
-        assert!(Refusal::settled(&before).replaced());
-        for sent in [
-            json!({"outcome":"failed","code":"INPUT_PARTIAL","result":{"cause":"INPUT_OBSERVATION_STALE"}}),
-            json!({"outcome":"unknown","code":"OUTCOME_UNKNOWN","result":{"cause":"DOCUMENT_CHANGED"}}),
-            json!({"outcome":"failed","code":"STALE_REFERENCE","result":{"dispatchCompleted":true}}),
-        ] {
-            let refusal = Refusal::settled(&sent);
-            assert!(!refusal.replaced(), "{sent}");
-            assert!(refusal.qualify(String::new()).contains("may have received"));
-        }
-    }
 }

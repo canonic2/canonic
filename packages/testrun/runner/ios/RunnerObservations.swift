@@ -46,8 +46,10 @@ extension TestrunRunnerTests {
             ],
             "states": ["enabled": snapshot.isEnabled, "selected": snapshot.isSelected],
         ]
+        if !snapshot.label.dropFirst(8192).isEmpty { node["labelTruncated"] = true }
         if !secure, let value = snapshot.value as? String {
             node["value"] = String(value.prefix(8192))
+            if !value.dropFirst(8192).isEmpty { node["valueTruncated"] = true }
         }
         var children: [[String: Any]] = []
         for (index, child) in snapshot.children.enumerated() {

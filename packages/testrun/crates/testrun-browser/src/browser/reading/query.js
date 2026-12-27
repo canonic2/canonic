@@ -70,7 +70,7 @@ async (injected, read, options, bound, geometry, explain) => {
     result = bound(text,options.maxBytes);
   } else if (options.read === 'geometry') {
     result = geometry();
-  } else result = JSON.parse(read(element, {...options,retain:(element,frame)=>injected._engines.get('testrun').retain(element,frame)}));
+  } else result = JSON.parse(read(element, {...options,retain:(element,frame)=>injected.testrunReferences.retain(element,frame)}));
   if (new TextEncoder().encode(JSON.stringify(result)).length > options.maxBytes)
     return {value:null,truncated:true,narrowingRequired:true};
   return result;

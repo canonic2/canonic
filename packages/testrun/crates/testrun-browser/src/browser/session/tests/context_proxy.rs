@@ -143,6 +143,22 @@ async fn initialize_proxy_context(peer: &mut Fixture, closed: bool) {
         let setup = peer.request().await;
         assert_eq!(setup["guid"], "Acme-proxy-context");
         assert_eq!(setup["method"], method);
+        if method == "registerSelectorEngine" {
+            let frame = crate::browser::contract::Reference {
+                connection_id: Uuid::new_v4(),
+                id: Uuid::new_v4(),
+                generation: Uuid::new_v4(),
+            };
+            let locator = canonic_driver_kit_core::locator::Locator::Element {
+                frame,
+                id: Uuid::new_v4(),
+            };
+            let selector = locator.scoped_selector(frame).unwrap();
+            assert_eq!(
+                setup["params"]["selectorEngine"]["name"],
+                selector.split_once('=').unwrap().0
+            );
+        }
         if closed && method == "addInitScript" {
             peer.send(&json!({"guid":"Acme-proxy-context","method":"close","params":{}}))
                 .await;

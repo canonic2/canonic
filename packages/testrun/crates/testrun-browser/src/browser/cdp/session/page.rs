@@ -479,18 +479,3 @@ pub(super) fn execution_error(result: &Value) -> Error {
     }
     .into()
 }
-
-pub(super) fn validate_read(
-    locator: &Option<Locator>,
-    read: &Read,
-    max_bytes: usize,
-) -> Result<(), Error> {
-    if !(256..=8192).contains(&max_bytes) {
-        return Err("READ_BOUNDS".into());
-    }
-    if let Some(locator) = locator {
-        locator.selector()?;
-    }
-    let _ = read;
-    Ok(())
-}

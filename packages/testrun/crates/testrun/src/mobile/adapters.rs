@@ -1,9 +1,10 @@
 //! Physical-runner and Android mutation adapters; domain validation remains in the parent.
-use super::{Mutation, point, string};
+use super::{Mutation, string};
 use crate::{
     device::Runners,
     error::{Error, Result},
 };
+use canonic_driver_kit::batch::point;
 use serde_json::Value;
 
 /// Observation-only checks run before the caller records native dispatch.

@@ -62,4 +62,26 @@ and `right`. Device `open` decodes as `Command::Launch` and `tap` decodes
 as `Command::Click`. Keep the chosen surface with the command so one
 session can never receive another surface's operation.
 
+A download needs a successful listing before the click. If several new
+files appear, the step returns `AMBIGUOUS_DOWNLOAD`. Choose a control that
+starts one download. A failure after the click leaves delivery uncertain.
+
+## Native requests
+
+The command table covers workflow operations. A host can also submit
+`browser::Request` for HTTP and network interception, frames, storage,
+evaluation, capture, debugging, tracing and profiling. Native keyboard,
+pointer and touch batches use `browser::input::Action`. Page conditions and
+capture settings live in `browser::page`.
+
+For example, a host can request recording on the selected app's device.
+
+```rust
+use canonic_driver_kit::{capability::{Capabilities, Request}, device::{Devices, Refusal}};
+
+async fn record<B: Capabilities>(apps: &Devices<B>) -> Result<B::Output, Refusal> {
+    apps.request(Request::RecordingStart { max_duration_ms: Some(30_000) }).await
+}
+```
+
 See [Connect a driver](README.md) for lifecycle and cleanup.

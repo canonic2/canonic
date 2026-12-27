@@ -3,7 +3,9 @@
 Use one set of selectors and session rules for browser pages and mobile
 apps. `canonic-driver-kit` manages named pages, popups, device connections,
 accessibility matching, input and cleanup. Your application implements the
-transport to an authorized browser runtime or device manager.
+transport to an authorized browser runtime or device manager. Use
+`browser::Request` and `capability::Request` for operations beyond the
+workflow vocabulary, including tracing, media, recording and diagnostics.
 
 ## Add the library
 

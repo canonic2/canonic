@@ -133,14 +133,19 @@ static NSDictionary *ax_node(id<SBSimulatorObject> element, SBAccessibilityBridg
     for (NSString *key in @[ @"label", @"identifier" ]) {
         NSString *text = [key isEqualToString:@"label"] ? [element accessibilityLabel]
                                                         : [element accessibilityIdentifier];
-        if (text.length)
+        if (text.length) {
             node[key] = [text substringToIndex:MIN(text.length, 8192)];
+            if (text.length > 8192)
+                node[[key stringByAppendingString:@"Truncated"]] = @YES;
+        }
     }
     if (!secure) {
         id value = [element accessibilityValue];
-        if ([value isKindOfClass:NSString.class])
+        if ([value isKindOfClass:NSString.class]) {
             node[@"value"] = [value substringToIndex:MIN([value length], 8192)];
-        else if ([value isKindOfClass:NSNumber.class])
+            if ([value length] > 8192)
+                node[@"valueTruncated"] = @YES;
+        } else if ([value isKindOfClass:NSNumber.class])
             node[@"value"] = value;
     }
     NSMutableArray *children = [NSMutableArray array];

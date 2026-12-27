@@ -1,5 +1,13 @@
 # Testrun changelog
 
+## Unreleased
+
+- Device goals check text replacement support before tapping a field. Android
+  checks the field again after focus changes. Partial accessibility trees
+  cannot confirm `gone`. On iOS simulators, check for the next screen instead.
+- Browser goals reject ambiguous downloads and avoid repeating input after
+  an uncertain result.
+
 ## 0.29.0
 
 ### Terminal, command and MCP targets

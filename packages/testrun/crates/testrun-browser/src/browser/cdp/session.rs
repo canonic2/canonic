@@ -5,6 +5,8 @@ use super::{
     connection::CallOptions,
     process::{Process, media_fixtures},
 };
+use crate::browser::base_url::ResolveBase as _;
+use crate::browser::http_adapter::RouteFetch as _;
 use crate::browser::{
     contract::{self, ContextOptions, LaunchOptions, MAX_TIMEOUT_MS, Reference, Request},
     journal::Journal,
@@ -803,18 +805,7 @@ fn supported(request: &Request) -> Result<(), Error> {
         } => crate::browser::routing::binary_response(*status, "", headers)
             .map(|_| ())
             .map_err(Error::from),
-        Request::Batch { requests } => {
-            if !(1..=8).contains(&requests.len()) {
-                return Err("BATCH_BOUNDS".into());
-            }
-            for request in requests {
-                if matches!(request, Request::Batch { .. } | Request::InputRelease {}) {
-                    return Err("INVALID_BATCH_ACTION".into());
-                }
-                supported(request)?;
-            }
-            Ok(())
-        }
+        Request::Batch { requests } => Request::validate_batch(requests, supported),
         Request::ContextCreate { options } => chrome_options(options),
         Request::ContextConfigure {
             setting: crate::browser::settings::ContextSetting::ExtraHttpHeaders { headers },
@@ -1072,29 +1063,15 @@ fn supported(request: &Request) -> Result<(), Error> {
         | Request::PageList {}
         | Request::PageSelect { .. }
         | Request::PageClose { .. } => Ok(()),
-        Request::PageRead {
-            locator,
-            read,
-            max_bytes,
-            ..
-        } => page::validate_read(locator, read, *max_bytes),
-        Request::PageNavigate { navigation, .. } => navigation.validate().map_err(Error::from),
         Request::PageReadUrl { url, max_bytes, .. } => {
             crate::browser::page::validate_read_url(url, *max_bytes).map_err(Error::from)
         }
-        Request::PageScreenshot { capture, .. } => capture.validate().map_err(Error::from),
         Request::PageResize { viewport, .. } => ContextOptions {
             viewport: *viewport,
             ..ContextOptions::default()
         }
         .validate()
         .map_err(Error::from),
-        Request::PageSnapshot { locator, .. } => locator
-            .as_ref()
-            .map(|locator| locator.selector())
-            .transpose()
-            .map(|_| ())
-            .map_err(Error::from),
         Request::PageAnnotate { markers, .. } => {
             crate::browser::evidence::validate_markers(markers).map_err(Error::from)
         }
@@ -1114,42 +1091,19 @@ fn supported(request: &Request) -> Result<(), Error> {
         Request::PageClipboard { origin, action, .. } => {
             crate::browser::clipboard::validate(origin, action).map_err(Error::from)
         }
-        Request::PageCss {
-            locator,
-            offset,
-            limit,
-            ..
-        } => {
-            locator.selector()?;
-            if *offset > 100000 || !(1..=50).contains(limit) {
-                return Err("CSS_QUERY_BOUNDS".into());
-            }
-            Ok(())
-        }
-        Request::PageStyles {
-            locator,
-            properties,
-            max_bytes,
-            ..
-        } => crate::browser::page::validate_styles(locator, properties, *max_bytes)
-            .map_err(Error::from),
-        Request::PageAction {
-            locator,
-            action,
-            force,
-            postcondition,
-            ..
-        } => {
-            locator.selector()?;
-            action.validate(*force)?;
+        Request::PageInput { .. }
+        | Request::PageNavigate { .. }
+        | Request::PageCss { .. }
+        | Request::PageStyles { .. }
+        | Request::PageScreenshot { .. }
+        | Request::PageSnapshot { .. }
+        | Request::PageWait { .. }
+        | Request::PageRead { .. }
+        | Request::FrameEnter { .. } => request.validate_page().map_err(Error::from),
+        Request::PageAction { action, .. } => {
+            request.validate_page()?;
             if matches!(action, crate::browser::page::Action::AtSource { .. }) {
                 return Err("CALL_SOURCE_UNSUPPORTED".into());
-            }
-            if let crate::browser::page::Action::Press { key } = action {
-                crate::browser::keyboard::press_keys(key)?;
-            }
-            if let Some(condition) = postcondition {
-                condition.validate()?;
             }
             Ok(())
         }
@@ -1185,36 +1139,14 @@ fn supported(request: &Request) -> Result<(), Error> {
             crate::browser::directory::validate(name, entries).map_err(Error::from)
         }
         Request::FixtureList {} | Request::FixtureVerify { .. } => Ok(()),
-        Request::PageInput {
-            actions,
-            observation,
-            ..
-        } => crate::browser::input::validate(actions, *observation).map_err(Error::from),
         Request::InputRelease {} => Ok(()),
-        Request::ChooserResolve { fixtures, .. } => {
-            if fixtures.len() > 16 {
-                Err("FIXTURE_BOUNDS".into())
-            } else {
-                Ok(())
-            }
+        Request::ChooserResolve { .. } | Request::PageUpload { .. } => {
+            request.validate_page().map_err(Error::from)
         }
         Request::DownloadList {}
         | Request::DownloadStatus { .. }
         | Request::DownloadCancel { .. }
         | Request::DownloadDelete { .. } => Ok(()),
-        Request::PageUpload {
-            locator, fixtures, ..
-        } => {
-            locator.selector()?;
-            if fixtures.len() > 16 {
-                return Err("FIXTURE_BOUNDS".into());
-            }
-            Ok(())
-        }
-        Request::FrameEnter { locator, .. } => locator.selector().map(|_| ()).map_err(Error::from),
-        Request::PageWait {
-            locator, condition, ..
-        } => conditions::validate(locator, condition),
         _ => Err("CAPABILITY_UNAVAILABLE".into()),
     }
 }

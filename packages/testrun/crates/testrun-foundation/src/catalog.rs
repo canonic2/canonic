@@ -1,7 +1,7 @@
 //! Shared verb definitions and paging contracts, below product catalog composition.
 use serde_json::{Value, json};
 pub mod managed;
-pub const DELAY_MAX_MS: u64 = 60_000;
+pub use canonic_driver_kit_device::batch::DELAY_MAX_MS;
 pub const ACTION_PACING: &str = "A batch executes its supplied actions without an intermediate caller decision. Delay actions (durationMs) provide pacing, not readiness evidence. Returned images and observe expose screen state between calls.";
 pub fn string() -> Value {
     json!({"type":"string","minLength":1})

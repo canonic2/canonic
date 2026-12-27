@@ -35,7 +35,7 @@ pub(crate) fn android_batch_tool(name: &str) -> bool {
 
 /// Session-level operations that the published catalog also exposes for the
 /// task's connected device, without run, goal or session references.
-const CONNECTED_READS: &[&str] = &[
+pub(crate) const CONNECTED_READS: &[&str] = &[
     "app_list",
     "clipboard_read",
     "ui_snapshot",

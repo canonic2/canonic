@@ -9,9 +9,15 @@ use super::{
 /// Placeholder base used only to check relative syntax before a context is known.
 const PROBE: &str = "http://testrun.invalid/";
 
-impl Request {
+pub(crate) trait ResolveBase: Sized {
+    fn uses_base(&self) -> bool;
+    fn resolve_base(&mut self, base: &mut impl FnMut(Reference) -> Option<url::Url>);
+    fn syntax_probe(&self) -> Option<Self>;
+}
+
+impl ResolveBase for Request {
     /// Whether this request carries a URL that a context `baseURL` can resolve.
-    pub fn uses_base(&self) -> bool {
+    fn uses_base(&self) -> bool {
         match self {
             Self::Batch { requests } => requests.iter().any(Self::uses_base),
             Self::NetworkRoute { action, .. } => matches!(
@@ -42,7 +48,7 @@ impl Request {
     }
     /// Resolve every relative URL in place; `base` returns the scope's context base.
     /// A scope without a base leaves its URLs unchanged for strict validation.
-    pub fn resolve_base(&mut self, base: &mut impl FnMut(Reference) -> Option<url::Url>) {
+    fn resolve_base(&mut self, base: &mut impl FnMut(Reference) -> Option<url::Url>) {
         let scope = match self {
             Self::Batch { requests } => {
                 for request in requests {
@@ -127,7 +133,7 @@ impl Request {
     }
     /// A copy resolved against a placeholder base, for submission-time syntax checks.
     /// Dispatch resolves the original against the real base and validates it again.
-    pub fn syntax_probe(&self) -> Option<Self> {
+    fn syntax_probe(&self) -> Option<Self> {
         self.uses_base().then(|| {
             let mut probe = self.clone();
             let base = url::Url::parse(PROBE).expect("Static probe base");
@@ -469,6 +475,8 @@ mod tests {
         ]}))
         .unwrap();
         assert!(request.uses_base());
+        use canonic_driver_kit_core::browser::Platform as _;
+        super::super::contract::RuntimeOptions::preflight(&request).unwrap();
         let probe = request.syntax_probe().unwrap();
         let mut unbased = request.clone();
         unbased.resolve_base(&mut |_| None);

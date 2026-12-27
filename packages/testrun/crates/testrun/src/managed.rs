@@ -84,21 +84,7 @@ pub(crate) fn operation_timeout_ms(name: &str) -> Option<u64> {
 }
 
 pub(crate) fn selected_operation(name: &str) -> bool {
-    matches!(
-        name,
-        "app_list"
-            | "clipboard_read"
-            | "ui_snapshot"
-            | "ui_find"
-            | "ui_read"
-            | "wait"
-            | "preview_start"
-            | "preview_status"
-            | "preview_stop"
-            | "recording_start"
-            | "recording_status"
-            | "recording_stop"
-    )
+    crate::catalog::CONNECTED_READS.contains(&name)
 }
 pub(crate) fn independent_read(name: &str, args: &Value) -> bool {
     args.get("sessionId").is_none()
