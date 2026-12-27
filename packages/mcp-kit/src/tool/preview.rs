@@ -54,30 +54,7 @@ pub fn append_with_flag(
         .filter(|tool| sources.contains(&tool.name.as_str()))
     {
         let schema = &tool.input_schema;
-        let supported = schema.as_object().is_some_and(|root| {
-            root.keys().all(|key| {
-                matches!(
-                    key.as_str(),
-                    "type"
-                        | "properties"
-                        | "required"
-                        | "additionalProperties"
-                        | "$schema"
-                        | "$id"
-                        | "title"
-                        | "description"
-                        | "$comment"
-                        | "default"
-                        | "examples"
-                        | "deprecated"
-                        | "readOnly"
-                        | "writeOnly"
-                )
-            })
-        }) && schema
-            .get("additionalProperties")
-            .is_none_or(serde_json::Value::is_boolean);
-        if !supported || has_reference(schema) {
+        if !simple_object(schema) {
             return Err(CatalogError::Schema {
                 tool: tool.name.clone(),
                 field: "inputSchema",
@@ -107,6 +84,33 @@ pub fn append_with_flag(
     }).collect::<Vec<_>>();
     tools.extend(previews);
     Ok(())
+}
+
+pub(crate) fn simple_object(schema: &serde_json::Value) -> bool {
+    schema.as_object().is_some_and(|root| {
+        root.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "type"
+                    | "properties"
+                    | "required"
+                    | "additionalProperties"
+                    | "$schema"
+                    | "$id"
+                    | "title"
+                    | "description"
+                    | "$comment"
+                    | "default"
+                    | "examples"
+                    | "deprecated"
+                    | "readOnly"
+                    | "writeOnly"
+            )
+        })
+    }) && schema
+        .get("additionalProperties")
+        .is_none_or(serde_json::Value::is_boolean)
+        && !has_reference(schema)
 }
 
 fn has_reference(value: &serde_json::Value) -> bool {

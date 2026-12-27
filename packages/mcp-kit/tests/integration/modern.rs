@@ -253,8 +253,9 @@ fn reserved_extension_registration_is_refused_before_driver_input() {
 
 #[test]
 fn state_only_retry_finishes_the_call_and_round_trips_without_elicitation() {
-    use crate::fixture::{self, Host, Script};
+    use crate::fixture::{self, Script, WAIT};
     use canonic_mcp_kit::stdio::{Options, Outcome};
+    use canonic_mcp_kit::testing::Host;
     let mut options = Options::default();
     options.session.modern = Some(ModernOptions::new(ServerInfo::new("acme", "1")));
     options.session.legacy_protocols = false;
@@ -266,12 +267,13 @@ fn state_only_retry_finishes_the_call_and_round_trips_without_elicitation() {
             Some(_) => panic!("unexpected state"),
         }
     });
-    let host = Host::start_with(Arc::new(script), fixture::catalog(), options);
+    let host = Host::start(Arc::new(script), fixture::catalog(), options).unwrap();
     let mut params = json!({"name":"acme_echo","_meta":{
         modern::VERSION_KEY:modern::PROTOCOL_VERSION,modern::CAPABILITIES_KEY:{}
     }});
-    host.send(&rpc::request(json!(1), "tools/call", params.clone()));
-    let reply = host.recv();
+    host.request(json!(1), "tools/call", params.clone())
+        .unwrap();
+    let reply = host.recv(WAIT).unwrap();
     assert_eq!(reply["id"], 1);
     let result = &reply["result"];
     assert_eq!(result["resultType"], "input_required");
@@ -284,11 +286,11 @@ fn state_only_retry_finishes_the_call_and_round_trips_without_elicitation() {
         assert!(result.get(key).is_none());
     }
     params["requestState"] = result["requestState"].clone();
-    host.send(&rpc::request(json!(2), "tools/call", params));
-    let reply = host.recv();
+    host.request(json!(2), "tools/call", params).unwrap();
+    let reply = host.recv(WAIT).unwrap();
     assert_eq!(reply["id"], 2);
     assert_eq!(reply["result"]["resultType"], "complete");
-    host.finish().0.unwrap();
+    assert_eq!(host.finish(WAIT).unwrap(), Vec::<Value>::new());
 }
 
 #[test]

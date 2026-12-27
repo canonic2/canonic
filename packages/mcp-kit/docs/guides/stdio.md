@@ -220,6 +220,50 @@ stdio connection. Stdio invokes it once on the dispatcher at EOF or an early
 serving error. It can run while admitted handlers are still active, so return
 quickly. HTTP consumers own state that spans multiple POSTs.
 
+## Wrap a handler
+
+`middleware::Stack` accepts a handler and a list of layers. Wrap the
+handler before passing it to stdio or HTTP. For example, limit a local
+server to 50 handler calls per minute and collect spans on a bounded channel.
+
+```rust,ignore
+use canonic_mcp_kit::middleware::{RateLimit, Stack, Telemetry};
+use std::time::Duration;
+
+let (telemetry, spans) = Telemetry::channel(256)?;
+let rate = RateLimit::new(50, Duration::from_secs(60), 1, |_, _| {
+    Some("local".to_owned())
+})?;
+let handler = Stack::start(handler, vec![Box::new(telemetry.clone()), Box::new(rate)])?;
+```
+
+Implement `Layer` to add an application service or policy. Setup runs
+once in declaration order. If setup fails, the stack tears down the layers
+that started. On normal shutdown, teardown runs in reverse order when the
+last stack reference drops. Release your own references after serving.
+
+Each layer's `handle` can inspect `next.request()` and `next.context()`.
+Return a refusal or call `next.run()` once and inspect its outcome. The
+driver has already checked arguments, scheduled the operation and handled
+driver-owned approval. Only in-process `Handler::call` invocations pass
+through the layers. Protocol-only replies, bundled reads and continuation
+closures have separate paths. Install the stack in the executing worker
+when delegating calls to another process.
+
+For a shared HTTP service, return a key based on the verified grant from
+`context.authorization()`. A missing, empty or over-256-byte key refuses
+the call. The rate limit starts a fixed window on each scope's first call.
+Set the capacity to the maximum number of live scopes. New scopes are
+refused at capacity until an existing window expires. Use separate limits
+at the HTTP boundary for connections and request bytes.
+
+Drain `spans` in your application. Each interval includes the operation
+category, elapsed time, status and any validated W3C trace and parent IDs.
+Enable observations below to join spans with scheduling and publication.
+Spans measure the handler boundary. A returned value can still fail result
+validation or delivery. Slow or closed span receivers lose records, counted
+by `telemetry.dropped()`. Export belongs to the application.
+
 ## Diagnostics
 
 `Options::observer` receives every frame in both directions. Use it to record

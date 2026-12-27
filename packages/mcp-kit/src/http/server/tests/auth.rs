@@ -88,6 +88,65 @@ fn bearer(token: &str) -> String {
 }
 
 #[test]
+fn mixed_endpoint_checks_host_preflight_and_every_supplied_token() {
+    let mut http = protected(Verifier::default());
+    http.allowed_origins = vec!["https://app.example.com".into()];
+    let policy = EndpointPolicy {
+        allowed_hosts: vec!["localhost".into()],
+        cors: true,
+        public: vec![crate::http::PublicOperation::Tool("acme_whoami".into())],
+    };
+    let mut options = Options::default();
+    options.session.modern = Some(ModernOptions::new(ServerInfo::new("acme", "1")));
+    let server = Server::with_policy(http, options, policy);
+    let preflight = server.exchange(b"OPTIONS /mcp HTTP/1.1\r\nHost: localhost\r\nOrigin: https://app.example.com\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: mcp-name, authorization\r\n\r\n");
+    assert_eq!(preflight.status, 204);
+    assert_eq!(
+        preflight.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+    let origin = "Origin: https://app.example.com\r\n";
+    let who = |extra: &str| {
+        server.exchange(&call(
+            &json!(1),
+            "acme_whoami",
+            &json!({}),
+            &format!("{origin}{extra}"),
+        ))
+    };
+    let public = who("");
+    assert_eq!(public.json()["result"]["content"][0]["text"], "anonymous");
+    assert_eq!(
+        public.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+    assert_eq!(
+        who(&bearer("acme-good")).json()["result"]["content"][0]["text"],
+        "user-1"
+    );
+    assert_eq!(who(&bearer("acme-bad")).status, 401);
+    assert_eq!(who("Host: other\r\n").status, 403);
+    let protected = server.exchange(&call(&json!(2), "acme_echo", &json!({}), origin));
+    assert_eq!(protected.status, 401);
+    assert!(protected.header("www-authenticate").is_some());
+    assert_eq!(
+        protected.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+    assert_eq!(
+        server
+            .exchange(&call(
+                &json!(3),
+                "acme_echo",
+                &json!({}),
+                &bearer("acme-narrow")
+            ))
+            .status,
+        403
+    );
+}
+
+#[test]
 fn protected_requests_are_verified_before_the_body_and_carry_the_grant() {
     let http = protected(Verifier::default());
     let server = Server::start(http, None);

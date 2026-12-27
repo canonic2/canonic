@@ -79,6 +79,50 @@ do not grant access. URIs may name unlisted resources. Exact spelling, including
 percent escapes, reaches the handler unchanged; decoding and path confinement
 belong to your resolver.
 
+## Route addresses to handlers
+
+Use `resource::ResourceRouter` for fixed addresses and simple path templates.
+Pair each declaration with your own handler or routing key, then install
+`router.catalog()` in `SessionOptions::resources`.
+
+```rust,ignore
+use canonic_mcp_kit::{Resource, ResourceTemplate, resource::ResourceRouter};
+
+let router = ResourceRouter::new(
+    vec![(Resource::new("acme://reports/latest", "Latest"), "latest")],
+    vec![(ResourceTemplate::new("acme://reports/{id}", "Report"), "report")],
+)?;
+let route = router.resolve("acme://reports/June%20report")?.expect("known report");
+assert_eq!(*route.handler, "report");
+assert_eq!(route.variables["id"], "June report");
+```
+
+Check authority for the selected address before reading. Matching compares
+literal text exactly, chooses an exact address first, then prefers the
+template with the most literal path segments. Equal specificity is an error.
+Unknown addresses return `None`. A variable must occupy a whole path segment,
+use letters, digits or underscores and appear once. Queries and fragments
+work only with exact registrations. Keep your own resolver for other RFC 6570
+expressions. The router decodes each captured segment once as UTF-8. It
+rejects dot segments, controls and encoded slashes or backslashes. Never
+decode the returned strings a second time.
+
+## Serve files from a directory
+
+Enable `files` and open a trusted, dedicated directory at startup with
+`files::FileRoot::open("reports")`. For the template above, after checking
+access, call `root.text(uri, &route.variables["id"], Some("text/plain".into()))`
+or use `root.blob` for binary files. Return the resulting
+`ReadResourceResult` from the resource handler. These are blocking reads.
+Keep local paths and I/O diagnostics out of error replies.
+
+Supply relative names with forward slashes. The adapter rejects symbolic
+links, dot-prefixed components, parent traversal, empty components, controls,
+backslashes, colons, trailing spaces and trailing periods. It reads only
+regular files, with at most 32 nested directories and 1 MiB per file.
+Only publish directories whose contents you control. The same adapter can
+[load a skills directory](skills.md#load-a-skills-directory).
+
 ## Return artifacts from tools
 
 Use a resource link when a report or capture should be retrieved separately.

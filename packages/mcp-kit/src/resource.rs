@@ -1,5 +1,8 @@
 //! Immutable resource catalogs, URI validation and bounded read results; no I/O.
 
+mod routing;
+pub use routing::{ResourceMatch, ResourceRouter, RouteError};
+
 use crate::{
     json,
     rpc::{self, RpcError},
@@ -304,6 +307,21 @@ pub fn validate_uri(uri: &str) -> Result<(), ResourceError> {
         return Err(ResourceError::Field("uri"));
     }
     Ok(())
+}
+
+/// Decodes one percent-encoded URI path segment; `None` for malformed escapes or UTF-8.
+pub(crate) fn decode_segment(segment: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(segment.len());
+    let mut input = segment.bytes();
+    while let Some(byte) = input.next() {
+        if byte == b'%' {
+            let hex = [input.next()?, input.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 fn validate_template(template: &str) -> Result<&UriTemplateStr, ResourceError> {

@@ -5,6 +5,45 @@ fit into a single response. The library handles paging automatically; your
 handler supplies tools and implements their calls. No extra capability flag
 or handler branch is needed.
 
+## Select tools for a caller
+
+Prepare selections once and return a snapshot for each request. In this
+example a verified staff grant unlocks the full catalog. Other callers,
+including stdio clients, see only the status tool.
+
+```rust,ignore
+let mut staff = catalog.select("staff", |_| true);
+staff.set_enabled(&catalog, "maintenance", false)?;
+let public = catalog.select("public", |tool| tool.name == "status");
+let catalog = catalog.with_visibility(move |grant| {
+    if grant.is_some_and(|g| g.has_scope("staff")) {
+        staff.clone()
+    } else {
+        public.clone()
+    }
+});
+let view = catalog.view(version, supports_apps, verified_grant)?;
+for name in view.search("region")? {
+    let definition = view.get(name);
+}
+```
+
+Use a distinct selection scope for each private tenant or policy generation.
+The callback runs on the dispatcher. Keep it fast and free of I/O. For live
+changes, hold the snapshot behind a shared lock, update it with
+`set_enabled` and return a clone on the next call. A change to the selected
+names, scope, grant subject, client ID or granted scopes invalidates cursors.
+Restricted lists are private and immediately stale. A replacement catalog
+must carry its own policy when the active catalog is restricted.
+
+The same selection applies to list pages, direct tool calls and the
+`ToolView` helpers. Search matches names, titles, descriptions and argument
+names, returning up to 64 names. Load the selected definitions with
+`view.get`. Use `view.list_page` to page through the whole visible catalog.
+The raw `Catalog::get`, `tools` and `listing` methods are for server code
+and expose every definition. A client declaring Apps support still needs
+access to each tool. Keep enforcing application permissions in your handler.
+
 ## Try a multi-page catalog
 
 From `packages/mcp-kit`, run:

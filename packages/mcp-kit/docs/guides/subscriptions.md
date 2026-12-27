@@ -109,6 +109,21 @@ Only the modern protocol supports this API. Legacy subscribe/unsubscribe
 methods are unavailable, and legacy initialization does not advertise change
 notifications.
 
+## Share changes across servers
+
+Create one `subscription::MemoryBus::new(max_servers)` and share it across
+your handlers. Import `subscription::Bus`. In `Handler::connected`, register
+the supplied sender with `bus.subscribe("acme", sender)` and retain the
+returned `Registration` for the connection lifetime. Dropping it detaches
+the sender. Use a trusted scope for servers serving the same audience.
+
+Call `bus.publish("acme", &change)` and inspect `queued`, `full`, `closed`
+and `invalid`. Each server filters the change for its own listeners.
+Enqueue success does not confirm host delivery. Coalesce or reconcile
+missed changes per server. A retry to the whole group can duplicate updates.
+To cross process boundaries, implement `Bus` with your own bounded broker
+and keep credential and scope decisions in your application.
+
 ## Drive the core directly
 
 Send `Inbound::Subscription::acknowledged` before publishing any stream data.

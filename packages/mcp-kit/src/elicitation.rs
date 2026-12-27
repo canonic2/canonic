@@ -293,6 +293,15 @@ pub enum Answer {
 pub struct Requests(BTreeMap<String, Request>);
 
 impl Requests {
+    #[cfg(feature = "task-runtime")]
+    pub(crate) fn allows_modes(&self, form: bool, url: bool) -> bool {
+        self.0.values().all(|request| match request.mode() {
+            "form" => form,
+            "url" => url,
+            _ => false,
+        })
+    }
+
     /// Builds a bounded map; duplicate keys are refused before insertion.
     ///
     /// # Errors

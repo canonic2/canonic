@@ -89,6 +89,49 @@ fn assert_closed(frames: &[Value], id: &Value) {
 }
 
 #[test]
+fn bus_isolates_server_groups_and_keeps_per_stream_filters() {
+    use canonic_mcp_kit::subscription::{Bus, BusError, MemoryBus};
+    let bus = MemoryBus::new(3).expect("capacity");
+    let connect = || start(Script::new(|_, _| panic!("no handlers")), options());
+    let (a, one) = connect();
+    let (b, two) = connect();
+    let (c, other) = connect();
+    let _first = bus.subscribe("acme", one).expect("first");
+    let second = bus.subscribe("acme", two).expect("second");
+    let _third = bus.subscribe("other", other.clone()).expect("third");
+    assert!(matches!(
+        bus.subscribe("acme", other),
+        Err(BusError::Capacity)
+    ));
+    listen(
+        &a,
+        json!(1),
+        json!({"resourceSubscriptions":["acme://report"]}),
+    );
+    listen(&b, json!(2), json!({"toolsListChanged":true}));
+    listen(
+        &c,
+        json!(3),
+        json!({"toolsListChanged":true,"resourceSubscriptions":["acme://report"]}),
+    );
+    let report = Change::ResourceUpdated("acme://report".into());
+    assert_eq!(bus.publish("acme", &report).expect("publish").queued, 2);
+    let tools = Change::Tools(Arc::new(Catalog::new(vec![]).expect("empty")));
+    assert_eq!(bus.publish("acme", &tools).expect("replace").queued, 2);
+    assert_eq!(a.recv()["method"], "notifications/resources/updated");
+    assert_eq!(b.recv()["method"], "notifications/tools/list_changed");
+    a.assert_quiet();
+    b.assert_quiet();
+    c.assert_quiet();
+    drop(second);
+    assert_eq!(bus.publish("acme", &report).expect("publish").queued, 1);
+    assert_eq!(a.recv()["params"]["uri"], "acme://report");
+    for host in [a, b, c] {
+        host.finish().0.expect("disconnect");
+    }
+}
+
+#[test]
 fn subscriptions_apps_only_replacement_preserves_ui_and_notifies_the_host() {
     let mut options = options();
     options.session.resources = None;

@@ -5,9 +5,60 @@ input. The host polls that ID and retrieves the final result later, including
 after reconnecting. Ordinary tool results remain available. This is optional
 protocol support: it does not require an async Rust runtime.
 
-MCP Kit validates and encodes the messages. Your server owns the job, durable
-records, access checks, resource leases, recovery and cleanup. Enabling Tasks
-does not start an executor or create a database.
+MCP Kit validates and encodes the messages. Use your own job system or opt
+into the [background runtime](#use-the-background-runtime). Your server
+chooses operations, access checks, resource leases and cleanup policy.
+
+## Use the background runtime
+
+Enable `task-runtime` and give `jobs::Store::memory(policy, catalog)` the
+same `TaskOptions` and catalog as the session. Keep a clone across connections.
+The [jobs example](../../examples/jobs.rs) hands off a tool call and settles
+its original request before joining the background worker.
+
+1. Authenticate the owner and authorize each operation. Use a stable,
+   application-defined owner key of 1 to 256 bytes. Never take it from
+   request metadata. Decide whether this tool should return a task.
+2. Call `store.create(owner, context, ttl_ms)` with the current
+   `RequestContext`. To retain an application reference for later input,
+   use `create_with_data` with at most 64 KiB of JSON. Exclude credentials.
+3. Clone `job.initial()`, hand the job to your executor or use
+   `job.spawn(|job| ...)`, then return `TaskResult::Created(snapshot)`.
+   Retain the join handle for shutdown. Check `job.stop_requested()`
+   between bounded actions. When using your own executor, call
+   `job.finish(state)`. Dropping an unfinished job records interruption.
+4. For `tasks/get`, return `TaskResult::Snapshot(store.get(owner, id)?)`.
+   For `tasks/cancel`, call `store.cancel(owner, id)` before acknowledging.
+   Cancellation requests a cooperative stop. Effects can already have run.
+5. A question releases its job slot. On `tasks/update`, call
+   `store.accept(owner, request, context)`. A returned job and validated
+   answers represent one continuation. Check `job.producer()`, `job.data()`
+   and current authority before dispatch. Require all pending answers
+   together. Unknown or consumed keys return no new job. A full executor
+   leaves the question pending. Acknowledge only after accepting the update.
+
+Each record reserves `jobs::RECORD_BYTES` (2 MiB). Set `max_bytes` high
+enough for your retained records. `max_running` bounds background work
+independently of RPC lanes. Retention starts at creation. Waiting for input
+pauses retention and execution time. Supply an authorized recovery action
+using `store.list(owner, request)` so users can cancel abandoned questions.
+Expired records are hidden immediately and reclaimed on later creation
+once execution exits. A memory store loses its contents on process exit.
+
+### Recover after a restart
+
+On Unix, enable `durable-tasks` and use `jobs::Store::open(path, policy,
+catalog)`. Supply an existing, dedicated directory owned by the current
+user with mode 0700 and trusted parents. Records are plaintext. The store
+holds a kernel lock and serializes writes. Allocate disk space for one
+additional staged record. Keep storage calls off async event loops.
+
+Open with the same tool contracts. The store checks every live record's
+producer fingerprint and terminal result, preserves questions and marks
+interrupted execution failed. Inspect effects before authorizing new work.
+After an uncertain write, retire the store, reconcile the directory and
+reopen before taking more work. A corrupt or incompatible record blocks
+startup. No automatic migration or replay occurs.
 
 ## Try the complete example
 

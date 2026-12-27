@@ -80,6 +80,32 @@ reads currently support interim rounds; catalogs and bundled reads do not.
 Independent runtimes use `RequestContext::encode_interim`, then write only
 when `Session::finish` succeeds.
 
+## Keep private state across HTTP calls
+
+Share one `http::Continuations` across requests served by the same process.
+Create it at startup with a capacity and lifetime, for example
+`Continuations::new(128, Duration::from_secs(300))`. Derive a stable
+`principal` from verified identity, tenant and application scope. Pass the
+same target name or URI and original inputs on each round.
+
+```rust,ignore
+let pending = rounds.offer(
+    request, principal, &call.name, &call.arguments, private_state,
+    |key| request.confirmation("Publish the report?", key),
+)?;
+return Ok(Outcome::PendingInput(pending));
+```
+
+On retry, check current permissions and validate the response. Consume
+the state with `rounds.take(request, principal, &call.name, &call.arguments)?`
+before applying approved effects. Only one matching retry can take the
+value. A declined answer must never run the operation. A dropped, undelivered
+interim reply withdraws its handle. Each entry is limited to 4 MiB, with
+128 MiB total and at most 4096 entries. The maximum lifetime is one day.
+Expired entries are reclaimed on subsequent offers. Restarting the process
+discards the store. A multi-instance service must route a retry to the same
+store or use its own shared persistence.
+
 ## Legacy waits
 
 Return `Outcome::Elicit(Elicit::new(question, continuation))`. It receives an

@@ -297,6 +297,10 @@ impl Server {
     }
 
     fn configured(http: HttpOptions, options: Options) -> Self {
+        Self::with_policy(http, options, EndpointPolicy::default())
+    }
+
+    fn with_policy(http: HttpOptions, options: Options, policy: EndpointPolicy) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (sender, events) = mpsc::channel();
@@ -305,7 +309,11 @@ impl Server {
         let shutdown = Shutdown::new();
         let serving = {
             let (handler, shutdown) = (Arc::clone(&handler), shutdown.clone());
-            thread::spawn(move || serve(handler, catalog, listener, &http, &options, &shutdown))
+            thread::spawn(move || {
+                serve_with_policy(
+                    handler, catalog, listener, &http, &options, &shutdown, policy,
+                )
+            })
         };
         Self {
             address,

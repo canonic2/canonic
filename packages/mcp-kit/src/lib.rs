@@ -8,8 +8,9 @@
 //! rules. The [`http`] exchange checks Streamable HTTP requests for protocol
 //! revision `2026-07-28` and encodes their responses, without sockets or
 //! threads; the `http-server` feature adds a blocking `std::net` driver for the
-//! same handler. The `docs-build` feature adds the only file-reading part: a
-//! build-script helper that bundles a server's guides for [`docs`].
+//! same handler. The `docs-build` feature adds a build-script helper that
+//! bundles guides for [`docs`]. The `files` feature adds directory-relative
+//! resource reads and skills snapshots outside the core.
 //!
 //! A product supplies its tool [`Catalog`], server identity and tool
 //! implementations. The library never interprets tool arguments beyond their
@@ -44,9 +45,14 @@ pub mod content;
 pub mod control;
 pub mod docs;
 pub mod elicitation;
+#[cfg(feature = "files")]
+pub mod files;
 pub mod http;
+#[cfg(feature = "task-runtime")]
+pub mod jobs;
 pub mod json;
 pub mod metadata;
+pub mod middleware;
 pub mod modern;
 #[cfg(feature = "authorization-server")]
 pub mod oauth;
@@ -54,6 +60,7 @@ pub mod page;
 pub mod pending;
 pub mod prompt;
 pub mod resource;
+pub mod router;
 pub mod rpc;
 pub mod schema;
 mod session;
@@ -63,6 +70,7 @@ pub mod subscription;
 pub mod task;
 #[cfg(test)]
 mod test_work;
+pub mod testing;
 pub mod tool;
 #[cfg(all(feature = "worker-process", any(unix, windows)))]
 pub mod worker;

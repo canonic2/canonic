@@ -8,6 +8,8 @@ confirmation. Your program supplies the tools and decides what they may do.
 ## Get started
 
 - [Quick start](getting-started.md) builds a stdio server with one tool.
+- [Test a server in memory](guides/testing.md) drives the same handler through
+  private pipes, including cancellation and disconnects.
 
 Guides that run a bundled example use the `packages/mcp-kit` folder of a clone
 of the [Canonic repository](https://github.com/canonic2/canonic).
@@ -33,6 +35,8 @@ of the [Canonic repository](https://github.com/canonic2/canonic).
 
 ## Build tools
 
+- [Register tools with their handlers](guides/router.md) covers raw and typed
+  routes, server-owned services and generated schemas.
 - [Validate tool arguments and results](guides/schemas.md) covers JSON Schema
   2020-12, bundled references, resource limits and output contracts.
 - [Return a task for long-running work](guides/tasks.md) covers handles, durable

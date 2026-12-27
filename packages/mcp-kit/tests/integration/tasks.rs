@@ -3,6 +3,9 @@
 #[path = "../../examples/tasks/store.rs"]
 mod store;
 
+#[cfg(feature = "task-runtime")]
+mod runtime;
+
 use crate::fixture::{Events, Host, Latch, Script};
 use canonic_mcp_kit::{
     Catalog, Inbound, ModernOptions, RequestContext, RpcError, ServerInfo, Session, SessionOptions,

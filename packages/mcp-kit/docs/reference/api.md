@@ -16,6 +16,7 @@
 | Publish your guides as documentation tools | `docs::build::embed` (feature `docs-build`), `include_docs!`, `docs::Bundle`, `docs::Documentation`, `docs::DocsError`, `docs::human` |
 | Enable modern protocol handling | `ModernOptions`, `SessionOptions::modern`, `Session::try_new` |
 | Enable optional task handles | `task::TaskOptions`, `SessionOptions::tasks`, `RequestContext::task_eligible` |
+| Store and execute jobs across RPCs | `jobs::Store`, `jobs::Job`, `jobs::Answers` with `task-runtime`. Unix directory recovery with `durable-tasks` |
 | Collect fields, choices or URL consent | `elicitation::Form`, `elicitation::Request`, `elicitation::Requests`, `elicitation::Response` |
 | Drive rich legacy waits | `Session::request_elicitation`, `Inbound::Elicitation`, `stdio::Elicit`, `stdio::Outcome::Elicit`, `stdio::ElicitationPolicy` |
 | Validate modern rounds or task input | `RequestContext::elicitation`, `RequestContext::elicitation_answers`, `task::State::RichInputRequired`, `task::Snapshot::input_answers` |
@@ -31,6 +32,7 @@
 | Return tool artifacts | `Content::resource_link`, `ResourceLink`, `Content::resource`, `ResourceContents`; see [artifact results](../guides/resources.md#return-artifacts-from-tools) |
 | Refuse an unknown resource | `Outcome::ResourceNotFound` for revision-aware replies; `resource::not_found` emits a legacy error |
 | Run a stdio server | `stdio::serve`, `stdio::Handler`, `stdio::Options` |
+| Exercise a server in memory | [`testing::Host`, `testing::HostError`](../guides/testing.md) |
 | Replace implementation processes | `worker::{Frontend, Implementation, Contract, SupervisorOptions}`, `Options::worker` (feature `worker-process`); see [worker replacement](../guides/worker-replacement.md) |
 | Pin a process-backed resource or producer | `Context::worker_hold`, `Context::worker_publisher`, `worker::{Hold, Publisher}` |
 | Encode private implementation assignments | `worker::wire::{Assignment, Work, Call, Reply, Decoder, ProgressSink, encode, decode}`; prepare `Decoder` once, restore with `Call::restore`, encode supported outcomes with `Reply::terminal`; native channels/continuation tokens belong to the adapter |
@@ -67,7 +69,18 @@
 | Publish and render prompts | `Prompt`, `PromptArgument`, `PromptCatalog`, `PromptCall`, `PromptMessage`, `GetPromptResult`; `Request::Prompt` and `Outcome::Prompt` |
 | Suggest prompt/template argument values | `SessionOptions::completions`, `CompleteRequest`, `CompletionReference`, `CompletionArgument`, `CompleteResult`; `Request::Completion` and `Outcome::Completion` |
 | Page tool discovery | `Catalog::list_page` with parameters and protocol revision; `Catalog::listing` and `Catalog::tools` provide the full catalog |
+| Mount HTTP in Tokio or use an async callback | `http::tower::{McpService, Server, Body, AsyncHandler}` with `tower` |
+| Share subscription changes across servers | `subscription::{Bus, MemoryBus, Registration, Delivery}` |
 | Publish modern changes | `SubscriptionOptions`, `Change`, `Handler::connected`, `ChangeSender`, `SendChangeError`; independent runtimes use `Session::publish`, stream expiry and graceful completion |
+| Register tools and handlers | `router::Route`, `router::ToolRouter`, `Route::typed` with `typed-tools` enabled. See [registration](../guides/router.md) |
+| Select, search and load visible tools | `Catalog::select`, `tool::Visibility::set_enabled`, `Catalog::with_visibility`, `Catalog::view`, `tool::ToolView`, `Session::receive_with_grant` |
+| Adapt a prompt or a fixed resource | `router::Route::prompt`, `router::Route::resource` |
+| Match a resource URI | `resource::ResourceRouter`, `resource::ResourceMatch`, `resource::RouteError` |
+| Read relative files and snapshot skills | `files::FileRoot::text`, `blob`, `skills` with the `files` feature |
+| Wrap admitted handler calls | `middleware::Stack`, `Layer`, `Next`, `RateLimit`, `Telemetry`, `OperationSpan`. See [middleware](../guides/stdio.md#wrap-a-handler) |
+| Set HTTP policy | `http::EndpointPolicy`, `PublicOperation`, `Endpoint::with_policy`, `Endpoint::verify`, `serve_with_policy` |
+| Keep expiring single-use state | `http::Continuations::offer`, `take` |
+| Verify JWTs and resolve pinned client metadata | `oauth::JwtVerifier`, `oauth::ClientDocuments` with `authorization-server` |
 | Prepare reusable JSON Schema validation | `schema::PreparedSchema`, `schema::SchemaError`; see [schemas](../guides/schemas.md) |
 | Validate JSON once | `schema::validate`, `schema::check`, `schema::ArgumentErrorKind` |
 | Check a producing tool's result | `Catalog::result_schema`, `ResultSchema`, `Context::result_schema`, `RequestContext::result_schema` |

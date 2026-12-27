@@ -80,6 +80,38 @@ see [selecting protocol versions](session.md#select-protocol-versions).
 
 The request body limit is `SessionOptions::max_message_bytes`.
 
+## Check Host and allow browser clients
+
+Use `http::serve_with_policy` with the same arguments as `http::serve`
+and a final `EndpointPolicy`. For an independent runtime, pass the policy
+to `Endpoint::with_policy` before reading any requests.
+
+```rust,ignore
+use canonic_mcp_kit::http::EndpointPolicy;
+
+http.allowed_origins = vec!["https://app.example.com".into()];
+let policy = EndpointPolicy {
+    allowed_hosts: vec!["mcp.example.com".into(), "localhost:8080".into()],
+    cors: true,
+    ..EndpointPolicy::default()
+};
+```
+
+The Host list identifies the server. When configured, requests must carry
+one matching Host, including the port if specified. Matching ignores ASCII
+case. Absolute request targets must agree. Forwarded headers have no effect.
+For a proxy, configure the authority the server actually receives.
+
+The origin list identifies the browser application. With `cors` enabled,
+an allowed origin can send an OPTIONS preflight for POST on the MCP path.
+The endpoint accepts the standard MCP headers, argument mirrors, Accept,
+Content-Type and Authorization. It returns 204 for an allowed preflight.
+The actual POST still needs all normal request and authorization checks.
+Neither Host validation nor browser preflight is enabled by default.
+
+To serve public tools alongside protected ones, configure
+[public exceptions](authorization.md#allow-public-operations).
+
 ## Send requests
 
 Each POST carries one JSON-RPC request or notification with
@@ -178,6 +210,49 @@ disallowed origin gets `403` even for GET or DELETE. JSON-RPC errors echo a
 readable request ID and omit `id` when the server cannot read one. A legacy
 client that sends `initialize` gets `400` because HTTP uses the modern revision.
 
+## Mount the Tower service
+
+The [Tower example](../../examples/tower.rs) exercises Host validation and
+streamed progress without opening a socket.
+
+Enable `tower` for an existing Tokio application. Start one dispatcher
+with the same catalog, modern options and endpoint policy you use with
+the blocking driver. Keep the server handle while routing requests to
+clones of the service. The service accepts `http::Request<B>` where the
+body implements `http_body::Body<Data = bytes::Bytes> + Send + 'static`.
+
+```rust
+use canonic_mcp_kit::http::tower::{AsyncHandler, McpService};
+use canonic_mcp_kit::{ServerInfo, ToolResult, stdio::Outcome};
+use std::sync::Arc;
+
+let handler = AsyncHandler::new(
+    tokio::runtime::Handle::current(),
+    ServerInfo::new("acme", "1"),
+    async |request, context| {
+        let result = run_tool(request, context).await;
+        Outcome::Tool(result)
+    },
+);
+let (service, server) = McpService::start(
+    Arc::new(handler), catalog, http, options, policy,
+)?;
+```
+
+Here `run_tool` is your async function returning a `ToolResult`. You can
+also supply a regular handler. Enable time on the runtime. Each async call
+occupies a bounded worker lane and can be dropped at an await point on
+cancellation or deadline. Keep effects cancellation-safe. A blocking verifier
+or OAuth callback still needs its own time limit.
+
+Mount the MCP path and any configured metadata and authorization routes.
+The host handles TLS, framing, header and socket timeouts and backpressure
+while writing. The service bounds body reads and returns 503 under load.
+Poll the response through its last frame or drop it to signal disconnection.
+Handing an interim frame to the host commits its state before network
+delivery is known. Stop routing, finish or drop outstanding responses and
+await `server.shutdown()` before stopping the runtime.
+
 ## Use your own HTTP server
 
 Without the feature, `http::Endpoint` checks requests for any HTTP server.
@@ -188,4 +263,10 @@ give the message a session-unique ID before `Session::receive_value`, and
 encode the reply with the client's ID through `RequestContext::encode_success`.
 Send it with `Response::reply` or, for the stream form, `Response::stream` and
 `http::sse_event`. Your runtime owns scheduling, connection limits, timeouts and
-detecting closure. See [Drive the session yourself](session.md).
+detecting closure. For a protected request, use
+`Session::receive_with_grant(message, Some(&grant))` to pass the verified
+grant to the [tool selector](pagination.md#select-tools-for-a-caller).
+Keep the resource server's audience, expiry and scope checks in place.
+For a browser client call `endpoint.apply_cors(&head, &mut response)` on
+runtime-created replies, including stream heads and challenges.
+See [Drive the session yourself](session.md).
