@@ -388,7 +388,8 @@ impl Session {
     ///
     /// Configuration errors are stored rather than returned. If modern identity
     /// or Skills composition is invalid, [`Self::receive_value`] returns
-    /// [`Inbound::Fatal`] with an internal-error reply and a null request ID.
+    /// [`Inbound::Fatal`] with an internal-error reply. Sessions with modern
+    /// support omit the ID. Legacy-only sessions include a null ID.
     /// Use [`Self::try_new`] to report configuration errors before accepting input.
     #[must_use]
     pub fn new(catalog: Arc<Catalog>, mut options: SessionOptions) -> Self {
@@ -482,6 +483,14 @@ impl Session {
         self.receive_inspected(frame, |_| {})
     }
 
+    pub(crate) fn frame_error(&self, id: Option<Value>, error: &RpcError) -> Value {
+        if self.options.modern.is_some() {
+            rpc::request_failure(id, error)
+        } else {
+            rpc::failure(Value::Null, error)
+        }
+    }
+
     /// Lets the driver bind identity and hold an observation guard through validation.
     pub(crate) fn receive_inspected<T>(
         &mut self,
@@ -495,8 +504,8 @@ impl Session {
             .is_some_and(|limit| self.received > limit)
         {
             return Inbound::Fatal {
-                reply: rpc::failure(
-                    Value::Null,
+                reply: self.frame_error(
+                    None,
                     &RpcError::new(rpc::SERVER_ERROR, "Session message limit reached"),
                 ),
                 reason: "session message limit reached",
@@ -509,14 +518,14 @@ impl Session {
                 self.receive_value(value)
             }
             Err(ParseError::TooLarge { .. }) => Inbound::Fatal {
-                reply: rpc::failure(
-                    Value::Null,
+                reply: self.frame_error(
+                    None,
                     &RpcError::new(rpc::PARSE_ERROR, "Message exceeds size limit"),
                 ),
                 reason: "message exceeds size limit",
             },
-            Err(ParseError::Syntax | ParseError::Trailing) => Inbound::Reply(rpc::failure(
-                Value::Null,
+            Err(ParseError::Syntax | ParseError::Trailing) => Inbound::Reply(self.frame_error(
+                None,
                 &RpcError::new(rpc::PARSE_ERROR, "Invalid JSON message"),
             )),
         }
@@ -526,15 +535,20 @@ impl Session {
     pub fn receive_value(&mut self, value: Value) -> Inbound {
         if self.configuration_error.is_some() {
             return Inbound::Fatal {
-                reply: rpc::failure(
-                    Value::Null,
+                reply: self.frame_error(
+                    None,
                     &RpcError::new(rpc::INTERNAL_ERROR, "Invalid session configuration"),
                 ),
                 reason: "invalid session configuration",
             };
         }
-        match rpc::classify(value) {
-            Err(error) => Inbound::Reply(rpc::failure(Value::Null, &error)),
+        match rpc::classify_with_id(value) {
+            Err((Some(id), _))
+                if self.options.modern.is_some() && self.outstanding.contains(&id.to_string()) =>
+            {
+                Self::duplicate_id(id)
+            }
+            Err((id, error)) => Inbound::Reply(self.frame_error(id, &error)),
             Ok(Message::Response { id, outcome }) => self.response(id, outcome),
             Ok(Message::Notification { method, params }) => self.notification(method, params),
             Ok(Message::Request { id, method, params }) => self.request(id, &method, params),
@@ -733,10 +747,14 @@ impl Session {
     fn notification(&mut self, method: String, params: Value) -> Inbound {
         // New protocol notifications also belong in reserved_extension_name and
         // the independent RESERVED_EXTENSION_NAMES cases in session/tests.rs.
-        // A modern notification carries its revision and needs no handshake.
+        // Cancellation identifies the active request by ID. Its metadata is optional.
+        let version = params["_meta"].get(crate::modern::VERSION_KEY);
         let modern = self.options.modern.is_some()
-            && params["_meta"][crate::modern::VERSION_KEY] == crate::modern::PROTOCOL_VERSION;
-        if !self.options.legacy_protocols && !modern {
+            && version.is_some_and(|v| v == crate::modern::PROTOCOL_VERSION);
+        let cancel = method == "notifications/cancelled"
+            && version.is_none()
+            && params.get("_meta").is_none_or(Value::is_object);
+        if !(self.options.legacy_protocols || modern || cancel) {
             return Inbound::Ignored;
         }
         if modern && crate::modern::removed_notification(&method) {
@@ -770,17 +788,21 @@ impl Session {
         }
     }
 
+    fn duplicate_id(id: Value) -> Inbound {
+        Inbound::Fatal {
+            reply: rpc::failure(
+                id,
+                &RpcError::new(rpc::INVALID_REQUEST, "Duplicate outstanding request ID"),
+            ),
+            reason: "duplicate outstanding request ID",
+        }
+    }
+
     fn request(&mut self, id: Value, method: &str, params: Value) -> Inbound {
         // Keep protocol routes/prefixes in sync with reserved_extension_name and
         // the independent RESERVED_EXTENSION_NAMES cases in session/tests.rs.
         if self.outstanding.contains(&id.to_string()) {
-            return Inbound::Fatal {
-                reply: rpc::failure(
-                    id,
-                    &RpcError::new(rpc::INVALID_REQUEST, "Duplicate outstanding request ID"),
-                ),
-                reason: "duplicate outstanding request ID",
-            };
+            return Self::duplicate_id(id);
         }
         if method == "server/discover" && self.options.modern.is_none() {
             let error = if self.ready() {

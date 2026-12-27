@@ -113,15 +113,32 @@ pub enum Message {
 ///
 /// Returns an [`INVALID_REQUEST`] error for anything else.
 pub fn classify(value: Value) -> Result<Message, RpcError> {
-    let invalid = || RpcError::new(INVALID_REQUEST, "Invalid request");
-    let Value::Object(mut object) = value else {
-        return Err(invalid());
+    classify_with_id(value).map_err(|(_, error)| error)
+}
+
+/// Preserve a readable request ID even if the rest of the envelope is invalid.
+pub(crate) fn classify_with_id(value: Value) -> Result<Message, (Option<Value>, RpcError)> {
+    let invalid = |id: Option<Value>| {
+        (
+            id.filter(valid_id),
+            RpcError::new(INVALID_REQUEST, "Invalid request"),
+        )
     };
+    let Value::Object(mut object) = value else {
+        return Err(invalid(None));
+    };
+    let id = object.remove("id");
     if object.get("jsonrpc") != Some(&json!("2.0")) {
-        return Err(invalid());
+        // A response's ID belongs to the server, not an incoming request.
+        return Err(invalid(if object.contains_key("method") {
+            id
+        } else {
+            None
+        }));
     }
-    if !object.contains_key("method") && object.contains_key("id") {
-        let id = object.remove("id").unwrap_or(Value::Null);
+    if !object.contains_key("method")
+        && let Some(id) = id
+    {
         let well_formed = object
             .keys()
             .all(|key| ["jsonrpc", "result", "error"].contains(&key.as_str()))
@@ -134,22 +151,22 @@ pub fn classify(value: Value) -> Result<Message, RpcError> {
     }
     if !object
         .keys()
-        .all(|key| ["jsonrpc", "id", "method", "params"].contains(&key.as_str()))
+        .all(|key| ["jsonrpc", "method", "params"].contains(&key.as_str()))
     {
-        return Err(invalid());
+        return Err(invalid(id));
     }
     let Some(Value::String(method)) = object.remove("method") else {
-        return Err(invalid());
+        return Err(invalid(id));
     };
     let params = match object.remove("params") {
         None => json!({}),
         Some(params @ Value::Object(_)) => params,
-        Some(_) => return Err(invalid()),
+        Some(_) => return Err(invalid(id)),
     };
-    match object.remove("id") {
+    match id {
         None => Ok(Message::Notification { method, params }),
         Some(id) if valid_id(&id) => Ok(Message::Request { id, method, params }),
-        Some(_) => Err(invalid()),
+        Some(_) => Err(invalid(None)),
     }
 }
 
@@ -180,6 +197,13 @@ pub fn success(id: Value, result: Value) -> Value {
 #[must_use]
 pub fn failure(id: Value, error: &RpcError) -> Value {
     message([("id", id), ("error", error.to_value())])
+}
+
+pub(crate) fn request_failure(id: Option<Value>, error: &RpcError) -> Value {
+    match id {
+        Some(id) => failure(id, error),
+        None => message([("error", error.to_value())]),
+    }
 }
 
 /// A notification.

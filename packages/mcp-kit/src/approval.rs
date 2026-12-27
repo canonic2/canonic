@@ -209,18 +209,33 @@ impl Approvals {
 
     /// Lets the tool of an approved call ask its own questions: a retry that
     /// carries the state of `interim` then runs the tool again.
+    /// Use [`Self::keep_continuation`] to check that the state was retained.
     pub fn continued(
         &self,
         context: &RequestContext,
         call: &ToolCall,
         interim: &crate::InputRequiredResult,
     ) {
-        if let Some(state) = interim.as_value()["requestState"].as_str() {
-            let call = Call::new(context, &call.name, &call.arguments);
-            let bytes = crate::pending::measure(&call.arguments);
-            self.0
-                .keep(state.to_owned(), Question::Continued(call), bytes);
-        }
+        let _ = self.keep_continuation(context, call, interim);
+    }
+
+    /// Retains an approved handler's retry state. Returns false if the state is
+    /// already taken or the store is full or closed. Withhold the interim reply
+    /// in that case. A result without state needs no entry.
+    #[must_use]
+    pub fn keep_continuation(
+        &self,
+        context: &RequestContext,
+        call: &ToolCall,
+        interim: &crate::InputRequiredResult,
+    ) -> bool {
+        let Some(state) = interim.as_value()["requestState"].as_str() else {
+            return true;
+        };
+        let call = Call::new(context, &call.name, &call.arguments);
+        let bytes = crate::pending::measure(&call.arguments);
+        self.0
+            .keep(state.to_owned(), Question::Continued(call), bytes)
     }
 }
 

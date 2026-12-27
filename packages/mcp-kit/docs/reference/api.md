@@ -52,6 +52,7 @@
 | Report progress | `stdio::Context::progress`, `Context::progress_reporter`, `stdio::ProgressReporter` |
 | Ask the host's user | `stdio::Outcome::Confirm` with `stdio::Confirm`; `Decision` |
 | Ask on a modern request | `RequestContext::confirmation`, `Outcome::InputRequired`, consumer-owned state validation and `confirmation_decision` |
+| Request a retry without questions | `RequestContext::state_only`, `Outcome::InputRequired`, [retry state](../guides/session.md#rules-you-take-on) |
 | Let configuration choose which tools ask | `Tool::with_approval`, `ToolApproval`, `Catalog::with_approvals`, `Approval`, `ApprovalError`, `Catalog::asks`, `Catalog::driver_asks`; see [configured approvals](../guides/confirmation.md#let-configuration-choose-which-tools-ask) |
 | Ask before tools on your own transport | `approval::message`, `approval::refused`, `Approvals::check`, `Approvals::continued`, `approval::Step` |
 | Keep connection-owned modern questions | `pending::Store`, `pending::Call`, `pending::state`, `pending::measure` |

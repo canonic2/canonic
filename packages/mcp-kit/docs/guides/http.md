@@ -159,9 +159,9 @@ finishes. `serve` returns once every connection has closed.
 
 | Status | When |
 | --- | --- |
-| `200` | A reply, including ordinary JSON-RPC errors such as `-32602` and deadlines |
+| `200` | A reply, including invalid method arguments (`-32602`) and deadlines |
 | `202` | A notification |
-| `400` | A header mismatch (`-32020`), a malformed message, conflicting framing, or a malformed bearer token |
+| `400` | Missing or mistyped protocol version or client capabilities in `_meta` (`-32602`), a header mismatch (`-32020`), a malformed message, conflicting framing, or a malformed bearer token |
 | `401` | With authorization: a missing, invalid, foreign or expired token |
 | `403` | An `Origin` outside the allowlist, or with authorization a missing scope |
 | `404` | Another path, or an unknown method (`-32601`) |
@@ -173,8 +173,10 @@ finishes. `serve` returns once every connection has closed.
 | `501` / `505` | `Transfer-Encoding` / an HTTP version other than 1.1 |
 | `503` | More connections than `max_connections`, or a token verifier that could not decide |
 
-A legacy client that sends `initialize` gets `400`: the server speaks only the
-modern revision.
+The MCP endpoint checks `Origin` before rejecting unsupported methods. A
+disallowed origin gets `403` even for GET or DELETE. JSON-RPC errors echo a
+readable request ID and omit `id` when the server cannot read one. A legacy
+client that sends `initialize` gets `400` because HTTP uses the modern revision.
 
 ## Use your own HTTP server
 

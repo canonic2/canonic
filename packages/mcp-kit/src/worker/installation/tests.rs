@@ -147,7 +147,8 @@ fn publication_selects_a_newer_version_and_keeps_a_leased_image() {
     let fixture = Fixture::new();
     canonic_process_kit::endpoint::prepare_directory(fixture.0.join(STORE)).unwrap();
     let old = fixture.image("1.2.0");
-    let new = fixture.image("1.2.1");
+    let mut new = fixture.image("1.2.1");
+    new.wire = 3;
     let lease = hold_image(&old).unwrap();
     let receipt = receipt_path(&new.anchor);
     let bytes = wire::encode(&new, RECEIPT_BYTES).unwrap();
@@ -156,6 +157,8 @@ fn publication_selects_a_newer_version_and_keeps_a_leased_image() {
         .commit(&receipt)
         .unwrap();
 
+    // Discovery exposes a version mismatch so the caller can request a restart.
+    assert!(read(&old.anchor, STORE, EXECUTABLE).is_err());
     let selected = read_newer(&old.anchor, STORE, EXECUTABLE, &old.build).unwrap();
     assert_eq!(selected.as_ref(), Some(&new));
     assert!(

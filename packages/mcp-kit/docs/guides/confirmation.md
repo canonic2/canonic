@@ -97,8 +97,14 @@ when the connection ends. A client without form elicitation gets an error
 result and nothing runs. That result says the configuration can let the tool
 run without asking.
 
+If an approved handler requests another round, give each open call a unique
+state using `pending::state`. This also applies to state-only retries. A
+collision or full store returns an internal error after the handler ran.
+Check the effects of the call before attempting it again.
+
 Servers with their own transport build the same behavior from `approval::message`,
-`approval::refused`, `Approvals::check` and `Catalog::driver_asks`.
+`approval::refused`, `Approvals::check` and `Catalog::driver_asks`. Check
+`Approvals::keep_continuation` before publishing the handler's interim result.
 
 Client capability declarations do not prove that the prompt is visible. The
 driver relies on the live pending request and connection, and stops waiting on

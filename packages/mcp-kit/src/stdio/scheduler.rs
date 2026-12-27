@@ -1373,10 +1373,16 @@ fn gated_call<H: Handler>(
         return reply;
     }
     let outcome = binding.call(handler, Request::Tool(call.clone()), context);
-    match &outcome {
-        Outcome::PendingInput(pending) => gate.continued(protocol, call, pending.result()),
-        Outcome::InputRequired(interim) => gate.continued(protocol, call, interim),
-        _ => {}
+    let interim = match &outcome {
+        Outcome::PendingInput(pending) => pending.result(),
+        Outcome::InputRequired(interim) => interim,
+        _ => return outcome,
+    };
+    if !gate.keep_continuation(protocol, call, interim) {
+        return Outcome::Method(Err(RpcError::new(
+            rpc::INTERNAL_ERROR,
+            "Cannot retain approved retry state. Check the tool's effects before calling it again.",
+        )));
     }
     outcome
 }

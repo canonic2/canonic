@@ -23,6 +23,7 @@ pub const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 /// Reserved optional client identity key.
 pub const CLIENT_KEY: &str = "io.modelcontextprotocol/clientInfo";
 const SERVER_KEY: &str = "io.modelcontextprotocol/serverInfo";
+const MAX_STATE_BYTES: usize = 65_536;
 
 mod sealed {
     pub trait Payload {}
@@ -340,7 +341,7 @@ impl RequestContext {
             .map(|state| {
                 state
                     .as_str()
-                    .filter(|s| s.len() <= 65536)
+                    .filter(|s| s.len() <= MAX_STATE_BYTES)
                     .map(str::to_owned)
                     .ok_or_else(|| invalid("Invalid requestState"))
             })
@@ -428,18 +429,30 @@ impl RequestContext {
         message: &str,
         state: &str,
     ) -> Result<InputRequiredResult, RpcError> {
-        if !input_method(&self.method) {
-            return Err(invalid("Operation cannot request input"));
-        }
+        self.require_input_method()?;
         self.require_form()?;
-        if state.len() > 65536 {
-            return Err(invalid("Invalid requestState"));
-        }
+        check_state(state)?;
         let value = json!({"resultType":"input_required","inputRequests":{"confirmation":{"method":"elicitation/create","params":{"mode":"form","message":message,"requestedSchema":{"type":"object","properties":{}}}}},"requestState":state});
         bounded(&value, 1024 * 1024, 32)?;
         Ok(InputRequiredResult {
             value,
-            requests: None,
+            kind: InputKind::Confirmation,
+        })
+    }
+
+    /// Asks the client to retry with opaque state, without requesting user input.
+    /// Authenticate state that affects behavior and allow for an immediate retry.
+    /// With configured approvals use a distinct state for each open call, for
+    /// example one from [`crate::pending::state`].
+    ///
+    /// # Errors
+    /// Refuses ineligible operations and state above 65,536 UTF-8 bytes.
+    pub fn state_only(&self, state: &str) -> Result<InputRequiredResult, RpcError> {
+        self.require_input_method()?;
+        check_state(state)?;
+        Ok(InputRequiredResult {
+            value: json!({"resultType":"input_required","requestState":state}),
+            kind: InputKind::StateOnly,
         })
     }
 
@@ -452,21 +465,17 @@ impl RequestContext {
         requests: crate::elicitation::Requests,
         state: Option<&str>,
     ) -> Result<InputRequiredResult, RpcError> {
-        if !input_method(&self.method) {
-            return Err(invalid("Operation cannot request input"));
-        }
+        self.require_input_method()?;
         requests.require_capabilities(&self.capabilities)?;
         let mut value = json!({"resultType":"input_required","inputRequests":requests.as_value()});
         if let Some(state) = state {
-            if state.len() > 65536 {
-                return Err(invalid("Invalid requestState"));
-            }
+            check_state(state)?;
             value["requestState"] = json!(state);
         }
         bounded(&value, 1024 * 1024, 32)?;
         Ok(InputRequiredResult {
             value,
-            requests: Some(requests),
+            kind: InputKind::Elicitation(requests),
         })
     }
 
@@ -481,6 +490,17 @@ impl RequestContext {
     ) -> Result<std::collections::BTreeMap<String, crate::elicitation::Response>, RpcError> {
         requests.require_capabilities(&self.capabilities)?;
         requests.answers(self.input_responses.as_ref().unwrap_or(&json!({})))
+    }
+
+    fn require_input_method(&self) -> Result<(), RpcError> {
+        if matches!(
+            self.method.as_str(),
+            "tools/call" | "resources/read" | "prompts/get"
+        ) {
+            Ok(())
+        } else {
+            Err(invalid("Operation cannot request input"))
+        }
     }
 
     pub(crate) fn require_form(&self) -> Result<(), RpcError> {
@@ -679,7 +699,7 @@ impl RequestContext {
     }
 
     /// Encodes an input-required reply with this request's server identity.
-    /// This checks the operation and current form capability; workflow state
+    /// This checks the operation and any required input capabilities. Workflow state
     /// integrity, authorization and revocation remain the consumer's responsibility.
     ///
     /// # Errors
@@ -710,13 +730,13 @@ impl RequestContext {
     }
 
     pub(crate) fn interim(&self, result: &InputRequiredResult) -> Result<Value, RpcError> {
-        if !input_method(&self.method) {
-            return Err(invalid("Operation cannot request input"));
-        }
-        if let Some(requests) = &result.requests {
-            requests.require_capabilities(&self.capabilities)?;
-        } else {
-            self.require_form()?;
+        self.require_input_method()?;
+        match &result.kind {
+            InputKind::Elicitation(requests) => {
+                requests.require_capabilities(&self.capabilities)?;
+            }
+            InputKind::Confirmation => self.require_form()?,
+            InputKind::StateOnly => {}
         }
         let mut value = result.value.clone();
         value["_meta"] = json!({SERVER_KEY:self.server.as_ref()});
@@ -743,8 +763,11 @@ impl RequestContext {
     }
 }
 
-fn input_method(method: &str) -> bool {
-    ["tools/call", "resources/read", "prompts/get"].contains(&method)
+fn check_state(state: &str) -> Result<(), RpcError> {
+    if state.len() > MAX_STATE_BYTES {
+        return Err(invalid("Invalid requestState"));
+    }
+    Ok(())
 }
 
 pub(crate) fn unavailable_method(method: &str) -> bool {
@@ -779,7 +802,14 @@ pub(crate) fn removed_notification(method: &str) -> bool {
 pub struct InputRequiredResult {
     value: Value,
     #[serde(skip)]
-    requests: Option<crate::elicitation::Requests>,
+    kind: InputKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum InputKind {
+    Confirmation,
+    Elicitation(crate::elicitation::Requests),
+    StateOnly,
 }
 
 impl InputRequiredResult {

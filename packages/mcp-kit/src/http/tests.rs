@@ -65,7 +65,7 @@ fn admitted(exchange: Exchange) -> Admitted {
 }
 
 #[test]
-fn path_and_method_are_checked_before_anything_else() {
+fn endpoint_refuses_unknown_paths_and_unsupported_methods() {
     let endpoint = endpoint();
     let head = |method, target| RequestHead {
         method,
@@ -94,6 +94,18 @@ fn path_and_method_are_checked_before_anything_else() {
 
 #[test]
 fn origin_is_refused_unless_absent_or_allowed() {
+    for method in ["GET", "DELETE", "POST"] {
+        let response = endpoint()
+            .check_head(&RequestHead {
+                method,
+                target: "/mcp",
+                headers: &[("Origin", b"https://other.example.com")],
+            })
+            .unwrap_err();
+        assert_eq!(response.status, 403, "{method}");
+        let reply: Value = serde_json::from_slice(&response.body).unwrap();
+        assert!(reply.get("id").is_none());
+    }
     let request = body(json!(1), "tools/list", json!({}));
     let allowed = headers("tools/list", &[("Origin", b"https://app.example.com")]);
     assert!(matches!(receive(&allowed, &request), Exchange::Request(_)));
@@ -187,8 +199,17 @@ fn body_size_framing_and_message_shape_are_refused_without_an_id() {
             unreachable!()
         };
         let reply: Value = serde_json::from_slice(&response.body).unwrap();
-        assert_eq!(reply["id"], Value::Null);
+        assert!(reply.get("id").is_none());
     }
+    let Exchange::Respond(response) = receive(
+        &fields,
+        br#"{"jsonrpc":"2.0","method":"tools/list","params":false,"id":"known"}"#,
+    ) else {
+        panic!("invalid envelope")
+    };
+    let reply: Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(reply["id"], "known");
+    assert_eq!(reply["error"]["code"], rpc::INVALID_REQUEST);
 }
 
 #[test]
@@ -248,8 +269,8 @@ fn protocol_version_header_must_name_the_modern_revision_and_match_the_body() {
     let fields = headers("initialize", &[]);
     assert_eq!(
         refusal(&receive(&fields, initialize)),
-        (400, Some(-32020)),
-        "a legacy body has no modern version to match"
+        (400, Some(-32602)),
+        "a legacy body lacks required metadata"
     );
     let mut other = serde_json::from_slice::<Value>(&request).unwrap();
     other["params"]["_meta"][modern::VERSION_KEY] = json!("2026-01-01");
@@ -258,6 +279,27 @@ fn protocol_version_header_must_name_the_modern_revision_and_match_the_body() {
         refusal(&receive(&headers("tools/list", &[]), &other)),
         (400, Some(-32020))
     );
+}
+
+#[test]
+fn missing_or_mistyped_required_metadata_is_a_bad_request() {
+    let fields = headers("tools/list", &[]);
+    for meta in [
+        json!({modern::VERSION_KEY:modern::PROTOCOL_VERSION}),
+        json!({modern::CAPABILITIES_KEY:{}}),
+        json!({modern::VERSION_KEY:modern::PROTOCOL_VERSION, modern::CAPABILITIES_KEY:"invalid"}),
+        json!({modern::VERSION_KEY:1, modern::CAPABILITIES_KEY:{}}),
+    ] {
+        let message = rpc::request(json!(42), "tools/list", json!({"_meta":meta}));
+        let Exchange::Respond(response) = receive(&fields, &serde_json::to_vec(&message).unwrap())
+        else {
+            panic!("missing required field")
+        };
+        assert_eq!(response.status, 400);
+        let reply: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(reply["id"], 42);
+        assert_eq!(reply["error"]["code"], rpc::INVALID_PARAMS);
+    }
 }
 
 #[test]

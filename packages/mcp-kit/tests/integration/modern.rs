@@ -252,6 +252,46 @@ fn reserved_extension_registration_is_refused_before_driver_input() {
 }
 
 #[test]
+fn state_only_retry_finishes_the_call_and_round_trips_without_elicitation() {
+    use crate::fixture::{self, Host, Script};
+    use canonic_mcp_kit::stdio::{Options, Outcome};
+    let mut options = Options::default();
+    options.session.modern = Some(ModernOptions::new(ServerInfo::new("acme", "1")));
+    options.session.legacy_protocols = false;
+    let script = Script::new(|_, context| {
+        let ctx = context.request_context().unwrap();
+        match ctx.request_state.as_deref() {
+            None => Outcome::InputRequired(ctx.state_only("next").unwrap()),
+            Some("next") => Outcome::Tool(canonic_mcp_kit::ToolResult::success(vec![])),
+            Some(_) => panic!("unexpected state"),
+        }
+    });
+    let host = Host::start_with(Arc::new(script), fixture::catalog(), options);
+    let mut params = json!({"name":"acme_echo","_meta":{
+        modern::VERSION_KEY:modern::PROTOCOL_VERSION,modern::CAPABILITIES_KEY:{}
+    }});
+    host.send(&rpc::request(json!(1), "tools/call", params.clone()));
+    let reply = host.recv();
+    assert_eq!(reply["id"], 1);
+    let result = &reply["result"];
+    assert_eq!(result["resultType"], "input_required");
+    assert_eq!(
+        result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "acme"
+    );
+    assert_eq!(result["requestState"], "next");
+    for key in ["inputRequests", "ttlMs", "cacheScope"] {
+        assert!(result.get(key).is_none());
+    }
+    params["requestState"] = result["requestState"].clone();
+    host.send(&rpc::request(json!(2), "tools/call", params));
+    let reply = host.recv();
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"]["resultType"], "complete");
+    host.finish().0.unwrap();
+}
+
+#[test]
 fn modern_conformance_driver_errors_and_unavailable_methods_match_core() {
     use crate::fixture::{Host, Script};
     use canonic_mcp_kit::stdio::{Options, Outcome, Request};

@@ -507,12 +507,12 @@ fn json_requests_reply_with_their_own_ids_and_statuses() {
         (mismatch.status, mismatch.json()["error"]["code"].clone()),
         (400, json!(-32020))
     );
-    // Invalid body metadata (step 9) is refused before parameter headers (step 13).
+    // The core checks nested capabilities before tool parameter headers.
     let invalid = server.exchange(&post(
         "tools/call",
         &json!(10),
         json!({"name":"acme_echo","arguments":{"text":"hi"},
-            "_meta":{"io.modelcontextprotocol/clientCapabilities":"invalid"}}),
+            "_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":[]}}}),
         "",
     ));
     assert_eq!(
@@ -630,6 +630,10 @@ fn http_subset_refuses_what_it_does_not_serve() {
     let server = Server::start(http(), None);
     let status = |request: &[u8]| server.exchange(request).status;
     assert_eq!(status(b"POST /mcp HTTP/1.0\r\n\r\n"), 505);
+    assert_eq!(
+        status(b"POST /mcp HTTP/1.1\r\nOrigin: https://other.example.com\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        403
+    );
     assert_eq!(
         status(b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"),
         501
