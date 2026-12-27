@@ -402,7 +402,7 @@ const COMPLETION: [Scenario; 30] = [
     live!("menu-light", 28),
     live!("alias", 29),
 ];
-const PICKER: [Scenario; 20] = [
+const PICKER: [Scenario; 23] = [
     live!("main", 0),
     live!("details", 1),
     live!("disabled", 2),
@@ -419,6 +419,9 @@ const PICKER: [Scenario; 20] = [
     live!("error", 13),
     live!("maximum", 14),
     live!("minimum", 15),
+    live!("review-change", 16),
+    live!("color-fallbacks", 17),
+    live!("styles", 18),
     live!(
         "inline",
         0,

@@ -116,7 +116,7 @@ fn rule(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, p: Presentat
                         .saturating_sub(cells(right.width() + usize::from(!right.is_empty()))),
                     p.symbols,
                 ),
-                p.accent(),
+                p.heading(),
             ),
             right: Line::styled(right, p.muted()),
             glyph: if p.symbols == Symbols::Ascii {
@@ -124,7 +124,7 @@ fn rule(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, p: Presentat
             } else {
                 '─'
             },
-            style: p.accent(),
+            style: p.message_line(),
         },
         area,
     );
@@ -246,7 +246,7 @@ impl TreeBrowser {
     fn row_line(&self, row: &Row, width: u16, p: Presentation) -> Line<'static> {
         let selected = row.key.is_some() && row.key == self.cursor;
         let style = if selected && self.focused {
-            p.surface()
+            p.selection()
         } else if selected {
             p.muted().add_modifier(Modifier::UNDERLINED)
         } else {
@@ -306,8 +306,13 @@ impl TreeBrowser {
         } else if !row.text.is_empty() {
             prefix.push_str(symbol(p, "· ", ". "));
         }
-        if selected && !self.focused {
+        if selected && self.focused {
+            prefix = format!("{}{prefix}", p.symbols.cursor());
+            name_style = name_style.add_modifier(Modifier::BOLD);
+        } else if selected {
             prefix = format!(">{prefix}");
+        } else {
+            prefix.insert(0, ' ');
         }
         let available = width.saturating_sub(cells(prefix.width()));
         let status_width = if available >= 18 {
@@ -322,7 +327,14 @@ impl TreeBrowser {
         let gap = usize::from(name_width).saturating_sub(name.width());
         let status = elide(&clean(&status, 65536, false), status_width, p.symbols);
         Line::from(vec![
-            Span::styled(prefix, p.muted()),
+            Span::styled(
+                prefix,
+                if selected && self.focused {
+                    p.cursor()
+                } else {
+                    p.muted()
+                },
+            ),
             Span::styled(name, name_style),
             Span::raw(" ".repeat(gap + usize::from(status_width > 0))),
             Span::styled(status, status_style),

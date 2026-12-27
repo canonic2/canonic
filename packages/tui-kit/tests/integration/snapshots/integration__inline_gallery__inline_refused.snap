@@ -14,13 +14,13 @@ To send each user's timezone with the d⋯
   src/digest/settings.ts  +6 -2
   src/digest/schedule.ts  +3 -1
  ▸ details  diff · 2 files · +9 -3
- 1 Allow once
+› 1 Allow once
     this edit
- 2 Allow for this session
+  2 Allow for this session
     edits in src/digest/
- 3 Deny
+  3 Deny
     acme is told no
- 4 Skip
+  4 Skip
     acme goes on without it
 ! host plan changed; retry explicitly
 ──────────────────── nothing allowed yet

@@ -213,22 +213,31 @@ impl Chat {
                     ..Ink::default()
                 },
             ));
-            for text in self.welcome.recent.clone() {
+            if !self.welcome.recent.is_empty() {
+                self.own_row(Row::plain(Anchor::default(), String::new(), Ink::default()));
                 self.own_row(Row::plain(
                     Anchor::default(),
-                    format!("  {text}"),
+                    "Recent sessions".into(),
                     Ink {
-                        muted: true,
+                        bold: true,
                         ..Ink::default()
                     },
                 ));
             }
+            for text in self.welcome.recent.clone() {
+                self.own_row(Row::plain(
+                    Anchor::default(),
+                    format!("  {text}"),
+                    Ink::default(),
+                ));
+            }
             if !self.welcome.suggestions.is_empty() {
+                self.own_row(Row::plain(Anchor::default(), String::new(), Ink::default()));
                 self.own_row(Row::plain(
                     Anchor::default(),
                     "Suggested · from host".into(),
                     Ink {
-                        muted: true,
+                        bold: true,
                         ..Ink::default()
                     },
                 ));
@@ -376,7 +385,7 @@ impl Chat {
                     composer.width,
                     composer.height.saturating_sub(2),
                 ),
-                theme.muted().add_modifier(Modifier::DIM),
+                theme.muted(),
             );
         }
         let hint = self.focus_hint(hints.width);
@@ -495,7 +504,7 @@ impl Chat {
             connection_area,
         );
         frame.render_widget(
-            Paragraph::new(alphabet(hint, theme)).style(theme.muted()),
+            Paragraph::new(crate::ui::hints(&alphabet(hint, theme), theme)),
             hint_area,
         );
     }
@@ -716,9 +725,9 @@ impl Chat {
         let reversed_head = selected && tool && theme.colors == ColorMode::NoColor && row.header;
         let prefix = if selected && !(tool && theme.colors == ColorMode::NoColor) {
             if row.prefix.starts_with("  ") {
-                format!("▌{}", &row.prefix[1..])
+                format!("{}{}", theme.symbols.cursor(), &row.prefix[1..])
             } else {
-                "▌".into()
+                theme.symbols.cursor().into()
             }
         } else {
             row.prefix.clone()

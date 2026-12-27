@@ -8,7 +8,7 @@ use crate::{
         Output,
         view::{Role, output_line},
     },
-    ui::Rule,
+    ui::{ChoiceRow, Rule},
 };
 use ratatui::{
     Frame,
@@ -45,11 +45,11 @@ fn rule(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, p: Presentat
                     )),
                     p.symbols,
                 ),
-                p.accent(),
+                p.heading(),
             ),
             right: Line::styled(right.to_owned(), p.muted()),
             glyph: glyph(p, "─", "-").chars().next().unwrap_or('-'),
-            style: p.accent(),
+            style: p.message_line(),
         },
         area,
     );
@@ -148,7 +148,7 @@ impl PermissionReview {
         size(
             5 + self.request.resources.len().min(4)
                 + usize::from(self.request.resources.len() > 4)
-                + self.request.choices.len() * if width < 50 && !self.details { 2 } else { 1 }
+                + self.request.choices.len() * if width < 60 && !self.details { 2 } else { 1 }
                 + usize::from(self.details) * 6
                 + usize::from(!self.notice.is_empty()),
         )
@@ -311,7 +311,7 @@ impl PermissionReview {
         if area.is_empty() {
             return;
         }
-        let narrow = area.width < 50;
+        let narrow = area.width < 60;
         let per = if narrow && !self.details { 2 } else { 1 };
         let choice_rows =
             (size(self.request.choices.len()) * per).min(area.height.saturating_sub(1).max(1));
@@ -469,12 +469,8 @@ impl PermissionReview {
                     p.selection()
                 } else {
                     match row.role {
-                        Role::Add => p
-                            .tokens()
-                            .success
-                            .map_or(p.base(), |color| p.base().fg(color))
-                            .add_modifier(Modifier::BOLD),
-                        Role::Delete => p.error(),
+                        Role::Add => p.diff_line(true),
+                        Role::Delete => p.diff_line(false),
                         Role::Info => p.info(),
                         _ => p.muted(),
                     }
@@ -499,7 +495,7 @@ impl PermissionReview {
         self.choice_offset = self
             .choice_offset
             .min(self.request.choices.len().saturating_sub(viewport));
-        let mut lines = vec![];
+        let mut rows = vec![];
         for (i, c) in self
             .request
             .choices
@@ -508,50 +504,28 @@ impl PermissionReview {
             .skip(self.choice_offset)
             .take(viewport)
         {
-            let selected = self.cursor == Some(i + 1);
-            let style = if selected {
-                p.selection()
-            } else if self.locked() || c.disabled.is_some() || self.state == State::Sending {
+            let ink = if self.locked() || c.disabled.is_some() || self.state == State::Sending {
                 p.disabled()
             } else if c.destructive {
                 p.error()
             } else {
                 p.base()
             };
-            let marker = if selected && p.symbols == Symbols::Ascii {
-                ">"
-            } else {
-                " "
+            let choice = ChoiceRow {
+                marker: (i + 1).to_string(),
+                marked: false,
+                active: self.cursor == Some(i + 1),
+                label: clean(&c.label, 4096, false),
+                detail: if area.width < 60 && self.details && c.disabled.is_none() {
+                    String::new()
+                } else {
+                    clean(c.disabled.as_ref().unwrap_or(&c.detail), 4096, false)
+                },
+                ink,
             };
-            let detail = c.disabled.as_ref().unwrap_or(&c.detail);
-            let label = clean(&c.label, 4096, false);
-            let right = if area.width >= 50 {
-                format!("  {}", clean(detail, 4096, false))
-            } else {
-                String::new()
-            };
-            lines.push(Line::styled(
-                elide(
-                    &format!("{marker}{} {label}{right}", i + 1),
-                    area.width,
-                    p.symbols,
-                ),
-                style,
-            ));
-            if per == 2 {
-                lines.push(Line::styled(
-                    format!(
-                        "    {}",
-                        elide(
-                            &clean(detail, 4096, false),
-                            area.width.saturating_sub(4),
-                            p.symbols
-                        )
-                    ),
-                    if selected { style } else { p.muted() },
-                ));
-            }
+            rows.push(choice);
         }
+        let mut lines = ChoiceRow::render(rows, p, area.width, per == 2);
         let omitted = self
             .request
             .choices

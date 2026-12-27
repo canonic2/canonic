@@ -12,13 +12,13 @@ edit 2 files ────────────────── run #276
 Edit 2 files in src/digest/
 ⋯ resources/reason in details
  ▸ details  diff · 2 files · +9 -3
- 1 Allow once
+› 1 Allow once
     this edit
- 2 Allow for this session
+  2 Allow for this session
     edits in src/digest/
- 3 Deny
+  3 Deny
     acme is told no
- 4 Skip
+  4 Skip
     acme goes on without it
 ──────────────────── nothing allowed yet
 

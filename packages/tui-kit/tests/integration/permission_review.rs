@@ -43,6 +43,22 @@ fn request() -> Request {
         default: None,
     }
 }
+#[test]
+fn permission_scope_prioritizes_the_label_and_hides_secondary_text_during_inspection() {
+    let mut data = request();
+    let label = "Always allow edits to this workspace";
+    data.choices[1].label = label.into();
+    let mut review = PermissionReview::new(data).expect("valid test fixture");
+    let wide = draw(&mut review, 100, 24, Presentation::default());
+    assert!(wide.contains(label) && wide.contains("this edit"), "{wide}");
+    press(&mut review, KeyCode::Tab);
+    let narrow = draw(&mut review, 40, 24, Presentation::default());
+    assert!(
+        narrow.contains("Allow once") && !narrow.contains("this edit"),
+        "{narrow}"
+    );
+}
+
 fn key(code: KeyCode) -> Event {
     Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
 }

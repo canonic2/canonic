@@ -8,7 +8,7 @@ sessions ───────────────────────�
 pinned
    Digest timezone             acme-api #281       3 files changed             done           20:01
 recent
- ● Search reindex              acme-api #281       3 files changed             needs you      now
+›● Search reindex              acme-api #281       3 files changed             needs you      now
    Stuck retries               acme-worker #88     run grep 409 logs/worker.l⋯ working        3m
  └ try backoff                 acme-worker #88     3 files changed                            1h
    Webhook docs                acme-worker #88     3 files changed                            2h

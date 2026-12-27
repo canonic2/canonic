@@ -1,1 +1,3 @@
 design/**/*.pdf binary
+# The gallery compares these generated grids byte for byte.
+tests/fixtures/rendered/*.json text eol=lf

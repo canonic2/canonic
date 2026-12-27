@@ -234,7 +234,7 @@ fn chrome<B>(
         frame.render_widget(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(p.accent()),
+                .border_style(p.message_line()),
             area,
         );
         if p.symbols == Symbols::Ascii {
@@ -299,7 +299,7 @@ fn chrome<B>(
             left: title,
             right: Line::from(Span::styled(scope, p.muted())),
             glyph: p.symbols.rule(),
-            style: p.accent(),
+            style: p.message_line(),
         },
         Rect::new(columns.x, area.y, columns.width, 1),
     );
@@ -315,9 +315,9 @@ fn chrome<B>(
     frame.render_widget(
         Rule {
             left: Line::default(),
-            right: Line::from(Span::styled(footer, p.muted())),
+            right: crate::ui::hints(footer, p),
             glyph: p.symbols.rule(),
-            style: p.accent(),
+            style: p.message_line(),
         },
         Rect::new(columns.x, area.bottom() - 1, columns.width, 1),
     );

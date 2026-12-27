@@ -54,9 +54,14 @@ fn profiles_preserve_text_and_use_tint_or_reverse_without_side_borders() {
             let buffer = terminal.backend().buffer();
             assert_eq!(buffer[(0, 0)].fg, p.tokens().accent.unwrap_or(Color::Reset));
             assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+            assert_eq!(buffer[(10, 0)].fg, p.tokens().line.unwrap_or(Color::Reset));
             assert_eq!(
-                buffer[(10, 0)].fg,
-                p.tokens().accent.unwrap_or(Color::Reset)
+                buffer[(39, 1)].bg,
+                p.tokens().surface.unwrap_or(Color::Reset)
+            );
+            assert_eq!(
+                buffer[(0, 1)].fg != Color::Reset,
+                p.tokens().surface.is_some()
             );
             assert_eq!(buffer[(0, 1)].symbol(), "f");
             assert_eq!(buffer[(0, 2)].symbol(), "s");

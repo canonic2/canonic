@@ -4,33 +4,33 @@ expression: "super::components::dump(terminal.backend().buffer())"
 ---
 Canonic TUI · Component gallery
 
+you · 00:40
+  so what's left on #276 after the server side?
 
-acme · 00:40 · 38s
-  read     src/digest/settings.ts ↗
-  search   "X-Timezone" · 4 matches in 3 files
+acme · 00:40 · 38s · No changes
+  Both digest calls still use UTC. The server stores a time zone, but the app never sends it.
 
-  What's left
-
-  The server already stores the timezone, but the app never sends it, so both digests go out at 09:
-  00 UTC. Profile sync already sends X-Timezone; the digest calls should too.
-
-  · send the header on both digest calls, as in the profile client ↗
-  · drop the old offset table: zone names are enough
-  · add a test for each call
+  1. Send X-Timezone on both calls.
+  2. Test each call in local time.
 
   ts · src/profile/api.ts · 168 ────────────────────────────────────────────────────────────────────
   headers: {
     'X-Timezone': user.timezone, // the digest calls skip this
   },
 
-  call           timezone  tests
-  ─────────────  ────────  ─────
-  profile sync   yes           4
-  daily digest   no            –
-  weekly digest  no            –
+  read     src/profile/api.ts ↗ · line 168
+  read     src/digest/settings.ts ↗ · checked
+  ✓ done · 38s · No changes
 
-  Add the header to both digest calls.
-  ✓ done · 38s
+
+
+
+
+
+
+
+
+
 
 
 ready

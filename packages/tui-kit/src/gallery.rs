@@ -76,6 +76,9 @@ pub struct Cli {
     /// into this folder without opening a terminal. `auto` colors export as truecolor.
     #[arg(long, value_name = "DIR", conflicts_with_all = ["list", "inline", "component"])]
     pub export: Option<PathBuf>,
+    /// Write the visual regression gallery in every supported presentation.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["export", "list", "inline", "component", "ascii", "light", "colors"])]
+    pub export_presets: Option<PathBuf>,
     /// Exported frame width in terminal columns.
     #[arg(long, default_value_t = 100, requires = "export", value_parser = clap::value_parser!(u16).range(1..=1000))]
     pub columns: u16,
@@ -958,7 +961,8 @@ impl Gallery {
         ])
         .areas(area);
         frame.render_widget(
-            Paragraph::new("Canonic TUI · Component gallery").style(self.theme.heading()),
+            Paragraph::new("Canonic TUI · Component gallery")
+                .style(self.theme.heading().patch(self.theme.accent())),
             header,
         );
         self.render_body(frame, body);
@@ -1077,6 +1081,9 @@ pub fn run(cli: &Cli) -> Result<()> {
             println!("  {} · main view profiles", scenarios::PROFILES.join(" / "));
         }
         return Ok(());
+    }
+    if let Some(dir) = &cli.export_presets {
+        return export::presets::run(dir);
     }
     if let Some(dir) = &cli.export {
         // A file must not depend on the terminal that happened to export it.

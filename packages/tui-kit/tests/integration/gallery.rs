@@ -987,7 +987,7 @@ fn rich_picker_fixtures_isolate_the_host_draft_and_reset_after_confirmation() {
     let draft = gallery.picker_input().to_owned();
     gallery.update(&key(KeyCode::Tab));
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    for _ in 0..16 {
+    for _ in 0..19 {
         terminal.draw(|f| gallery.render(f)).unwrap();
         assert_eq!(gallery.picker_input(), draft);
         gallery.update(&key(KeyCode::F(2)));
@@ -1350,8 +1350,8 @@ fn dialog_arrival_guard_and_caution_scenarios_use_live_public_state() {
 fn dialog_message_label_is_darker_than_the_live_activity_hint() {
     use canonic_tui_kit::ratatui::style::Color;
     for (cycles, faded, live) in [
-        (1, Color::Indexed(240), Color::Indexed(245)),
-        (2, Color::Rgb(94, 96, 100), Color::Rgb(133, 135, 140)),
+        (1, Color::Indexed(247), Color::Indexed(250)),
+        (2, Color::Rgb(145, 161, 180), Color::Rgb(165, 178, 194)),
     ] {
         let mut gallery = Gallery::new();
         gallery.open_scenario(Component::Dialog, "main").unwrap();
@@ -1509,7 +1509,7 @@ try:
         assert time.monotonic()<deadline,'gallery did not exit after Ctrl-C'
         if select.select([master],[],[],0.1)[0]:output+=os.read(master,65536)
     assert child.returncode==0
-    assert re.search(rb'\x1b\[(?:\d+;)*38;2;92;207;214(?:;\d+)*m',output),'explicit RGB accent suppressed by NO_COLOR'
+    assert re.search(rb'\x1b\[(?:\d+;)*38;2;111;228;208(?:;\d+)*m',output),'explicit RGB accent suppressed by NO_COLOR'
     # Exercise restored canonical input; macOS clears its transient PENDIN flag
     # when the next input is processed, before comparing every saved mode.
     os.write(master,b'restored\r')

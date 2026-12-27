@@ -7,7 +7,7 @@ Canonic TUI · Component gallery
 sessions ─────────────────────────────────────────────────────────────────────────── 2 of 8 · loaded
 search ret
 recent
-   Stuck retries               acme-worker #88     run grep 409 logs/worker.l⋯ working        3m
+›  Stuck retries               acme-worker #88     run grep 409 logs/worker.l⋯ working        3m
  └ try backoff                 acme-worker #88     3 files changed                            1h
    'ret' in messages
 ↵ search all sessions for 'ret'

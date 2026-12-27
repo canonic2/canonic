@@ -167,7 +167,7 @@ impl Commands {
                 for x in [used.x, used.right() - 1] {
                     frame.buffer_mut()[(x, y)]
                         .set_symbol(sides[4])
-                        .set_style(view.presentation.accent());
+                        .set_style(view.presentation.base());
                 }
             }
             for (x, y, symbol) in [
@@ -178,7 +178,7 @@ impl Commands {
             ] {
                 frame.buffer_mut()[(x, y)]
                     .set_symbol(symbol)
-                    .set_style(view.presentation.accent());
+                    .set_style(view.presentation.base());
             }
         }
         used
@@ -353,7 +353,7 @@ impl Commands {
                 )),
                 right: Line::from(Span::styled(count, p.muted())),
                 glyph: p.symbols.rule(),
-                style: p.accent(),
+                style: p.message_line(),
             },
             Rect::new(area.x, area.y, area.width, 1),
         );
@@ -398,9 +398,9 @@ impl Commands {
         frame.render_widget(
             Rule {
                 left: Line::default(),
-                right: Line::from(Span::styled(hints.join(p.symbols.separator()), p.muted())),
+                right: crate::ui::hints(&hints.join(p.symbols.separator()), p),
                 glyph: p.symbols.rule(),
-                style: p.accent(),
+                style: p.message_line(),
             },
             Rect::new(area.x, area.bottom() - 1, area.width, 1),
         );
@@ -409,15 +409,7 @@ impl Commands {
         let c = &self.entries[i];
         let active = self.selected == Some(i);
         if active {
-            frame.render_widget(
-                Block::default().style(p.selection()),
-                Rect::new(
-                    area.x.saturating_add(1),
-                    area.y,
-                    area.width.saturating_sub(2),
-                    1,
-                ),
-            );
+            frame.render_widget(Block::default().style(p.selection()), area);
         }
         let style = if c.disabled.is_some() {
             p.disabled()
@@ -447,7 +439,7 @@ impl Commands {
             .max()
             .unwrap_or(0)
             .min(available.saturating_sub(key_width + 2));
-        let mut spans = vec![Span::styled(" ", p.base().bg(Color::Reset))];
+        let mut spans = vec![crate::ui::cursor(p, active)];
         if self.keys {
             self.keys_row(frame, area, i, p, style);
             return;
@@ -474,7 +466,7 @@ impl Commands {
             spans.extend(highlighted(
                 &clip(&c.description, details, p),
                 self.query(),
-                p.muted(),
+                p.detail(active),
             ));
         }
         frame.render_widget(
@@ -534,7 +526,10 @@ impl Commands {
         } else {
             style
         };
-        let mut spans = vec![Span::styled(" ", p.base().bg(Color::Reset)), Span::raw(" ")];
+        let mut spans = vec![
+            crate::ui::cursor(p, self.selected == Some(i)),
+            Span::raw(" "),
+        ];
         let left = clip(&key, key_width, p);
         spans.extend(highlighted(&left, self.query(), key_style));
         spans.push(Span::raw(

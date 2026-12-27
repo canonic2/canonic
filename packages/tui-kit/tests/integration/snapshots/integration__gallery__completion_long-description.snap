@@ -13,7 +13,7 @@ acme · 00:38
 
 commands ──────────────────────────────────────────────────── 34
   /handoff       copy a summary for another age⋯  skill · recent
-  /code-review   Review the current diff for   command · project
+› /code-review   Review the current diff for   command · project
                  correctness, lifecycle
                  ownership and regressions.⋯
   /commit        commit scoped changes after⋯  command · project

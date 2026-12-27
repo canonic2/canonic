@@ -15,7 +15,7 @@ acme · 00:38
 
 
 commands ──────────────────────────── 34
-  /handoff       copy a summary for ano⋯
+› /handoff       copy a summary for ano⋯
   /code-review   review the diff for re⋯
   /commit        commit scoped changes ⋯
   /fix-checks    restore failing checks

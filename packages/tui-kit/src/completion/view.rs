@@ -380,10 +380,15 @@ fn draw_candidate(
     let style = if row.disabled.is_some() {
         p.disabled()
     } else if selected {
-        p.accent().add_modifier(Modifier::BOLD)
+        p.heading()
     } else {
-        p.accent()
+        p.base()
     };
+    if selected && !area.is_empty() {
+        frame.buffer_mut()[(area.x, area.y)]
+            .set_symbol(p.symbols.cursor())
+            .set_style(p.cursor());
+    }
     let indent = area.width.min(2);
     let has_details = area.width >= 30 && area.width.saturating_sub(column) >= 8;
     let marked =
@@ -446,7 +451,8 @@ fn draw_candidate(
                 text.clone()
             };
             frame.render_widget(
-                Paragraph::new(shorten(&text, usize::from(desc_width), p)).style(p.muted()),
+                Paragraph::new(shorten(&text, usize::from(desc_width), p))
+                    .style(p.detail(selected)),
                 Rect::new(
                     area.x + column,
                     area.y + u16::try_from(n).unwrap_or(0),
@@ -457,7 +463,7 @@ fn draw_candidate(
         }
         if show_tag {
             frame.render_widget(
-                Paragraph::new(tag).style(p.muted()),
+                Paragraph::new(tag).style(p.detail(selected)),
                 Rect::new(area.right() - tag_width + 2, area.y, tag_width - 2, 1),
             );
         }

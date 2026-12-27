@@ -5,7 +5,7 @@ use crate::{
     editor::EditorView,
     text::{clean, elide, wrapped},
     theme::{ColorMode, Presentation, Symbols},
-    ui::Rule,
+    ui::{ChoiceRow, Rule},
 };
 use ratatui::{
     Frame,
@@ -67,7 +67,9 @@ impl QuestionForm {
                 } else if minimum {
                     1
                 } else {
-                    q.choices.len() + usize::from(q.other)
+                    (0..q.choices.len() + usize::from(q.other))
+                        .map(|i| answer_rows(q, width, i))
+                        .sum::<usize>()
                 }
         } else {
             (if minimum {
@@ -141,12 +143,12 @@ impl QuestionForm {
         } else if self.stages.len() == 1 {
             String::new()
         } else if area.width < 50 {
-            format!("{}/{}", self.step + 1, self.stages.len())
+            format!("{}/{}", self.step + 1, self.stages.len() + 1)
         } else {
             format!(
                 "{} of {}{}",
                 self.step + 1,
-                self.stages.len(),
+                self.stages.len() + 1,
                 if self.from_review {
                     " · from review"
                 } else {
@@ -255,7 +257,9 @@ impl QuestionForm {
                 Span::styled(
                     clean(&text, 4096, false),
                     if current {
-                        p.accent()
+                        p.focus()
+                    } else if matches!(mark, "✓" | "ok") {
+                        p.success()
                     } else if mark == "!" {
                         p.warning()
                     } else {
@@ -355,19 +359,30 @@ impl QuestionForm {
                 .characters
                 .map_or_else(String::new, |max| format!("{count} of {max}"));
         }
-        self.viewport = usize::from(choices.height).max(1);
-        if s.cursor < self.offset {
-            self.offset = s.cursor;
-        }
-        if s.cursor >= self.offset + self.viewport {
-            self.offset = s.cursor + 1 - self.viewport;
-        }
         let total = q.choices.len() + usize::from(q.other);
-        self.offset = self.offset.min(total.saturating_sub(self.viewport));
-        let lines = (self.offset..total)
+        let height = usize::from(choices.height).max(1);
+        let cost = |i| answer_rows(q, choices.width, i).min(height);
+        self.offset = self.offset.min(s.cursor);
+        let mut used = (self.offset..=s.cursor).map(cost).sum::<usize>();
+        while used > height {
+            used -= cost(self.offset);
+            self.offset += 1;
+        }
+        let mut end = s.cursor + 1;
+        while end < total && used + cost(end) <= height {
+            used += cost(end);
+            end += 1;
+        }
+        while self.offset > 0 && used + cost(self.offset - 1) <= height {
+            self.offset -= 1;
+            used += cost(self.offset);
+        }
+        self.viewport = (end - self.offset).max(1);
+        let rows = (self.offset..total)
             .take(self.viewport)
-            .map(|i| choice_line(q, s, i, choices.width, p, focused))
-            .collect::<Vec<_>>();
+            .map(|i| choice_row(q, s, i, p, focused))
+            .collect();
+        let lines = ChoiceRow::render(rows, p, choices.width, choices.width < 60 && height > 1);
         frame.render_widget(Paragraph::new(lines).style(p.base()), choices);
         let count = if q.kind == Kind::Multiple {
             format!(
@@ -500,7 +515,7 @@ fn rule(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, p: Presentat
                     )),
                     p.symbols,
                 ),
-                p.accent(),
+                p.heading(),
             ),
             right: Line::styled(right.to_owned(), p.muted()),
             glyph: if p.symbols == Symbols::Ascii {
@@ -508,49 +523,46 @@ fn rule(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, p: Presentat
             } else {
                 '─'
             },
-            style: p.info(),
+            style: p.message_line(),
         },
         area,
     );
 }
 
-fn choice_line(
+fn answer_rows(q: &super::Question, width: u16, i: usize) -> usize {
+    let detail = q
+        .choices
+        .get(i)
+        .is_none_or(|c| c.disabled.is_some() || !c.detail.is_empty());
+    1 + usize::from(width < 60 && detail)
+}
+
+fn choice_row(
     q: &super::Question,
     s: &super::Stage,
     i: usize,
-    width: u16,
     p: Presentation,
     focused: bool,
-) -> Line<'static> {
+) -> ChoiceRow {
     let other = i == q.choices.len();
     let choice = q.choices.get(i);
     let selected = s.cursor == i;
     let marked = if other { s.other } else { s.marks.contains(&i) };
     let disabled = choice.is_some_and(|c| c.disabled.is_some());
-    let mark = if p.colors == ColorMode::NoColor || p.symbols == Symbols::Ascii {
-        if disabled {
-            "[-]"
-        } else if marked {
-            "[x]"
-        } else {
-            "[ ]"
-        }
+    let symbol = if q.kind == Kind::Multiple || (disabled && p.boxed_marks()) {
+        p.mark(marked, disabled).to_owned()
     } else if marked {
-        if q.kind == Kind::Multiple {
-            "◉"
-        } else {
-            "✓"
-        }
-    } else if q.kind == Kind::Single {
-        // Numbers and the highlight carry a single choice; only a chosen row is marked.
-        " "
+        format!(
+            "{}{}",
+            i + 1,
+            if p.symbols == Symbols::Ascii {
+                "*"
+            } else {
+                "✓"
+            }
+        )
     } else {
-        "○"
-    };
-    let number = if q.kind == Kind::Single {
-        format!("{} ", i + 1)
-    } else {
-        String::new()
+        (i + 1).to_string()
     };
     let label = if other {
         if s.other {
@@ -570,41 +582,21 @@ fn choice_line(
     } else {
         q.placeholder.as_deref().unwrap_or("your answer")
     };
-    let detail = if width < 50 {
-        ""
-    } else {
-        choice.map_or(typed_detail, |c| c.disabled.as_deref().unwrap_or(&c.detail))
-    };
+    let detail = choice.map_or(typed_detail, |c| c.disabled.as_deref().unwrap_or(&c.detail));
     let capped = q.kind == Kind::Multiple
         && !marked
         && q.maximum
             .is_some_and(|m| s.marks.len() + usize::from(s.other) >= m);
-    let style = if selected && focused {
-        p.selection()
-    } else if disabled || capped {
-        p.disabled()
-    } else {
-        p.base()
-    };
-    Line::from(vec![
-        Span::styled(
-            format!(
-                "{} {number}{mark} {label}",
-                if selected && p.symbols == Symbols::Ascii {
-                    ">"
-                } else {
-                    " "
-                }
-            ),
-            style,
-        ),
-        Span::styled(
-            format!("  {}", clean(detail, 4096, false)),
-            if selected && focused {
-                style
-            } else {
-                p.muted()
-            },
-        ),
-    ])
+    ChoiceRow {
+        marker: symbol,
+        marked,
+        active: selected && focused,
+        label,
+        detail: clean(detail, 4096, false),
+        ink: if disabled || capped {
+            p.disabled()
+        } else {
+            p.base()
+        },
+    }
 }

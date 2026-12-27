@@ -12,7 +12,7 @@ acme · 00:38
 
 
 commands ──────────────────────────────────────────────────── 34
-  /handoff       copy a summary for another       skill · recent
+› /handoff       copy a summary for another       skill · recent
                  agent
   /code-review   review the diff for regress⋯  command · project
   /commit        commit scoped changes after⋯  command · project

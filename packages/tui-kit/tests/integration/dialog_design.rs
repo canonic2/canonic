@@ -102,7 +102,7 @@ fn panel_grows_and_recenters_with_full_grapheme_caret() {
     assert_eq!(buffer[(10, 15)].bg, Color::Reset);
     assert_eq!(buffer[(9, 15)].bg, p.tokens().surface.unwrap());
     assert_eq!(buffer[(80, 15)].bg, p.tokens().surface.unwrap());
-    assert_eq!(buffer[(0, 0)].fg, Color::Rgb(94, 96, 100));
+    assert_eq!(buffer[(0, 0)].fg, Color::Rgb(145, 161, 180));
     assert_eq!(
         terminal.get_cursor_position().unwrap(),
         (10 + u16::try_from("Café · 界 · 👩‍💻".width()).unwrap(), 15).into()
@@ -211,10 +211,19 @@ fn fallback_boxes_and_narrow_chrome_keep_the_active_body_reachable() {
         }
         if colors == ColorMode::Ansi16 {
             let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[(area.x + 2, area.y)].fg, Color::Cyan);
+            assert_eq!(buffer[(area.x + 2, area.y)].fg, Color::Reset);
+            assert!(
+                buffer[(area.x + 2, area.y)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
             let hint = &buffer[(area.right() - 5, area.bottom() - 1)];
             assert_eq!(hint.fg, Color::Reset);
-            assert!(hint.modifier.contains(Modifier::DIM));
+            assert_eq!(hint.symbol(), "e");
+            assert!(hint.modifier.contains(Modifier::BOLD));
+            let separator = &buffer[(area.right() - 7, area.bottom() - 1)];
+            assert_eq!(separator.symbol(), "·");
+            assert!(separator.modifier.contains(Modifier::DIM));
         }
         for (width, height) in [(1, 1), (2, 2), (3, 3), (18, 8)] {
             terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

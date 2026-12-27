@@ -13,13 +13,13 @@ acme
 
 
 
-dige┌ cancel questions? ────────────────────────────────────────────────── ┐of 3
+dige┌ cancel questions? ────────────────────────────────────────────────── ┐of 4
 › us│Your 3 answers will be dropped.                                       │
-Who │  1  Keep answering                                                   │
-  1 │  2  Cancel and send nothing                                          │
-  2 └ ────────────────────────────────── enter choose · esc keep answering ┘
-  3   New sign-ups only  needs a migration first
-  4   Something else  your answer
+Who │› 1 Keep answering                                                    │
+  1 │  2 Cancel and send nothing                                           │
+  2✓└ ────────────────────────────────── enter choose · esc keep answering ┘
+  3  New sign-ups only           needs a migration first
+  4  Something else              your answer
 ────────────────────────────────────────────────────────────────────────────────
 
 message ────────────────────────────────────────────────────────────────────────

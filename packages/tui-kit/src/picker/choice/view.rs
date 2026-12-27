@@ -237,15 +237,17 @@ impl ChoicePicker {
             .map(|m| self.choices[m.index].label.width())
             .max()
             .unwrap_or(0);
-        let prefix = if self.mode == SelectionMode::Multiple {
-            5
-        } else if self.filtering() {
-            usize::from(INDENT)
-        } else {
-            5
+        let prefix = match self.mode {
+            SelectionMode::Multiple if p.boxed_marks() => 6,
+            SelectionMode::Single if self.filtering() => usize::from(INDENT),
+            _ => 4,
         };
-        let details = usize::from(area.width.saturating_sub(1))
-            >= prefix + label_width + PICKER_GAP + PICKER_DETAIL;
+        let label_width = if area.width >= 60 {
+            label_width.max(26)
+        } else {
+            label_width
+        };
+        let details = usize::from(area.width) >= prefix + label_width + PICKER_GAP + PICKER_DETAIL;
         for (i, row) in rows
             .iter()
             .skip(self.offset)
@@ -280,30 +282,19 @@ impl ChoicePicker {
         let choice = &self.choices[m.index];
         let active = self.selected.as_ref() == Some(&choice.id) && focused;
         if active {
-            frame.render_widget(
-                Block::default().style(p.selection()),
-                Rect::new(
-                    area.x.saturating_add(1),
-                    area.y,
-                    area.width.saturating_sub(2),
-                    1,
-                ),
-            );
+            frame.render_widget(Block::default().style(p.selection()), area);
         }
         let (prefix, label_width, details) = columns;
         let key = self.row_mark(m, p);
         let key_style = if active {
-            p.base()
-                .fg(Color::Reset)
-                .add_modifier(Modifier::REVERSED | Modifier::BOLD)
-                .remove_modifier(Modifier::DIM)
-        } else if choice.current {
+            p.cursor()
+        } else if choice.current || self.marked.contains(&choice.id) {
             p.accent()
         } else {
             p.muted()
         };
         let label_style = self.label_style(m, p, active);
-        let budget = usize::from(area.width.saturating_sub(1)).saturating_sub(prefix);
+        let budget = usize::from(area.width).saturating_sub(prefix);
         let label_text = availability_text(
             &choice.label,
             choice.disabled.is_some() && !details && self.mode == SelectionMode::Single,
@@ -314,23 +305,7 @@ impl ChoicePicker {
             if details { label_width } else { budget },
             p.symbols.ellipsis_text(),
         );
-        let mut spans = vec![
-            Span::styled(
-                if active && p.symbols == crate::theme::Symbols::Ascii {
-                    ">"
-                } else {
-                    " "
-                },
-                p.base()
-                    .fg(Color::Reset)
-                    .bg(Color::Reset)
-                    .remove_modifier(Modifier::REVERSED | Modifier::DIM),
-            ),
-            Span::styled(key, key_style),
-        ];
-        if self.mode == SelectionMode::Single && !self.filtering() {
-            spans.push(Span::raw(" "));
-        }
+        let mut spans = vec![crate::ui::cursor(p, active), Span::styled(key, key_style)];
         spans.extend(highlight(
             &label,
             &m.label,
@@ -353,20 +328,11 @@ impl ChoicePicker {
                     p.symbols.ellipsis_text(),
                 ),
                 &m.detail,
-                // Muted text over the selection tint loses contrast; the
-                // highlighted row reads its detail in the default foreground.
-                if active && choice.disabled.is_none() {
-                    p.base().fg(Color::Reset).remove_modifier(Modifier::DIM)
-                } else {
-                    p.muted()
-                },
+                p.detail(active),
                 choice.disabled.is_none(),
             ));
         }
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)),
-            Rect::new(area.x, area.y, area.width.saturating_sub(1), 1),
-        );
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
     fn label_style(&self, m: &Match, p: Presentation, active: bool) -> Style {
         let choice = &self.choices[m.index];
@@ -393,27 +359,16 @@ impl ChoicePicker {
     fn row_mark(&self, m: &Match, p: Presentation) -> String {
         let choice = &self.choices[m.index];
         let current = if choice.current { '*' } else { ' ' };
-        if choice.disabled.is_some() && self.mode == SelectionMode::Multiple {
-            return format!("[-]{current}");
-        }
         if self.mode == SelectionMode::Multiple {
-            let marked = self.marked.contains(&choice.id);
-            let boxed = matches!(
-                p.colors,
-                crate::theme::ColorMode::Ansi16 | crate::theme::ColorMode::NoColor
-            ) || p.symbols == crate::theme::Symbols::Ascii;
-            return if boxed {
-                format!("[{}]{current}", if marked { 'x' } else { ' ' })
-            } else {
-                format!("{}  {current}", if marked { '◉' } else { '○' })
-            };
+            let mark = p.mark(self.marked.contains(&choice.id), choice.disabled.is_some());
+            return format!(" {mark}{current}");
         }
         if self.filtering() {
             current.to_string()
         } else if m.index < 9 {
             format!(" {}{current}", m.index + 1)
         } else {
-            format!(" {current} ")
+            format!("  {current}")
         }
     }
     fn chrome(
@@ -425,7 +380,7 @@ impl ChoicePicker {
         rows: usize,
     ) {
         let p = view.presentation;
-        let style = if focused { p.accent() } else { p.muted() };
+        let style = p.message_line();
         let above = if self.offset > 0 && self.status == Status::Ready {
             format!("{} {} more", p.symbols.more(true), self.offset)
         } else {
@@ -435,7 +390,7 @@ impl ChoicePicker {
             Rule {
                 left: Line::from(Span::styled(
                     clean(view.title, 128, false),
-                    if focused { p.focus() } else { p.muted() },
+                    if focused { p.heading() } else { p.muted() },
                 )),
                 right: Line::from(Span::styled(above, p.muted())),
                 glyph: p.symbols.rule(),
@@ -497,7 +452,7 @@ impl ChoicePicker {
         frame.render_widget(
             Rule {
                 left: Line::default(),
-                right: Line::from(Span::styled(hints.join(p.symbols.separator()), p.muted())),
+                right: crate::ui::hints(&hints.join(p.symbols.separator()), p),
                 glyph: p.symbols.rule(),
                 style,
             },

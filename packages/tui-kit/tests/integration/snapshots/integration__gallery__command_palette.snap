@@ -15,7 +15,7 @@ acme · 20:05
               ┌commands ────────────────────────────────────────────────────────── 31┐
               │filter type a command or a key                                        │
               │recent                                                                │
-              │  copy handoff        summary and references f⋯              ctrl+x h │
+              │› copy handoff        summary and references f⋯              ctrl+x h │
               │  switch lens         chat, diff, log, handoff               ctrl+x l │
               │session                                                               │
               │  actions on or off   apply edits and commands⋯              ctrl+x a │

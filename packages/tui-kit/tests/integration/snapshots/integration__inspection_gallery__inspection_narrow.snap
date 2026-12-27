@@ -6,23 +6,23 @@ Canonic TUI · Component gallery
 
 settings.ts ────────── M +3 -1 · 2 hunks
 @@ digestHeaders @@
-  export function digestHeaders(user: Us
- ↩er) {
-    return {
-      headers: {
-−       json,
-+       json,
-+       'X-Timezone': user.timezone,
-      },
-    }
-  }
-
+  9   export function digestHeaders(user
+     ↩: User) {
+ 10     return {
+ 11       headers: {
+ 12 −       json,
+ 12 +       json,
+ 13 +       'X-Timezone': user.timezone,
+ 14       },
+ 15     }
+ 16   }
+ 17
 @@ nextSend @@
-  export function nextSend(user: User) {
-−   return atHour(s.hour, 0)
-+   const tz = user.timezone ?? 'UTC'
-+   return atHour(s.hour, offsetFor(tz))
-  }
+ 19   export function nextSend(user: Use
+     ↩r) {
+ 19 −   return atHour(s.hour, 0)
+ 20 +   const tz = user.timezone ?? 'UTC
+     ↩'
 ───────── hunk 1 of 2 · ln 9 of 22 · 40%
 
 ] [ hunk · / find       esc back to chat
