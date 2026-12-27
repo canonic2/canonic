@@ -1,5 +1,6 @@
 //! Rendered text for people: words, addresses, fallbacks and next steps.
 
+use super::workspace::closure_status;
 use super::*;
 use crate::workspaces::Error;
 
@@ -1399,13 +1400,22 @@ fn removal_joins_an_unfinished_one_and_reports_a_folder_left_behind() {
 #[test]
 fn terminal_colors_preserve_workspace_identity_and_state_words() {
     let style = Style {
-        color: true,
+        profile: Some(canonic_tui_kit::theme::Presentation::default()),
         unicode: true,
     };
     let (ready, _) = render(&status_command(), &running(), style);
     assert!(ready.starts_with("\x1b[1macme#feature\x1b[0m  runtime: \x1b[32mrunning\x1b[0m"));
     assert!(ready.contains("\x1b[36mhttp://api.s1.localhost:7300/\x1b[0m"));
     assert!(ready.contains("\x1b[2mgeneration g1\x1b[0m"));
+    let rgb = Style {
+        profile: Some(canonic_tui_kit::theme::Presentation {
+            colors: canonic_tui_kit::theme::ColorMode::TrueColor,
+            ..canonic_tui_kit::theme::Presentation::default()
+        }),
+        ..style
+    };
+    let (truecolor, _) = render(&status_command(), &running(), rgb);
+    assert!(truecolor.contains("\x1b[38;2;148;223;166mrunning\x1b[0m"));
     let mut failed = running();
     failed["state"] = json!("degraded");
     failed["runtime"]["failure"] = json!("web: service_exited");

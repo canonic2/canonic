@@ -148,3 +148,12 @@ settled line. The host cannot print that line after losing the lease.
 Normal completion explicitly restores terminal modes. Operational and cleanup
 errors remain observable together; Drop is a best-effort backstop. Check your
 prompts in each terminal you support.
+
+## Preview a picker without opening the terminal
+
+Use `PickerPrompt::height` with the host width and presentation, then
+`PickerPrompt::render` with a caller-owned frame, area and the same
+presentation. This draws the choices and hints without reading keys or
+submitting an answer. A test can use Ratatui's `TestBackend` for its frame.
+With the gallery feature, `gallery::render_profiles` renders a supplied
+view across the gallery's terminal widths and color profiles.

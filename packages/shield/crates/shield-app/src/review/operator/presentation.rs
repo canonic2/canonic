@@ -15,7 +15,8 @@ pub(super) mod admin;
 pub(super) mod errors;
 mod packs;
 mod policy;
-pub(super) use policy::{Card, card};
+pub(super) use super::proposal::Card;
+pub(super) use policy::card;
 mod registries;
 mod setup;
 

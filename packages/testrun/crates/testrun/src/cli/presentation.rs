@@ -1,5 +1,6 @@
 //! Developer-facing settled output and explicit machine envelopes; no product operations.
 mod document;
+mod listing;
 use crate::error::{Error, Result};
 use canonic_tui_kit::output::{Block, Document};
 use serde_json::{Value, json};
@@ -21,101 +22,43 @@ fn page_hint(value: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn program(value: &Value) -> Result<()> {
-    let target = value["targetId"].as_str().unwrap_or_default();
-    let state = value["state"].as_str().unwrap_or("connected");
-    line(&format!(
-        "{target} · {state} · {} isolation",
-        value["isolation"]["tier"].as_str().unwrap_or("unknown")
-    ))?;
-    let output = &value["output"];
-    for entry in output["entries"].as_array().into_iter().flatten() {
-        let source = entry["source"].as_str().unwrap_or("output");
-        let text = entry["text"].as_str().unwrap_or_default().trim_end();
-        line(&format!("{source} · {text}"))?;
-    }
-    if output["more"] == true || output["truncatedBefore"] == true {
-        line("Partial output. Use observe for the transcript.")?;
-    }
-    let exit = &value["exit"];
-    if exit["code"].is_number()
-        && exit["killed"] == false
-        && ["leftovers", "violations"]
-            .iter()
-            .all(|key| exit[key].as_array().is_some_and(Vec::is_empty))
-    {
-        line(&format!("Exit code {}", exit["code"]))?;
-    } else if !exit.is_null() {
-        line(&format!("Exit {exit}"))?;
+fn listing(
+    value: &Value,
+    format: impl FnOnce(&Value, canonic_tui_kit::theme::Presentation) -> Vec<String>,
+) -> Result<()> {
+    let mut output = io::stdout().lock();
+    let profile = if output.is_terminal() {
+        canonic_tui_kit::runtime::profile::detect()
+    } else {
+        canonic_tui_kit::theme::Presentation {
+            colors: canonic_tui_kit::theme::ColorMode::NoColor,
+            ..Default::default()
+        }
+    };
+    for row in format(value, profile) {
+        writeln!(output, "{row}").map_err(output_error)?;
     }
     Ok(())
 }
 
+pub(super) fn program(value: &Value) -> Result<()> {
+    listing(value, listing::program)
+}
+
 pub(super) fn targets(value: &Value) -> Result<()> {
-    let rows = value["targets"].as_array().expect("target list");
-    if rows.is_empty() {
-        line("No matching mobile targets.")?;
-        for missing in value["unavailable"].as_array().into_iter().flatten() {
-            line(&format!(
-                "{} · {}",
-                missing["kind"], missing["error"]["message"]
-            ))?;
-        }
-    }
-    for target in rows {
-        line(&format!(
-            "{}  {}  {}  {}",
-            target["name"].as_str().unwrap_or_default(),
-            target["kind"].as_str().unwrap_or_default(),
-            target["state"].as_str().unwrap_or_default(),
-            target["targetId"].as_str().unwrap_or_default()
-        ))?;
-    }
+    let columns = if io::stdout().is_terminal() {
+        width(true)
+    } else {
+        u16::MAX
+    };
+    listing(value, |data, profile| {
+        listing::targets(data, profile, columns)
+    })?;
     page_hint(value)
 }
 
 pub(super) fn projects(value: &Value) -> Result<()> {
-    let rows = value["projects"].as_array().expect("project list");
-    let candidates = value["candidates"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    if rows.is_empty() && candidates.is_empty() {
-        line("No projects found.")?;
-    }
-    for project in rows {
-        let name = project["project"].as_str().unwrap_or_default();
-        if project["valid"] == false {
-            line(&format!("{name} · {}", project["error"]["message"]))?;
-        } else {
-            let profiles = project["profiles"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(|id| match project["builds"][id].as_str() {
-                    Some(kind) => format!("{id} ({kind} build)"),
-                    None => id.to_owned(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            line(&format!(
-                "{name} · {}  {profiles}",
-                project["kind"].as_str().unwrap_or_default()
-            ))?;
-        }
-    }
-    for app in candidates {
-        line(&format!(
-            "{} · {} (detected)",
-            app["path"].as_str().unwrap_or_default(),
-            app["kind"].as_str().unwrap_or_default()
-        ))?;
-    }
-    if value["warnings_total"].as_u64().unwrap_or_default() > 0
-        || value["incompleteManifests"] == true
-    {
-        line("Discovery incomplete. Use --json for details.")?;
-    }
+    listing(value, listing::projects)?;
     page_hint(value)
 }
 
