@@ -60,10 +60,36 @@ fn intern(entries: &mut Vec<String>, value: String) -> usize {
 }
 
 fn render(component: Component, id: &str, rows: u16) -> Result<String> {
+    let mut gallery = Gallery::new();
+    let name = scenarios::name(component);
+    render_profiles(name, id, rows, |frame, profile| {
+        gallery.theme = profile;
+        gallery.open_scenario(component, id)?;
+        gallery.render_component(frame);
+        Ok(())
+    })
+}
+
+/// Render a deterministic view for all gallery widths, symbols and ink profiles.
+/// The returned JSON uses the same versioned grid format as the preset export.
+/// # Errors
+/// Returns invalid identifiers, drawing errors or a failure from the view.
+pub fn render_profiles(
+    name: &str,
+    id: &str,
+    rows: u16,
+    mut draw: impl FnMut(&mut ratatui::Frame<'_>, Presentation) -> Result<()>,
+) -> Result<String> {
+    for key in [name, id] {
+        anyhow::ensure!(
+            !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "invalid fixture identifier"
+        );
+    }
+    anyhow::ensure!((1..=1000).contains(&rows), "invalid row count");
     let mut frames = Vec::new();
     let mut palettes = Vec::new();
     let mut profiles = Vec::new();
-    let mut gallery = Gallery::new();
     for columns in [40, 64, 100, 120] {
         for (name, colors) in [
             ("truecolor", ColorMode::TrueColor),
@@ -73,14 +99,15 @@ fn render(component: Component, id: &str, rows: u16) -> Result<String> {
         ] {
             for (alphabet, symbols) in [("unicode", Symbols::Unicode), ("ascii", Symbols::Ascii)] {
                 for (paper, theme) in [("dark", Theme::Dark), ("light", Theme::Light)] {
-                    gallery.theme = Presentation {
+                    let profile = Presentation {
                         theme,
                         colors,
                         symbols,
                     };
-                    gallery.open_scenario(component, id)?;
                     let mut terminal = Terminal::new(TestBackend::new(columns, rows))?;
-                    terminal.draw(|frame| gallery.render_component(frame))?;
+                    let mut result = Ok(());
+                    terminal.draw(|frame| result = draw(frame, profile))?;
+                    result?;
                     let (grid, styles) = encode(terminal.backend())?;
                     let grid = intern(&mut frames, grid);
                     let palette = intern(&mut palettes, styles);
@@ -91,7 +118,6 @@ fn render(component: Component, id: &str, rows: u16) -> Result<String> {
             }
         }
     }
-    let name = scenarios::name(component);
     Ok(format!(
         "{{\"version\":1,\"component\":\"{name}\",\"scenario\":\"{id}\",\"rows\":{rows},\n\"grids\":[\n{}\n],\n\"palettes\":[\n{}\n],\n\"profiles\":{{\n{}\n}}}}\n",
         frames.join(",\n"),

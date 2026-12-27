@@ -8,6 +8,7 @@ mod dialog_body;
 mod dialogs;
 mod editor;
 mod export;
+pub use export::presets::render_profiles;
 mod inline;
 mod inspection;
 mod job_control;

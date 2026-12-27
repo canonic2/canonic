@@ -3,6 +3,7 @@ mod diagnostics;
 pub(crate) mod integrations;
 mod packs;
 mod presentation;
+mod proposal;
 mod registries;
 mod rules;
 mod sdk;

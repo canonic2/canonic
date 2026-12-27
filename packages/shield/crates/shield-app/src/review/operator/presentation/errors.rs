@@ -734,9 +734,10 @@ fn compact(report: &Report, cancelled: bool, styled: bool) -> String {
         return "Cancelled; nothing changed.\n".into();
     }
     let prefix = if styled {
-        "\x1b[1;31mError:\x1b[0m"
+        canonic_tui_kit::output::Role::Error
+            .paint(canonic_tui_kit::runtime::profile::detect(), "Error:")
     } else {
-        "Error:"
+        "Error:".to_owned()
     };
     let mut output = format!("{prefix} {}", clean(&report.heading));
     if let Some(reference) = report.context("Reference") {

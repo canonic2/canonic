@@ -1,5 +1,8 @@
 //! Copy-safe settled CLI documents: measured tables, wrapping and inert text.
-use crate::text::wrapped_prose;
+use crate::{
+    text::wrapped_prose,
+    theme::{ColorMode, Presentation},
+};
 use std::fmt::Write as _;
 use unicode_width::UnicodeWidthStr;
 
@@ -73,6 +76,60 @@ pub fn sanitize(text: &str) -> String {
     result
 }
 
+/// Display cells occupied by a single row, ignoring terminal styling.
+#[must_use]
+pub fn row_width(row: &str) -> usize {
+    sanitize(row).width()
+}
+
+/// Semantic ink for already formatted terminal text. This does not measure,
+/// wrap or sanitize the string. Apply it after escaping data and padding cells.
+#[derive(Clone, Copy, Debug)]
+pub enum Role {
+    /// Title in the terminal's default ink.
+    Heading,
+    /// Link or branch name.
+    Accent,
+    /// Supporting label.
+    Muted,
+    /// Successful outcome.
+    Success,
+    /// Outcome needing attention.
+    Warning,
+    /// Failed outcome.
+    Error,
+}
+
+impl Role {
+    /// Paint one run for an interactive stream. No-color profiles emit no escapes.
+    #[must_use]
+    pub fn paint(self, profile: Presentation, text: &str) -> String {
+        use ratatui::style::Color;
+        if profile.colors == ColorMode::NoColor || text.is_empty() {
+            return text.to_owned();
+        }
+        let tokens = profile.tokens();
+        let color = match self {
+            Self::Heading => return format!("\x1b[1m{text}\x1b[0m"),
+            Self::Accent => tokens.accent,
+            Self::Muted => tokens.dim,
+            Self::Success => tokens.success,
+            Self::Warning => tokens.warning,
+            Self::Error => tokens.error,
+        };
+        let code = match color {
+            Some(Color::Rgb(r, g, b)) => format!("38;2;{r};{g};{b}"),
+            Some(Color::Indexed(i)) => format!("38;5;{i}"),
+            Some(Color::Cyan) => "36".into(),
+            Some(Color::Green) => "32".into(),
+            Some(Color::Yellow) => "33".into(),
+            Some(Color::Red) => "31".into(),
+            _ => "2".into(),
+        };
+        format!("\x1b[{code}m{text}\x1b[0m")
+    }
+}
+
 /// One settled output block. Hosts supply facts and decide when to print them.
 #[derive(Clone, Debug)]
 pub enum Block {
@@ -105,7 +162,7 @@ impl Document {
             },
         )
     }
-    /// Render with semantic heading accents for an explicitly interactive output.
+    /// Render with semantic heading and label styles for an explicitly interactive output.
     /// The caller must use plain `render` for redirected or machine output.
     #[must_use]
     pub fn render_with(&self, width: u16, presentation: crate::theme::Presentation) -> String {
@@ -117,39 +174,17 @@ impl Document {
                     if !output.is_empty() {
                         output.push('\n');
                     }
-                    let color = match presentation.tokens().accent {
-                        Some(ratatui::style::Color::Rgb(r, g, b)) => {
-                            Some(crossterm::style::Color::Rgb { r, g, b })
-                        }
-                        Some(ratatui::style::Color::Indexed(index)) => {
-                            Some(crossterm::style::Color::AnsiValue(index))
-                        }
-                        Some(ratatui::style::Color::Cyan) => Some(crossterm::style::Color::Cyan),
-                        _ => None,
-                    };
-                    if let Some(color) = color {
-                        let _ = write!(
-                            output,
-                            "{}{}",
-                            crossterm::style::SetForegroundColor(color),
-                            crossterm::style::SetAttribute(crossterm::style::Attribute::Bold)
-                        );
-                    }
-                    prose(&mut output, text, width, "");
-                    if color.is_some() {
-                        let _ = write!(
-                            output,
-                            "{}{}",
-                            crossterm::style::SetForegroundColor(crossterm::style::Color::Reset),
-                            crossterm::style::SetAttribute(
-                                crossterm::style::Attribute::NormalIntensity
-                            )
-                        );
+                    let mut title = String::new();
+                    prose(&mut title, text, width, "");
+                    for line in title.lines() {
+                        let _ = writeln!(output, "{}", Role::Heading.paint(presentation, line));
                     }
                 }
                 Block::Text(text) => prose(&mut output, text, width, "  "),
-                Block::Fields(fields) => fields_text(&mut output, fields, width),
-                Block::Table { headers, rows } => table(&mut output, headers, rows, width),
+                Block::Fields(fields) => fields_text(&mut output, fields, width, presentation),
+                Block::Table { headers, rows } => {
+                    table(&mut output, headers, rows, width, presentation);
+                }
             }
         }
         output
@@ -172,7 +207,12 @@ fn prose(output: &mut String, text: &str, width: u16, indent: &str) {
         output.push('\n');
     }
 }
-fn fields_text(output: &mut String, fields: &[(String, String)], width: u16) {
+fn fields_text(
+    output: &mut String,
+    fields: &[(String, String)],
+    width: u16,
+    profile: Presentation,
+) {
     let label_width = fields
         .iter()
         .map(|(label, _)| sanitize(label).width())
@@ -183,13 +223,14 @@ fn fields_text(output: &mut String, fields: &[(String, String)], width: u16) {
         let label = sanitize(label).replace('\n', " ");
         if usize::from(width) >= label_width + 24 && label.width() <= label_width {
             let prefix = format!(
-                "  {label}{}  ",
+                "  {}{}  ",
+                Role::Muted.paint(profile, &label),
                 " ".repeat(label_width.saturating_sub(label.width()))
             );
             for (i, row) in wrapped_prose(
                 &sanitize(value),
                 width
-                    .saturating_sub(u16::try_from(prefix.width()).unwrap_or(width))
+                    .saturating_sub(u16::try_from(label_width + 4).unwrap_or(width))
                     .max(1),
             )
             .iter()
@@ -197,18 +238,28 @@ fn fields_text(output: &mut String, fields: &[(String, String)], width: u16) {
             {
                 output.push_str(if i == 0 { &prefix } else { "" });
                 if i > 0 {
-                    output.push_str(&" ".repeat(prefix.width()));
+                    output.push_str(&" ".repeat(label_width + 4));
                 }
                 output.push_str(row);
                 output.push('\n');
             }
         } else {
-            prose(output, &format!("{label}:"), width, "  ");
+            let mut key = String::new();
+            prose(&mut key, &format!("{label}:"), width, "  ");
+            for line in key.lines() {
+                let _ = writeln!(output, "{}", Role::Muted.paint(profile, line));
+            }
             prose(output, value, width, "    ");
         }
     }
 }
-fn table(output: &mut String, headers: &[String], rows: &[Vec<String>], width: u16) {
+fn table(
+    output: &mut String,
+    headers: &[String],
+    rows: &[Vec<String>],
+    width: u16,
+    profile: Presentation,
+) {
     let mut headers: Vec<_> = headers
         .iter()
         .map(|text| sanitize(text).replace('\n', " "))
@@ -249,14 +300,18 @@ fn table(output: &mut String, headers: &[String], rows: &[Vec<String>], width: u
                 .enumerate()
                 .map(|(i, label)| (label.clone(), row.get(i).cloned().unwrap_or_default()))
                 .collect::<Vec<_>>();
-            fields_text(output, &fields, width);
+            fields_text(output, &fields, width, profile);
         }
     } else {
-        for row in std::iter::once(&headers).chain(rows.iter()) {
+        for (index, row) in std::iter::once(&headers).chain(&rows).enumerate() {
             output.push_str("  ");
             for (i, size) in sizes.iter().enumerate() {
                 let value = row.get(i).map_or("", String::as_str);
-                output.push_str(value);
+                if index == 0 {
+                    output.push_str(&Role::Heading.paint(profile, value));
+                } else {
+                    output.push_str(value);
+                }
                 if i + 1 < sizes.len() {
                     output.push_str(&" ".repeat(size.saturating_sub(value.width()) + 2));
                 }
@@ -269,6 +324,31 @@ fn table(output: &mut String, headers: &[String], rows: &[Vec<String>], width: u
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_ink_preserves_document_geometry_and_plain_output() {
+        assert_eq!(row_width("\x1b[1m京a\x1b[0m"), 3);
+        let doc = Document(vec![
+            Block::Heading("Build".into()),
+            Block::Fields(vec![("Target".into(), "京都".into())]),
+            Block::Table {
+                headers: vec!["Status".into(), "ID".into()],
+                rows: vec![vec!["Ready".into(), "simulator:ACME-123456".into()]],
+            },
+        ]);
+        for width in [16, 40, 100] {
+            for colors in [ColorMode::Ansi16, ColorMode::Ansi256, ColorMode::TrueColor] {
+                let profile = Presentation {
+                    colors,
+                    ..Presentation::default()
+                };
+                let styled = doc.render_with(width, profile);
+                assert!(styled.contains("\x1b[1mBuild\x1b[0m"));
+                assert_eq!(sanitize(&styled), doc.render(width));
+                assert!(!doc.render(width).contains('\x1b'));
+            }
+        }
+    }
+
     #[test]
     fn documents_keep_fields_and_wide_text_when_narrow() {
         let doc = Document(vec![Block::Table {

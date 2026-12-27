@@ -12,6 +12,7 @@ use crate::{
         widgets::Paragraph,
     },
     runtime::InlineSession,
+    theme::Presentation,
 };
 use std::{
     io,
@@ -104,26 +105,29 @@ impl<'a> PickerPrompt<'a> {
         self.escape = if back { "back" } else { "cancel" };
         self
     }
-    fn view(&self, height: u16) -> PickerView<'_> {
+    fn view(&self, profile: Presentation) -> PickerView<'a> {
         PickerView {
             title: self.title,
             context: self.context,
             escape: self.escape,
             empty: self.empty,
-            max_height: height,
-            presentation: presentation(),
+            max_height: 16,
+            presentation: profile,
             ..PickerView::default()
         }
     }
-    fn height(&self, width: u16) -> u16 {
+    /// Rows requested by the inline host at this terminal width.
+    #[must_use]
+    pub fn height(&self, width: u16, profile: Presentation) -> u16 {
         let notices = u16::from(self.mode == SelectionMode::Multiple);
         self.picker
-            .height(width, self.view(16))
+            .height(width, self.view(profile))
             .saturating_add(1 + notices)
             .clamp(if self.context.is_empty() { 5 } else { 8 } + notices, 16)
     }
-    fn render(&mut self, frame: &mut Frame<'_>) {
-        let area = frame.area();
+    /// Draw the inline prompt in a caller-owned frame without acquiring a terminal.
+    pub fn render(&mut self, frame: &mut Frame<'_>, area: Rect, profile: Presentation) {
+        let area = area.intersection(frame.area());
         if area.height < 5 || area.width < 20 {
             frame.render_widget(Paragraph::new("esc cancels; enlarge terminal"), area);
             return;
@@ -132,20 +136,14 @@ impl<'a> PickerPrompt<'a> {
             height: area.height - u16::from(self.mode == SelectionMode::Multiple),
             ..area
         };
-        let view = PickerView {
-            title: self.title,
-            context: if list.height >= 8 { self.context } else { "" },
-            escape: self.escape,
-            empty: self.empty,
-            max_height: 16,
-            presentation: presentation(),
-            ..PickerView::default()
-        };
+        let mut view = self.view(profile);
+        if list.height < 8 {
+            view.context = "";
+        }
         let used = self.picker.render(frame, list, view, true);
         if let Some(notice) = self.picker.notice() {
             frame.render_widget(
-                Paragraph::new(crate::text::clean(notice, 256, false))
-                    .style(presentation().warning()),
+                Paragraph::new(crate::text::clean(notice, 256, false)).style(profile.warning()),
                 Rect::new(area.x, used.bottom(), area.width, 1).intersection(area),
             );
         }
@@ -264,8 +262,9 @@ impl<'a> Host<'a> {
     fn pick_loop(&mut self, prompt: &mut PickerPrompt<'_>) -> io::Result<Outcome<Vec<String>>> {
         loop {
             let session = self.session()?;
-            session.set_height(prompt.height(session.area().width))?;
-            session.draw(|frame| prompt.render(frame))?;
+            let profile = presentation();
+            session.set_height(prompt.height(session.area().width, profile))?;
+            session.draw(|frame| prompt.render(frame, frame.area(), profile))?;
             let Some(event) = self.poll(!prompt.picker.filtering())? else {
                 continue;
             };

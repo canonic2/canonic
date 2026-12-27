@@ -1,6 +1,6 @@
 //! Policy views: change reviews with their permission comparison, the active
 //! policy, rules, proposals and the receipts of confirmed changes.
-use super::{command_line, label, pack_name, plural, short};
+use super::{Card, command_line, label, pack_name, plural, short};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Write};
 
@@ -109,18 +109,6 @@ fn proposal(row: &Value) -> String {
         let _ = write!(text, " · {}", label(&row["created_at"]));
     }
     text
-}
-
-/// A pending proposal as the operator reviews it: what it changes, why the agent
-/// asked, what it was doing, and the complete review behind Details.
-pub(in crate::review::operator) struct Card {
-    pub(in crate::review::operator) title: String,
-    pub(in crate::review::operator) summary: String,
-    pub(in crate::review::operator) reason: String,
-    pub(in crate::review::operator) resources: Vec<(String, String)>,
-    pub(in crate::review::operator) details: String,
-    /// Why it can no longer be accepted, when it was made against older policy.
-    pub(in crate::review::operator) stale: Option<String>,
 }
 
 /// The card for one proposal, from its row, the change review against the

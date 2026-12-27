@@ -161,7 +161,7 @@ impl Table {
         let header = self
             .headers
             .iter()
-            .map(|header| (header.clone(), Some(Role::Dim)))
+            .map(|header| (header.clone(), Some(Role::Muted)))
             .collect();
         let _ = writeln!(out, "{}", line(header));
         for row in &self.rows {
@@ -171,7 +171,7 @@ impl Table {
 }
 
 fn heading(out: &mut String, title: &str, style: Style) {
-    let _ = writeln!(out, "\n{}", style.paint(Role::Bold, title));
+    let _ = writeln!(out, "\n{}", style.paint(Role::Heading, title));
 }
 
 fn warnings(out: &mut String, data: &Value, style: Style) {
@@ -185,7 +185,7 @@ fn warnings(out: &mut String, data: &Value, style: Style) {
         let _ = writeln!(
             out,
             "{} {}",
-            style.paint(Role::Warn, mark),
+            style.paint(Role::Warning, mark),
             text(&warning["message"])
         );
     }
@@ -193,7 +193,7 @@ fn warnings(out: &mut String, data: &Value, style: Style) {
         let _ = writeln!(
             out,
             "{} {total} unreadable reports; inspect them with hub report show ID",
-            style.paint(Role::Warn, mark)
+            style.paint(Role::Warning, mark)
         );
     }
 }
@@ -251,7 +251,7 @@ fn list(data: &Value, style: Style) -> String {
             out,
             "  {} {}",
             label(&item["id"]),
-            style.paint(Role::Err, text(&item["code"]))
+            style.paint(Role::Error, text(&item["code"]))
         );
     }
     out
@@ -259,18 +259,18 @@ fn list(data: &Value, style: Style) -> String {
 
 fn outcome_role(outcome: &Value) -> Role {
     match outcome.as_str() {
-        Some("completed") => Role::Ok,
-        Some("failed") => Role::Err,
-        Some("incomplete") => Role::Dim,
-        _ => Role::Warn,
+        Some("completed") => Role::Success,
+        Some("failed") => Role::Error,
+        Some("incomplete") => Role::Muted,
+        _ => Role::Warning,
     }
 }
 
 fn coverage_role(coverage: &Value) -> Role {
     match coverage.as_str() {
-        Some("complete") => Role::Ok,
-        Some("partial") => Role::Warn,
-        _ => Role::Dim,
+        Some("complete") => Role::Success,
+        Some("partial") => Role::Warning,
+        _ => Role::Muted,
     }
 }
 
@@ -390,7 +390,7 @@ fn tree(out: &mut String, executions: &[Value], parent: Option<&str>, depth: usi
         let _ = writeln!(
             out,
             "  {branch}{} {} {} {} {}{wait} {} {usage}",
-            style.paint(Role::Bold, text(&facets["agent"])),
+            style.paint(Role::Heading, text(&facets["agent"])),
             what.join(" "),
             style.state(text(&facets["outcome"])),
             style.dot(),
@@ -494,7 +494,7 @@ fn key_cells(group: &Value, data: &Value) -> Vec<(String, Option<Role>)> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|dimension| (label(&group["key"][dimension]), Some(Role::Bold)))
+        .map(|dimension| (label(&group["key"][dimension]), Some(Role::Heading)))
         .collect()
 }
 
@@ -578,7 +578,7 @@ fn top(out: &mut String, data: &Value, style: Style) {
     ]);
     for row in rows {
         table.row(vec![
-            (tokens(&row["tokens"]["total"]), Some(Role::Bold)),
+            (tokens(&row["tokens"]["total"]), Some(Role::Heading)),
             (tokens(&row["tokens"]["non_cache_read"]), None),
             (label(&row["agent"]), None),
             (label(&row["model"]), None),
@@ -645,9 +645,9 @@ fn compare(data: &Value, style: Style) -> String {
     let _ = writeln!(
         out,
         "{}{} {} {}",
-        style.paint(Role::Bold, &title),
+        style.paint(Role::Heading, &title),
         side(&data["baseline"]),
-        style.paint(Role::Dim, "vs"),
+        style.paint(Role::Muted, "vs"),
         style.paint(Role::Accent, &side(&data["candidate"])),
     );
     let mut table = Table::new(&[
@@ -660,8 +660,8 @@ fn compare(data: &Value, style: Style) -> String {
     for delta in data["deltas"].as_array().into_iter().flatten() {
         let name = text(&delta["metric"]);
         let (mark, role) = match delta["better"].as_str() {
-            Some("candidate") => (style.ok(), Some(Role::Ok)),
-            Some("baseline") => (style.fail(), Some(Role::Err)),
+            Some("candidate") => (style.ok(), Some(Role::Success)),
+            Some("baseline") => (style.fail(), Some(Role::Error)),
             _ => ("", None),
         };
         let change = if delta["delta_pct"].is_null() {
@@ -750,7 +750,7 @@ fn breakdown(out: &mut String, breakdown: &Value, style: Style) {
         let (before, after) = (&row["baseline"], &row["candidate"]);
         let change = row["token_delta_pct"].as_f64();
         table.row(vec![
-            (label(&row["key"][dimension]), Some(Role::Bold)),
+            (label(&row["key"][dimension]), Some(Role::Heading)),
             (
                 format!("{} {} {}", before["runs"], style.arrow(), after["runs"]),
                 None,
@@ -766,7 +766,13 @@ fn breakdown(out: &mut String, breakdown: &Value, style: Style) {
             ),
             (
                 signed_percent(&row["token_delta_pct"]),
-                change.map(|change| if change <= 0.0 { Role::Ok } else { Role::Err }),
+                change.map(|change| {
+                    if change <= 0.0 {
+                        Role::Success
+                    } else {
+                        Role::Error
+                    }
+                }),
             ),
             (
                 format!(
@@ -794,9 +800,9 @@ fn breakdown(out: &mut String, breakdown: &Value, style: Style) {
 
 fn badge(verdict: &str, style: Style) -> (String, Option<Role>) {
     match verdict {
-        "pass" => (format!("{} PASS", style.ok()), Some(Role::Ok)),
-        "fail" => (format!("{} FAIL", style.fail()), Some(Role::Err)),
-        _ => ("! WARN".into(), Some(Role::Warn)),
+        "pass" => (format!("{} PASS", style.ok()), Some(Role::Success)),
+        "fail" => (format!("{} FAIL", style.fail()), Some(Role::Error)),
+        _ => ("! WARN".into(), Some(Role::Warning)),
     }
 }
 
@@ -808,7 +814,7 @@ fn benchmark(data: &Value, style: Style) -> String {
         Some("window") => " against the baseline window".into(),
         _ => String::new(),
     };
-    let _ = writeln!(out, "{}{against}", style.paint(Role::Bold, "Benchmark"));
+    let _ = writeln!(out, "{}{against}", style.paint(Role::Heading, "Benchmark"));
     let keys = key_columns(data);
     let mut columns: Vec<(&str, bool)> = vec![("VERDICT", false)];
     columns.extend(keys.iter().map(|key| (key.as_str(), false)));
@@ -870,10 +876,10 @@ fn benchmark(data: &Value, style: Style) -> String {
     let check = &data["check"];
     if check.is_object() {
         let line = if check["passed"] == true {
-            style.paint(Role::Ok, &format!("{} Check passed", style.ok()))
+            style.paint(Role::Success, &format!("{} Check passed", style.ok()))
         } else {
             style.paint(
-                Role::Err,
+                Role::Error,
                 &format!(
                     "{} Check failed: {} groups",
                     style.fail(),

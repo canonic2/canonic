@@ -205,7 +205,7 @@ fn select(discovery: &model::Discovery) -> Result<Vec<model::Candidate>> {
         .collect();
     let ids = prompt(prompts::choose_many(
         "Select application projects",
-        "Space marks projects; Enter continues. Detected projects are suggestions.",
+        "Review the suggested projects.",
         choices,
         &marked,
         1,

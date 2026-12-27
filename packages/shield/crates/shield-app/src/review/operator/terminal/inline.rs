@@ -1,14 +1,13 @@
 //! Shield descriptors and native signal checks over the shared prompt host.
+use super::super::proposal::request;
 use super::{Card, Step};
 use crate::review::Error;
 use canonic_tui_kit::{
-    permission_review::{self, Kind, Resource},
     picker::Choice,
     runtime::{
         InlineSession,
         prompts::{self, Outcome, PickerPrompt},
     },
-    tool_call_card::Output,
 };
 mod signals;
 pub(super) type Host = prompts::Host<'static>;
@@ -135,59 +134,12 @@ pub(super) fn review(host: Host, card: &Card, waiting: usize) -> Result<String, 
     })
 }
 
-fn request(card: &Card) -> permission_review::Request {
-    let choice = |id: &str, label: &str, detail: &str, kind| {
-        let mut choice = permission_review::Choice::new(id, label, kind);
-        choice.detail = detail.into();
-        choice
-    };
-    let mut accept = choice(
-        "accept",
-        "Accept",
-        "write this change to the policy files now",
-        Kind::Allow,
-    );
-    accept.wider = true;
-    accept.scope.clone_from(&card.summary);
-    accept.prompt = "This changes the project's active policy right away:".into();
-    accept.disabled.clone_from(&card.stale);
-    permission_review::Request {
-        id: "proposal".into(),
-        revision: 1,
-        run: "shield policy review".into(),
-        title: card.title.clone(),
-        summary: card.summary.clone(),
-        reason: card.reason.clone(),
-        resources: card
-            .resources
-            .iter()
-            .map(|(name, detail)| Resource {
-                name: name.clone(),
-                detail: detail.clone(),
-            })
-            .collect(),
-        details_label: "complete change and rules".into(),
-        details: Output::Text(card.details.clone()),
-        choices: vec![
-            accept,
-            choice("reject", "Reject", "discard this proposal", Kind::Deny),
-            choice(
-                "cancel",
-                "Cancel review",
-                "close without applying",
-                Kind::Skip,
-            ),
-        ],
-        default: Some("cancel".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use canonic_tui_kit::{
         event::{Event, KeyCode, KeyEvent, KeyModifiers},
-        permission_review::PermissionReview,
+        permission_review::{self, PermissionReview},
         ratatui::{Terminal, backend::TestBackend},
         theme::{ColorMode, Presentation},
     };

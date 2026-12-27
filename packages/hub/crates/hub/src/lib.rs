@@ -11,7 +11,10 @@ mod execution;
 mod features;
 pub mod integrations;
 pub mod interface;
+mod text;
 mod workspaces;
+
+pub(crate) use text::{escape_controls, escape_lines};
 
 use crate::features::{configuration, plugins};
 use crate::integrations::{agent_setup, mcp_options};
@@ -586,26 +589,6 @@ fn mcp_internal(cli: &Cli) -> Option<ExitCode> {
         Command::McpInstallation { executable } => Some(mcp::publish_installation(executable)),
         _ => None,
     }
-}
-
-pub(crate) fn escape_controls(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if character.is_control() {
-                character.escape_default().to_string()
-            } else {
-                character.to_string()
-            }
-        })
-        .collect()
-}
-
-/// Escapes controls within each line while keeping the line breaks.
-pub(crate) fn escape_lines(text: &str) -> String {
-    text.lines()
-        .map(escape_controls)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// The exit status when the user cancels at a prompt.
