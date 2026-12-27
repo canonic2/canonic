@@ -134,6 +134,19 @@ pub(crate) struct Reply {
     /// Guidance for the agent, separate from a user-facing permission reason.
     pub agent_context: Option<String>,
 }
+/// How an Ask or a refusal opens for a person. Hooks launch the installed
+/// Shield, so the version that decided a request can differ from a session's.
+pub(crate) const SPEAKER: &str = concat!("Shield ", env!("CARGO_PKG_VERSION"), ":");
+impl Reply {
+    /// The reason in the words an adapter shows a person. Agent context keeps
+    /// the plain prefix.
+    fn spoken(&self) -> String {
+        match self.reason.strip_prefix("Shield:") {
+            Some(rest) if self.decision != Decision::Allow => format!("{SPEAKER}{rest}"),
+            _ => self.reason.clone(),
+        }
+    }
+}
 /// Routine success wording selected by the adapter's presentation contract.
 pub(crate) enum AllowNotice {
     Runtime,

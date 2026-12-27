@@ -286,6 +286,9 @@ fn diagnostic_summary(data: &Value) -> String {
             }
         }
     }
+    if let Some(version) = data["shield"]["version"].as_str() {
+        let _ = write!(message, " Running Shield {version}.");
+    }
     message
 }
 

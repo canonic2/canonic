@@ -153,8 +153,8 @@ impl AgentAdapter for OpenCode {
     }
     fn reply(&self, event: Event, reply: &Reply) -> Value {
         let reason = reply.agent_context.as_ref().map_or_else(
-            || reply.reason.clone(),
-            |context| format!("{}\n{context}", reply.reason),
+            || reply.spoken(),
+            |context| format!("{}\n{context}", reply.spoken()),
         );
         json!({"protocol_version":1,"event":if event==Event::Before {"tool.execute.before"}else{"tool.execute.after"},"decision":match reply.decision {Decision::Allow=>"allow",Decision::Ask=>"ask",Decision::Deny=>"deny"},"reason":reason})
     }

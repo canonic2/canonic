@@ -253,7 +253,12 @@ Git merges, rebases, branch switches and other commands that change the working
 tree check the same protected files. A change to one of them needs review, and a
 session grant does not override that check. Some results can't be known in
 advance, such as those of `git pull` or `git rebase -i`. In explicit access
-policy your rules decide those commands. In legacy policy they need review.
+policy your rules decide those commands. In legacy policy they need review, even
+when a rule allows them, so a new rule doesn't remove the prompt. To update a
+branch without it, run `git fetch` on its own. When it finishes, run
+`git merge --ff-only` or `git rebase` as a separate command. Shield can then
+check the fetched commits, and this check asks only when they change one of its
+files.
 Commands that apply patches or run other commands, such as `git am` and
 `git rebase --exec`, need review in both.
 
@@ -278,7 +283,7 @@ agent session. Setup also requires valid policy.
 You don't need to change policy to let an agent do one blocked thing.
 When Shield blocks a change to the agent's own configuration folder, a Git
 command that may replace the policy files, a credentials read the agent cannot
-ask about, a policy Deny, an Ask in Codex, an Ask Shield
+ask about, a policy Deny in legacy policy, an Ask in Codex, an Ask Shield
 refuses in Claude Code auto mode (see
 [`claude_auto_mode_review`](policy-files.md#settings)), or a Codex tool Shield
 cannot check, the agent can ask you in the
@@ -288,6 +293,17 @@ and what allowing it can do. If you accept, the agent repeats the identical
 request once within five minutes; anything else is still blocked. Approval
 creates no standing permission. If you decline, the agent
 continues without it.
+
+In [legacy policy](policy-files.md#migrate-a-legacy-project), you can allow a
+request that a Deny rule blocked. The form says that accepting overrides a deny
+and names the rule. The rule stays in place and denies the next matching
+request. In `request_list` and `request_show`, such a request has
+`policy.overrides_deny: true`, with the denying rules in `policy.rules`. The value
+is `false` when something else blocked the request, such as an Ask or one of
+Shield's own checks.
+
+In explicit access policy, a Deny has no one-time approval. Change the rule, or
+review a [temporary policy change](session-grants.md) for the conversation.
 
 The full one-time approval form has a 12,000 UTF-8 byte limit. For a patch,
 that includes its exact text, affected paths and review details. Shield shares
@@ -521,7 +537,11 @@ shield request deny REQUEST
 These commands cover restricted text-read and checked native requests together.
 Approval confirms one stored Ask request for an exact retry, with a five-minute
 grant. Request resources, origin, project and active policy must still match.
-Policy denials cannot be approved. Deny cancels a pending request or revokes an
+`shield request approve` cannot override a policy Deny. For a request that an
+agent's hook blocked, the agent can ask you in its own session: see
+[allowing one blocked request](#allowing-one-blocked-request), which also says
+when that can override a Deny.
+`shield request deny` cancels a pending request or revokes an
 unused grant. A consumed grant cannot authorize another execution.
 
 Read, checked-run and native-hook terminal outcomes remain available for up to ten minutes

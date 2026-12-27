@@ -6,4 +6,5 @@ $ shield doctor
 --- terminal
 No Shield agent integration is configured.
 Use Shield setup to connect an agent.
+Version: [SHIELD-VERSION] (build [SHORT-DIGEST])
 --- exit 0

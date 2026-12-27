@@ -253,7 +253,9 @@ exact capture. Stale reviews require a fresh decision.
 for the affected settings and the next repair step. Their `next` value names
 the project, tool and arguments or the scoped operator command when one is
 available. Configured hooks leave host loading and live interception unverified.
-Use `history_list` for retained interception evidence.
+Use `history_list` for retained interception evidence. Both name the Shield that
+answers the call in `data.shield`, with its `version` and `build`. A
+`compact: true` or `readiness_agent` result can leave it out.
 
 Use `request_list({"approvable_only":true,"limit":10})` for recent requests
 this connection can submit for review. Add an exact `session_id` to limit
@@ -266,6 +268,8 @@ does not verify the operation's inputs.
 `request_list` and `request_show` include native hook requests as well as read
 and execution requests. `request_deny` asks the user to deny a pending request
 or revoke its unused grant; consumption and revocation are mutually exclusive.
+For a native hook request, `policy.overrides_deny` says whether approving it
+overrides a Deny rule, and `policy.rules` names the denying rules.
 The complete one-time review of an edit fits up to 12,000 UTF-8 bytes, including
 paths and review text. Split a larger change into complete patches at file or
 hunk boundaries so each patch can be shown in full.

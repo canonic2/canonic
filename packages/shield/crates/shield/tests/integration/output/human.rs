@@ -66,13 +66,12 @@ fn filters(paths: &[(&Path, &str)]) -> Vec<(String, String)> {
             .map(|p| (regex::escape(&p), (*name).to_owned()))
         })
         .collect();
-    filters.push((
-        format!(
-            "requires Shield {}",
-            regex::escape(env!("CARGO_PKG_VERSION"))
-        ),
-        "requires Shield [SHIELD-VERSION]".into(),
-    ));
+    for label in ["requires Shield", "Version:"] {
+        filters.push((
+            format!("{label} {}", regex::escape(env!("CARGO_PKG_VERSION"))),
+            format!("{label} [SHIELD-VERSION]"),
+        ));
+    }
     let binary = assert_cmd::cargo::cargo_bin!("shield")
         .canonicalize()
         .expect("built Shield executable");

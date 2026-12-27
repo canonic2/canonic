@@ -164,6 +164,10 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
     {
         let _ = writeln!(output, "{guidance}");
     }
+    let shield = &value["shield"];
+    if let (Some(version), Some(build)) = (shield["version"].as_str(), shield["build"].as_str()) {
+        let _ = writeln!(output, "Version: {version} (build {build})");
+    }
     output
 }
 
@@ -543,7 +547,11 @@ mod tests {
         let text = status(&report, false);
         assert_eq!(
             text,
-            "No Shield agent integration is configured.\nUse Shield setup to connect an agent.\n"
+            format!(
+                "No Shield agent integration is configured.\nUse Shield setup to connect an agent.\nVersion: {} (build {})\n",
+                env!("CARGO_PKG_VERSION"),
+                env!("SHIELD_BUILD")
+            )
         );
     }
 

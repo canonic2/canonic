@@ -183,7 +183,7 @@ mod tests {
             let user = wire["hookSpecificOutput"]["permissionDecisionReason"]
                 .as_str()
                 .unwrap();
-            assert!(user.starts_with("Shield: denied."));
+            assert!(user.starts_with(&format!("{} denied.", crate::agents::SPEAKER)));
             assert!(user.contains("/srv/acme/tasks/job.output"));
             for private in [
                 "{",

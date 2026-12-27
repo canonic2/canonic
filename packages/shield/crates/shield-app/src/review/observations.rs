@@ -302,10 +302,15 @@ fn recent(root: &Path, visit: impl FnMut(&Value) -> ControlFlow<()>) -> Option<(
     history::recent(&store, &state, visit).ok().map(|_| ())
 }
 
-/// The stored explanation of one native call's Ask decision, when that decision
-/// is still in the bounded history tail. The scan stops at the call's decision.
+/// The code and stored explanation of one native call's Ask decision, when that
+/// decision is still in the bounded history tail. The code tells a policy Ask
+/// from one of Shield's own checks. The scan stops at the call's decision.
 /// A completion through the host is not operator approval, so none is required.
-pub(crate) fn asked_explanation(root: &Path, session: &str, tool_use_id: &str) -> Option<Value> {
+pub(crate) fn asked_decision(
+    root: &Path,
+    session: &str,
+    tool_use_id: &str,
+) -> Option<(Value, Value)> {
     let mut decision = None;
     recent(root, |event| {
         if event["kind"] == "decision"
@@ -319,13 +324,12 @@ pub(crate) fn asked_explanation(root: &Path, session: &str, tool_use_id: &str) -
         }
     })?;
     let decision = decision?;
-    let evaluation = &decision["details"]["evaluation"];
-    Some(
-        evaluation
-            .get("explanation")
-            .unwrap_or(&evaluation["evaluation"])
-            .clone(),
-    )
+    let details = &decision["details"];
+    let evaluation = &details["evaluation"];
+    let explanation = evaluation
+        .get("explanation")
+        .unwrap_or(&evaluation["evaluation"]);
+    Some((details["code"].clone(), explanation.clone()))
 }
 
 /// The request a history entry recorded: its operation, the agent and when, so

@@ -407,7 +407,10 @@ fn web_reviews_decline_suppresses_save_offers_in_ten_native_calls() {
         // Without the save offer, the person still reads why policy asks.
         assert_ne!(
             asked["hookSpecificOutput"]["permissionDecisionReason"],
-            "Shield: approval required. Allow this request?",
+            format!(
+                "{} approval required. Allow this request?",
+                crate::agents::SPEAKER
+            ),
             "{asked}"
         );
         for instruction in ["policy_propose", "policy_apply", "review_ids"] {
@@ -520,10 +523,11 @@ fn claude_auto_asks_reach_auto_mode_unless_the_project_opts_into_shield_review()
 }
 
 #[test]
-fn explicit_policy_auto_asks_follow_the_setting() {
+fn explicit_policy_auto_asks_follow_the_setting_and_denies_offer_no_approval() {
     let root = assert_fs::TempDir::new().unwrap();
     let rules = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],
-        "rules":[{"id":"acme-publish","decision":"ask","conditions":{"domain":"argv","executable":"acme-publish","arguments":{"kind":"any"}}}]})
+        "rules":[{"id":"acme-publish","decision":"ask","conditions":{"domain":"argv","executable":"acme-publish","arguments":{"kind":"any"}}},
+            {"id":"acme-remove","decision":"deny","conditions":{"domain":"argv","executable":"acme-remove","arguments":{"kind":"any"}}}]})
     .to_string();
     let bundle = Bundle::capture(
         "schema_version: 2\npacks: []\nrules: rules.yml\naccess_paths:\n  write: [.]\n",
@@ -534,9 +538,16 @@ fn explicit_policy_auto_asks_follow_the_setting() {
     let context = review::mcp::initialize_fixture(root.path(), &bundle);
     let root = Path::new(&context.project_root);
     enroll(root);
-    let host = json!({"hook_event_name":"PreToolUse","permission_mode":"auto","tool_name":"Bash",
+    let mut host = json!({"hook_event_name":"PreToolUse","permission_mode":"auto","tool_name":"Bash",
         "tool_use_id":"acme-explicit","session_id":"acme-session","cwd":root,
-        "tool_input":{"command":"acme-publish"}});
+        "tool_input":{"command":"acme-remove"}});
+    let denied = hook(root, "claude", Event::Before, &host);
+    assert_eq!(
+        denied["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{denied}"
+    );
+    assert!(offered_id(&denied).is_none(), "{denied}");
+    host["tool_input"] = json!({"command":"acme-publish"});
     for (enabled, decision) in [(None, "ask"), (Some(true), "deny"), (Some(false), "ask")] {
         if let Some(enabled) = enabled {
             review::claude_auto_mode_review_fixture(&context, enabled);
@@ -2232,7 +2243,7 @@ fn codex_prefix_commands_without_a_complete_allow_can_be_approved_once() {
     let ask = |source: &str| {
         let refused = refuse(source);
         assert!(
-            reason(&refused).starts_with("Shield: approval required."),
+            reason(&refused).starts_with(&format!("{} approval required.", crate::agents::SPEAKER)),
             "{source}: {refused}"
         );
         let id = offered_id(&refused).unwrap_or_else(|| panic!("{source}: {refused}"));
@@ -2404,7 +2415,8 @@ fn codex_offers_its_unpromptable_ask_only_when_the_form_shows_it_whole() {
     assert_eq!(
         reason(&asked),
         format!(
-            "Shield: approval required. Codex cannot request approval here.{}",
+            "{} approval required. Codex cannot request approval here.{}",
+            crate::agents::SPEAKER,
             super::OFFER
         )
     );
