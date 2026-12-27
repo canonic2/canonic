@@ -90,9 +90,7 @@ test('official SDK negotiates lifecycle and validates all decisions with strict 
     if (decision === 'allow') {
       const braces = await client.callTool({ name: 'policy_evaluate', arguments: { ...shell(root, 'acme re{a..a}d', 'bash'), details: true } });
       assert.equal(braces.isError, false);
-      assert.equal(data(braces).decision, 'ask');
-      assert.ok(data(braces).analysis_coverage.operations.some(operation =>
-        operation.coverage === 'possible-brace-expansion'));
+      assert.equal(data(braces).decision, 'allow');
       assert.ok(data(braces).analysis_coverage.operations.some(operation =>
         operation.evaluation?.decision === 'allow'));
     }

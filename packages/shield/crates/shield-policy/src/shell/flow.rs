@@ -1,8 +1,9 @@
 //! Conservative control-flow traversal, scope joins and bounded loop evaluation.
 use super::structure::Node;
 use super::{
-    Analysis, Coverage, Data, Decision, Dialect, Error, LiteralLaunch, Operation, State, bindings,
-    control, may_change_files, only_reads, positional_words, redirection, structure, taint,
+    Analysis, BraceExpansion, Coverage, Data, Decision, Dialect, Error, LiteralLaunch, Operation,
+    State, bindings, control, may_change_files, only_reads, positional_words, redirection,
+    structure, taint,
 };
 
 impl Analysis<'_> {
@@ -101,7 +102,7 @@ impl Analysis<'_> {
         match node {
             Node::Opaque { span } => {
                 self.complete = false;
-                state.brace_expansion = None;
+                state.brace_expansion = BraceExpansion::Unknown;
                 state.unknown_cwd(false);
                 state.filesystem_mutation();
                 state.command_outcomes();

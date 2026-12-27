@@ -6,6 +6,17 @@ use std::{
     rc::Rc,
 };
 
+/// Whether the shell expands literal lists such as `{a,b}`. The shells agents
+/// run commands in start with the option on, whatever dialect the host reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum BraceExpansion {
+    #[default]
+    On,
+    Off,
+    /// The source ran something that may have changed the option.
+    Unknown,
+}
+
 #[derive(Clone, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -13,7 +24,7 @@ use std::{
 )]
 pub(super) struct State {
     pub(super) stopped: bool,
-    pub(super) brace_expansion: Option<bool>,
+    pub(super) brace_expansion: BraceExpansion,
     pub(super) cwd_unknown: bool,
     /// Every path that made `cwd_unknown` true came from an unresolved `cd`.
     pub(super) cwd_unknown_from_cd: bool,
@@ -143,7 +154,7 @@ impl State {
         self.edits_only &= self.filesystem_unknown;
         self.environment_unknown |= other.environment_unknown;
         if self.brace_expansion != other.brace_expansion {
-            self.brace_expansion = None;
+            self.brace_expansion = BraceExpansion::Unknown;
         }
         self.defined_functions
             .retain(|name| other.defined_functions.contains(name));
@@ -184,20 +195,33 @@ impl State {
 }
 
 pub(super) fn state_effect(executable: &str, arguments: Option<&[String]>, state: &mut State) {
-    let brace_expansion = if executable == "set" {
-        arguments.and_then(|arguments| match arguments {
-            [value] if value == "-B" => Some(true),
-            [value] if value == "+B" => Some(false),
-            [option, value] if value == "braceexpand" && option == "-o" => Some(true),
-            [option, value] if value == "braceexpand" && option == "+o" => Some(false),
-            _ => None,
-        })
-    } else {
-        None
-    };
-    apply_state_effect(executable, arguments, state);
-    if brace_expansion.is_some() {
+    if let Some(brace_expansion) = brace_expansion_effect(executable, arguments) {
         state.brace_expansion = brace_expansion;
+    }
+    apply_state_effect(executable, arguments, state);
+}
+
+/// The brace expansion setting a command leaves, or None when it keeps it.
+fn brace_expansion_effect(
+    executable: &str,
+    arguments: Option<&[String]>,
+) -> Option<BraceExpansion> {
+    match (executable, arguments) {
+        ("set", Some(arguments)) => match arguments {
+            [value] if value == "-B" => Some(BraceExpansion::On),
+            [value] if value == "+B" => Some(BraceExpansion::Off),
+            [option, value] if value == "braceexpand" && option == "-o" => Some(BraceExpansion::On),
+            [option, value] if value == "braceexpand" && option == "+o" => {
+                Some(BraceExpansion::Off)
+            }
+            _ => arguments
+                .iter()
+                .take_while(|argument| *argument != "--")
+                .any(|argument| argument.contains('B') || argument == "braceexpand")
+                .then_some(BraceExpansion::Unknown),
+        },
+        ("set" | "shopt" | "eval" | "source" | ".", _) => Some(BraceExpansion::Unknown),
+        _ => None,
     }
 }
 
@@ -265,7 +289,6 @@ fn apply_state_effect(executable: &str, arguments: Option<&[String]>, state: &mu
             state.variables.remove("OLDPWD");
         }
         "eval" | "source" | "." => {
-            state.brace_expansion = None;
             state.unknown_cwd(false);
             state.environment_unknown = true;
             state.variables.clear();
@@ -293,7 +316,6 @@ fn apply_state_effect(executable: &str, arguments: Option<&[String]>, state: &mu
             if bindings::unknown_builtin(name) {
                 state.unknown_cwd(false);
             }
-            state.brace_expansion = None;
             state.environment_unknown = true;
             state.variables.clear();
             state.exported.clear();
@@ -457,7 +479,7 @@ fn bindings_effect(node: &Node, state: &mut State) {
                 }
             }
             if words[0].literal.is_none() {
-                state.brace_expansion = None;
+                state.brace_expansion = BraceExpansion::Unknown;
                 state.unknown_cwd(false);
                 state.environment_unknown = true;
                 state.variables.clear();

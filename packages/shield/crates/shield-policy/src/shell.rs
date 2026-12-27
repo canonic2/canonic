@@ -66,7 +66,9 @@ const TRUSTED_DOWNLOAD: &str = "trusted-download";
 use download::Download;
 use report::{Data, Facts as ReportFacts, Invocation, Parent as SourceParent, Transition};
 use serde_json::{Value, json};
-use state::{FunctionBinding, State, may_change_files, only_reads, state_effect, taint};
+use state::{
+    BraceExpansion, FunctionBinding, State, may_change_files, only_reads, state_effect, taint,
+};
 use std::{collections::BTreeMap, rc::Rc};
 use structure::Node;
 use words::literal_words;
@@ -1448,7 +1450,7 @@ impl Analysis<'_> {
             state.filesystem_mutation();
             state.command_outcomes();
             state.environment_unknown = true;
-            state.brace_expansion = None;
+            state.brace_expansion = BraceExpansion::Unknown;
             state.variables.clear();
             state.defined_functions.clear();
             let rewrite = expansion::unresolved_word(words, |word| word.literal.is_none());
@@ -2451,7 +2453,12 @@ impl Analysis<'_> {
         let old_dialect = self.dialect;
         self.dialect = dialect;
         let mut launch = state.clone();
-        launch.brace_expansion = None;
+        // dash has no brace expansion.
+        launch.brace_expansion = if matches!(words[0].as_str(), "dash" | "/bin/dash") {
+            BraceExpansion::Off
+        } else {
+            BraceExpansion::On
+        };
         launch.functions.clear();
         launch.defined_functions.clear();
         launch.locals.clear();
@@ -2522,7 +2529,7 @@ impl Analysis<'_> {
                 decision = decision.max(Decision::Ask);
             }
             let mut launch = state.clone();
-            launch.brace_expansion = None;
+            launch.brace_expansion = BraceExpansion::On;
             launch.unknown_cwd(false);
             launch.environment_unknown = true;
             launch.functions.clear();
@@ -2790,7 +2797,7 @@ impl Analysis<'_> {
             state.filesystem_mutation();
         }
         let mut changing = None;
-        if self.dialect == Dialect::Bash && state.brace_expansion.is_none() {
+        if state.brace_expansion == BraceExpansion::Unknown {
             for word in words {
                 // A word such as `{}` or `stash@{0}` reads the same whether or
                 // not braceexpand is on.
@@ -3101,8 +3108,7 @@ fn positional_words(
             result.push(word.clone());
             continue;
         }
-        if dialect == Dialect::Bash
-            && state.brace_expansion != Some(false)
+        if state.brace_expansion != BraceExpansion::Off
             && word.fragments.len() == 1
             && word.fragments[0].kind == "unquoted"
             && word.raw.contains('{')
