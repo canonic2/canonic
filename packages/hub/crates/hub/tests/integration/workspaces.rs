@@ -9,6 +9,8 @@ mod gate;
 #[cfg(test)]
 mod git;
 #[cfg(test)]
+mod hook_approval;
+#[cfg(test)]
 pub(super) mod mcp;
 #[cfg(test)]
 mod portability;

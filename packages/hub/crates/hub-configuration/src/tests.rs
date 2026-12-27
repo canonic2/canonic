@@ -718,6 +718,20 @@ fn delegated_runtime_options_validate_scope_and_bounds() {
 }
 
 #[test]
+fn workspace_commands_can_run_for_fifteen_minutes() {
+    for event in ["after_checkout", "before_remove"] {
+        let recipe = |timeout: u32| {
+            json!({"version":2,"hooks":{event:[
+                {"action":"command","id":"install","command":["install-tool"],"timeout_ms":timeout}
+            ]}})
+        };
+        assert!(parse(&recipe(900_000)).is_ok(), "{event}");
+        let error = parse(&recipe(900_001)).err().unwrap();
+        assert_eq!(error.field, format!("/hooks/{event}/0/timeout_ms"));
+    }
+}
+
+#[test]
 fn semantic_bounds_and_identifier_limits_are_enforced() {
     for name in ["", "1bad", "UPPER", "bad/name", &"a".repeat(65)] {
         assert!(

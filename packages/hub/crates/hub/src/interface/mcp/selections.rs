@@ -1,6 +1,9 @@
-//! Validated selection rounds. These retain inputs, never mutation authority.
-use super::{configuration, envelopes, input};
-use crate::interface::cli::Cli;
+//! Validated selection rounds. These retain inputs, never mutation authority:
+//! an answer about checkout hooks is saved, and the call it belongs to then
+//! starts over and checks it again.
+use super::{commands, configuration, envelopes, input};
+use crate::checkout::hooks::approval::{Decision, Review};
+use crate::interface::{cli::Cli, hook_approval};
 use crate::workspaces;
 use canonic_mcp_kit::{
     RequestContext, RpcError,
@@ -12,18 +15,36 @@ use serde_json::{Value, json};
 pub(super) struct Selection {
     pub question: Request,
     arguments: Value,
-    fields: Vec<&'static str>,
+    purpose: Purpose,
 }
+
+enum Purpose {
+    /// The answer supplies these arguments of the call.
+    Arguments(Vec<&'static str>),
+    /// The answer says whether checkouts run these hook commands.
+    Hooks(Box<Review>),
+}
+
+/// The form field for [`Purpose::Hooks`] and its choices.
+const HOOKS: &str = "commands";
+const RUN: &str = "run";
+const SKIP: &str = "skip";
 
 impl Selection {
     pub(super) fn answer(&self, answer: Answer) -> Result<Value, Value> {
+        let fields = match &self.purpose {
+            Purpose::Arguments(fields) => fields,
+            Purpose::Hooks(review) => {
+                return decide(review, &answer).map(|()| self.arguments.clone());
+            }
+        };
         match answer {
             Answer::Response(response) if response.action == Action::Accept => {
                 let Some(content) = response.content else {
                     return Err(fallback());
                 };
                 let mut arguments = self.arguments.clone();
-                for field in &self.fields {
+                for field in fields {
                     let Some(value) = content.get(*field) else {
                         return Err(fallback());
                     };
@@ -41,6 +62,64 @@ impl Selection {
                 "Selection cancelled; nothing changed",
             )),
         }
+    }
+
+    /// The result when the host cannot show the question.
+    fn unavailable(&self) -> Value {
+        match &self.purpose {
+            Purpose::Arguments(_) => fallback(),
+            Purpose::Hooks(review) => envelopes::workspace_error(&review.refusal()),
+        }
+    }
+}
+
+/// Saves an explicit choice only. Some hosts decline or cancel every form
+/// without showing it, so neither says what the user wants.
+fn decide(review: &Review, answer: &Answer) -> Result<(), Value> {
+    let choice = match answer {
+        Answer::Response(response) if response.action == Action::Accept => response
+            .content
+            .as_ref()
+            .and_then(|content| content[HOOKS].as_str()),
+        _ => None,
+    };
+    match choice {
+        Some(RUN) => review.save(Decision::Approved),
+        Some(SKIP) => review.save(Decision::Declined),
+        _ => Err(review.refusal()),
+    }
+    .map_err(|error| envelopes::workspace_error(&error))
+}
+
+/// Asks about the checkout hook commands a call would run and the user hasn't
+/// decided on. A call that cannot be read is left to its own refusal.
+fn hooks(cli: &Cli, name: &str, arguments: &Value) -> Result<Option<Selection>, Value> {
+    if commands::conflict(name, arguments).is_some() {
+        return Ok(None);
+    }
+    let Some(command) = commands::command(name, arguments) else {
+        return Ok(None);
+    };
+    let Ok(Some(review)) = hook_approval::pending(&Cli {
+        command,
+        ..cli.clone()
+    }) else {
+        return Ok(None);
+    };
+    let form = Form::new(
+        json!({"type":"object","required":[HOOKS],"properties":{HOOKS:{
+        "type":"string","title":hook_approval::QUESTION,"oneOf":[
+            {"const":RUN,"title":hook_approval::RUN},
+            {"const":SKIP,"title":hook_approval::CONTINUE}]}}}),
+    );
+    match form.and_then(|form| Request::form(&review.text(), form)) {
+        Ok(question) => Ok(Some(Selection {
+            question,
+            arguments: arguments.clone(),
+            purpose: Purpose::Hooks(Box::new(review)),
+        })),
+        // Too long for a form, which must show all of it.
+        Err(_) => Err(envelopes::workspace_error(&review.refusal())),
     }
 }
 
@@ -65,7 +144,7 @@ fn question(
         .map(|question| Selection {
             question,
             arguments,
-            fields: fields.to_vec(),
+            purpose: Purpose::Arguments(fields.to_vec()),
         })
         .map_err(|_| fallback())
 }
@@ -87,6 +166,9 @@ pub(super) fn prepare(
 ) -> Result<Option<Selection>, Value> {
     if arguments["dry_run"] == true {
         return Ok(None);
+    }
+    if runs_hooks(name) {
+        return hooks(cli, name, arguments);
     }
     if name == "setup" && (arguments["select"] == true || arguments["select_servers"] == true) {
         let root = configuration::choice_root(cli, arguments)?;
@@ -126,6 +208,11 @@ pub(super) fn prepare(
     Ok(None)
 }
 
+/// Tools that run a project's checkout hooks.
+fn runs_hooks(name: &str) -> bool {
+    matches!(name, "workspace_create" | "workspace_prepare")
+}
+
 /// The workspace whose checkout a call's `project` names, unless the call selects
 /// workspaces itself. A project root or an unlinked folder names none.
 pub(super) fn linked_workspace(arguments: &Value) -> workspaces::Result<Option<String>> {
@@ -160,6 +247,10 @@ pub(super) fn revalidate(
     original: &Value,
     selected: &Value,
 ) -> Result<(), Value> {
+    if runs_hooks(name) {
+        // The answer is saved and the arguments are the caller's own.
+        return Ok(());
+    }
     let actions = if name == "setup" {
         "Request setup selection again for the intended project or scope."
     } else {
@@ -293,7 +384,7 @@ impl Selections {
         let requests = Requests::new(vec![("selection".into(), selection.question.clone())])
             .expect("one validated selection");
         let Ok(interim) = context.elicitation(requests, Some(&state)) else {
-            return Outcome::Tool(envelopes::result(fallback()));
+            return Outcome::Tool(envelopes::result(selection.unavailable()));
         };
         let bytes = input::measure(&(
             original,

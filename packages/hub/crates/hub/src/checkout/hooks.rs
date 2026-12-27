@@ -1,5 +1,7 @@
 //! Ordered checkout setup effects with durable progress on the owning registration.
 
+pub(crate) mod approval;
+
 use crate::execution::hooks as commands;
 use crate::features::configuration::{
     self,
@@ -49,13 +51,34 @@ enum Step {
     },
 }
 
+impl Step {
+    fn id(&self) -> &str {
+        match self {
+            Self::SecretsSync { id, .. } | Self::SkippedCommand { id } => id,
+            Self::Command { invocation } => &invocation.id,
+        }
+    }
+}
+
 impl Progress {
-    /// Whether steps remain to run.
-    pub(crate) fn unfinished(&self) -> bool {
-        self.completed < self.steps.len()
+    /// The hook that runs now or next, until every step has finished.
+    pub(crate) fn current(&self) -> Option<&str> {
+        self.steps.get(self.completed).map(Step::id)
     }
 
-    pub(crate) fn view(&self, failed: bool, cancelled: bool) -> Value {
+    /// The commands that haven't finished.
+    pub(crate) fn remaining_commands(&self) -> Vec<commands::Command> {
+        self.steps
+            .iter()
+            .skip(self.completed)
+            .filter_map(|step| match step {
+                Step::Command { invocation } => Some(invocation.clone()),
+                Step::SecretsSync { .. } | Step::SkippedCommand { .. } => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn view(&self, state: &Path, failed: bool, cancelled: bool) -> Value {
         json!(self.steps.iter().enumerate().map(|(index, step)| {
             let status = if index < self.completed { "completed" }
                 else if cancelled { "cancelled" }
@@ -68,10 +91,21 @@ impl Progress {
                 Step::Command { invocation } =>
                     json!({"id":invocation.id,"action":"command","status":status}),
                 Step::SkippedCommand { id } =>
-                    json!({"id":id,"action":"command","status":"skipped"}),
+                    json!({"id":id,"action":"command","status":"skipped",
+                        "reason":"The user hasn't approved this command.",
+                        "next_action":approval::review_action(state)}),
             }
         }).collect::<Vec<_>>())
     }
+}
+
+/// Whether `operation` stopped at a command the user hasn't decided on.
+pub(crate) fn awaits_approval(operation: &Operation) -> bool {
+    operation
+        .failure_context
+        .get("cause")
+        .and_then(Value::as_str)
+        == Some("hook_approval_required")
 }
 
 pub(crate) fn blocked(error: &Error) -> bool {
@@ -151,11 +185,16 @@ fn plan(project: &Path) -> Result<Option<Progress>> {
                     suggestions,
                 }
             }
-            Hook::Command { .. } if config.recipe.hooks.allow_commands => Step::Command {
-                invocation: commands::Command::from_hook(&config.recipe, hook, None)
-                    .expect("workspace command hook"),
+            // Whether the user lets it run is checked when its turn comes.
+            Hook::Command { .. } => Step::Command {
+                invocation: commands::Command::from_hook(
+                    &config.recipe,
+                    Event::AfterCheckout,
+                    hook,
+                    None,
+                )
+                .expect("workspace command hook"),
             },
-            Hook::Command { id, .. } => Step::SkippedCommand { id: id.clone() },
         })
         .collect();
     if steps.is_empty() {
@@ -231,20 +270,18 @@ impl Engine {
                         error.code = INTERRUPTED.into();
                         return Err(error);
                     }
-                    let config = configuration::load(project, &BTreeMap::new())
-                        .ok()
-                        .filter(|config| config.recipe.hooks.allow_commands)
-                        .ok_or_else(|| {
-                            blocked_error(
-                                Some(&action.id),
-                                &Error::new(
-                                    "hook_approval_required",
-                                    "restore local command hook approval to resume this step",
-                                ),
-                            )
+                    let blocked = |error: Error| blocked_error(Some(&action.id), &error);
+                    let config =
+                        configuration::load(project, &BTreeMap::new()).map_err(|error| {
+                            blocked(Error::new("hook_configuration", error.to_string()))
                         })?;
+                    let decision = approval::decided(&config, &action).map_err(blocked)?;
+                    if decision == approval::Decision::Declined {
+                        progress.steps[progress.completed] = Step::SkippedCommand { id: action.id };
+                        continue;
+                    }
                     let sandbox = commands::workspace_sandbox(&config.recipe, workspace, data)
-                        .map_err(|error| blocked_error(Some(&action.id), &error))?;
+                        .map_err(blocked)?;
                     progress.command_started = true;
                     self.save_checkout_hooks(operation, &progress)?;
                     let context = commands::Context {

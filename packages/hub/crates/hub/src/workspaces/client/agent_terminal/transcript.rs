@@ -212,7 +212,7 @@ mod tests {
         // Hub can't pass over what it can't read yet, so it reads nothing.
         let folder = profile.file.parent().unwrap().parent().unwrap();
         let readable = fs::metadata(folder).unwrap().permissions();
-        fs::set_permissions(folder, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o000)).unwrap();
         for transcript in [&mut unsaved, &mut saved] {
             assert_eq!(transcript.read(OPEN), []);
         }

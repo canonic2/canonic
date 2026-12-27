@@ -774,7 +774,10 @@ fn print_private_output(output: &Value) {
 fn configuration_command(command: &Command) -> bool {
     matches!(
         command,
-        Command::Init { .. } | Command::Config { .. } | Command::Secret { .. }
+        Command::Init { .. }
+            | Command::Config { .. }
+            | Command::Secret { .. }
+            | Command::Hook { .. }
     )
 }
 
@@ -911,6 +914,9 @@ fn execute_configuration(cli: &Cli) -> Result<Value, CommandError> {
         Command::Secret {
             command: cli::SecretsCommand::Approve(options),
         } => Ok(crate::interface::secret_approval::run(cli, options)?),
+        Command::Hook {
+            command: cli::HookCommand::Approve,
+        } => Ok(crate::interface::hook_approval::run(cli)?),
         Command::Config {
             command: cli::ConfigCommand::Check { secrets: true, .. },
         } => Ok(crate::execution::secrets::check_settings()?),
@@ -968,17 +974,7 @@ fn execute_configuration(cli: &Cli) -> Result<Value, CommandError> {
                 }
                 return Ok(inspection);
             }
-            let hooks = &config.recipe.hooks;
-            let disabled_command_hooks = if hooks.allow_commands {
-                0
-            } else {
-                hooks
-                    .events()
-                    .into_iter()
-                    .flat_map(|(_, hooks)| hooks)
-                    .filter(|hook| matches!(hook, configuration::hooks::Hook::Command { .. }))
-                    .count()
-            };
+            let disabled_command_hooks = checkout::hooks::approval::unapproved(&config);
             let mut result = json!({"location":location,"inputs":config.inputs,"services":config.recipe.services.len(),"commands":config.recipe.commands.len(),"valid":true,"disabled_command_hooks":disabled_command_hooks});
             if matches!(
                 cli.command,
@@ -1167,6 +1163,9 @@ fn workspace(
         }
     }
     validate_removal(cli)?;
+    if !crate::interface::hook_approval::settle(cli)? {
+        return Ok((json!({"cancelled_by_user":true}), None));
+    }
     workspace_chosen(cli, wait, report)
 }
 
@@ -1283,6 +1282,10 @@ fn workspace_batch(
                         .into());
                     }
                 }
+            }
+            // One question covers the batch.
+            if !crate::interface::hook_approval::settle(cli)? {
+                return Ok(Some(json!({"cancelled_by_user":true})));
             }
             Ok(Some(batch::run_commands(None, prepared, wait)))
         }
@@ -1494,6 +1497,9 @@ fn workspace_batch(
                     (selector, single)
                 })
                 .collect();
+            if !crate::interface::hook_approval::settle(cli)? {
+                return Ok(Some(json!({"cancelled_by_user":true})));
+            }
             Ok(Some(batch::run_commands(None, items, wait)))
         }
         Command::Process {
@@ -1974,6 +1980,7 @@ pub(crate) fn overrides(
 fn human(command: &Command, data: &Value) -> String {
     match command {
         Command::Secret { .. } => crate::interface::secret_approval::human(data),
+        Command::Hook { .. } => crate::interface::hook_approval::human(data),
         Command::Config {
             command: cli::ConfigCommand::Check { secrets: true, .. },
         } => data["message"].as_str().unwrap_or_default().to_owned(),
@@ -2003,7 +2010,7 @@ fn human(command: &Command, data: &Value) -> String {
             if disabled > 0 {
                 write!(
                     message,
-                    "\n{disabled} command hook(s) disabled. Enable hooks.allow_commands in hub.local.yml."
+                    "\n{disabled} command hook(s) not approved. Approve checkout hooks with hub hook approve, or every command hook with hooks.allow_commands in hub.local.yml."
                 ).expect("writing to a string");
             }
             message

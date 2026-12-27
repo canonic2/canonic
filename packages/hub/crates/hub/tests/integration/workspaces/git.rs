@@ -479,11 +479,7 @@ fn checkout_hooks_resume_at_the_blocked_step_in_the_same_checkout() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "One project exercises the full approval boundary for checkout and removal hooks"
-)]
-fn checkout_and_removal_command_hooks_require_local_approval_and_exact_confirmation() {
+fn local_approval_covers_checkout_and_removal_commands_with_exact_confirmation() {
     let manager = Manager::new();
     initialize(&manager);
     fs::create_dir(manager.project.join("scripts")).unwrap();
@@ -521,27 +517,6 @@ hooks:
         &["commit", "-m", "configure command hooks"],
     );
 
-    let mut create = args(&manager, "no-approval", &fresh_id());
-    create.truncate(create.len() - 2);
-    let unapproved = invoke(&manager, &create);
-    assert_eq!(unapproved["data"]["preparation"]["outcome"], "ready");
-    let base = &unapproved["data"]["workspace"]["base_selection"]["git"];
-    assert_eq!(base["reason"], "local_head", "{unapproved}");
-    assert_eq!(
-        base["commit"],
-        git(&manager.project, &["rev-parse", "HEAD"])
-    );
-    assert_eq!(
-        unapproved["data"]["workspace"]["hooks"]["after_checkout"][0]["status"], "skipped",
-        "{unapproved}"
-    );
-    assert!(
-        !manager
-            .project
-            .with_file_name("no-approval")
-            .join(".hook-marker")
-            .exists()
-    );
     let approval = manager.project.with_file_name("approval.yml");
     fs::write(&approval, "version: 2\nhooks: {allow_commands: true}\n").unwrap();
     let local = manager.project.join("hub.local.yml");
@@ -567,10 +542,18 @@ hooks:
         "version: 2\nhooks: {allow_commands: true}\n",
     )
     .unwrap();
-    let created = invoke(&manager, &args(&manager, "with-approval", &fresh_id()));
+    let mut create = args(&manager, "with-approval", &fresh_id());
+    create.truncate(create.len() - 2);
+    let created = invoke(&manager, &create);
     assert_eq!(
         created["data"]["preparation"]["outcome"], "ready",
         "{created}"
+    );
+    let base = &created["data"]["workspace"]["base_selection"]["git"];
+    assert_eq!(base["reason"], "local_head", "{created}");
+    assert_eq!(
+        base["commit"],
+        git(&manager.project, &["rev-parse", "HEAD"])
     );
     assert_eq!(
         created["data"]["workspace"]["hooks"]["after_checkout"][0]["status"], "completed",
@@ -674,7 +657,7 @@ fn approved_checkout_command(manager: &Manager, script: &str) {
     initialize(manager);
     fs::write(manager.project.join(".gitignore"), "hub.local.yml\n.hub/\n").unwrap();
     let recipe = json!({"version":2,"hooks":{"after_checkout":[{
-        "id":"setup","action":"command","command":["/bin/sh","-c",script],"timeout_ms":60_000
+        "id":"setup","action":"command","command":["/bin/sh","-c",script],"timeout_ms":600_000
     }]}});
     fs::write(manager.project.join("hub.yml"), recipe.to_string()).unwrap();
     git(&manager.project, &["add", ".gitignore", "hub.yml"]);
@@ -790,10 +773,34 @@ fn checkout_command_retry_rechecks_local_approval() {
         .unwrap();
     assert!(!retry.status.success());
     let retry: Value = serde_json::from_slice(&retry.stdout).unwrap();
-    assert_eq!(
-        retry["error"]["context"]["cause"], "hook_approval_required",
-        "{retry}"
+    assert_eq!(retry["error"]["code"], "hook_approval_required", "{retry}");
+    // The manager checks again, whatever its caller settled first. Its reply
+    // may already carry the outcome.
+    let accepted = raw(
+        &manager.root,
+        &json!({"command":"prepare","workspace":view["data"]["workspace"]["id"],"selection":{
+            "operation":request,"generation":generation,"from":null,"repo_from":[]
+        },"request_id":fresh_id()}),
     );
+    assert!(
+        matches!(error_code(&accepted), "" | "workspace_hook"),
+        "{accepted}"
+    );
+    let blocked = settled(
+        &manager,
+        call(&manager.root, &["operation", "show", &request]),
+    );
+    let preparation = &blocked["data"]["preparation"];
+    let context = &preparation["blocker"]["context"];
+    assert_eq!(context["cause"], "hook_approval_required", "{blocked}");
+    assert_eq!(context["hook"], "setup", "{blocked}");
+    let retry = preparation["next_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["tool"] == "workspace_prepare")
+        .unwrap();
+    assert_eq!(retry["actor"], "user", "{blocked}");
     assert_eq!(
         fs::read_to_string(
             manager
@@ -804,6 +811,47 @@ fn checkout_command_retry_rechecks_local_approval() {
         .unwrap(),
         "attempt\n"
     );
+}
+
+#[test]
+fn a_copied_dependency_folder_says_when_the_checkouts_lockfile_differs() {
+    let manager = Manager::new();
+    let project = &manager.project;
+    fs::write(project.join(".gitignore"), "node_modules/\n.env\n.hub/\n").unwrap();
+    fs::write(
+        project.join("hub.yml"),
+        "version: 2\ncheckout:\n  copy: {node_modules: true, .env: true}\n",
+    )
+    .unwrap();
+    fs::write(project.join("yarn.lock"), "one\n").unwrap();
+    initialize(&manager);
+    fs::write(project.join("yarn.lock"), "two\n").unwrap();
+    git(project, &["commit", "-am", "Update dependencies"]);
+    fs::create_dir(project.join("node_modules")).unwrap();
+    fs::write(project.join("node_modules/lib"), "dependency").unwrap();
+    fs::write(project.join(".env"), "TOKEN=fixture\n").unwrap();
+    let messages = |name: &str, from: &str| {
+        let created = invoke(
+            &manager,
+            &["workspace", "create", name, "--from", from].map(String::from),
+        );
+        let copies = created["data"]["workspace"]["copies"].as_array().unwrap();
+        assert_eq!(copies[0]["path"], ".env", "{created}");
+        assert_eq!(copies[1]["path"], "node_modules", "{created}");
+        [copies[0]["message"].clone(), copies[1]["message"].clone()]
+    };
+    assert_eq!(messages("current", "HEAD"), [Value::Null, Value::Null]);
+    let [environment, dependencies] = messages("earlier", "HEAD^");
+    assert_eq!(
+        dependencies,
+        "install needed: yarn.lock differs from the copy source"
+    );
+    assert!(
+        environment.as_str().unwrap().starts_with("may be stale: "),
+        "{environment}"
+    );
+    let shown = call(&manager.root, &["workspace", "show", "-w", "earlier"]);
+    assert_eq!(shown["data"]["copies"][1]["message"], dependencies);
 }
 
 #[test]

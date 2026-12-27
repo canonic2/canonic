@@ -280,6 +280,12 @@ can include `observed_outcome` from its stable operation ID with `replayed: fals
 
 ### Continue blocked checkout preparation
 
+When a project's [checkout hooks](hooks.md#checkout-commands) run commands the
+user hasn't decided on, `workspace_create` and `workspace_prepare` ask the user
+in the host's form before they create or continue a checkout.
+`hook_approval_required` means the user hasn't answered: give them the command
+in `next` and repeat the call once they have. No argument answers for them.
+
 Creation and `workspace_prepare` return a `preparation` summary. `outcome` is
 `pending`, `ready`, `blocked` or `unknown`; it describes the checkout, not task
 completion or application health. A successful `workspace_show` or
@@ -316,7 +322,7 @@ slow rather than lost. Its `preparation.step` says what the manager is doing:
 | `Waiting to start` | Other workspaces are being prepared first |
 | `Creating the checkout` | Git or Gate is creating it. Gate can also be waiting for other Gate work in the project |
 | `Copying files into the checkout` | The `checkout.copy` paths of `hub.yml` are being copied |
-| `Running the checkout hooks` | The `after_checkout` hooks are running |
+| `Running the checkout hook ID` | That [`after_checkout` hook](hooks.md) is running |
 | `Setting up the workspace` | Hub is publishing agent configuration and the workspace's storage. This can show both before and after the hooks |
 
 While copying, `operation_show` and `workspace_show` include `copying` with the current

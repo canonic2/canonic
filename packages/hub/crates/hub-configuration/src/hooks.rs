@@ -82,8 +82,20 @@ impl Event {
     #[must_use]
     pub const fn max_timeout_ms(self) -> u32 {
         match self {
-            Self::BeforeLaunch | Self::AfterStop => 900_000,
-            _ => 60_000,
+            Self::AfterCheckout | Self::BeforeLaunch | Self::AfterStop | Self::BeforeRemove => {
+                900_000
+            }
+            Self::AfterReady | Self::AfterCompletion => 60_000,
+        }
+    }
+
+    /// The deadline of a command that declares none. Checkout setup, such as
+    /// installing dependencies, takes minutes on a busy machine.
+    #[must_use]
+    pub const fn default_timeout_ms(self) -> u32 {
+        match self {
+            Self::AfterCheckout => 300_000,
+            _ => 10_000,
         }
     }
 }

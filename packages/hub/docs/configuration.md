@@ -36,7 +36,7 @@ starting services, contacting Docker, or allocating ports. The explicit
 effects as warnings.
 
 On success the command prints `Valid project configuration (N services, M commands)`
-and counts command hooks disabled by `hooks.allow_commands` in `hub.local.yml`.
+and counts the command hooks you haven't [approved](hooks.md#approve-command-hooks).
 If the selected configuration or its local override has unresolved Git
 conflict markers, Hub names the file and opening line. Resolve the conflict
 and retry. `hub doctor` also reports the error.
