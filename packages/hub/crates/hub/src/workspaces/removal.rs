@@ -61,16 +61,25 @@ pub(crate) fn with_forget_outcome(
     let Some(forget) = forgotten(engine, id)? else {
         return result;
     };
+    // The record can be forgotten while `result` is being read, which leaves
+    // out what only the record could tell, such as the kept branches.
+    if let Some(last) = &forget.view
+        && last.get("forgotten").is_some()
+    {
+        return Ok(last.clone());
+    }
     match result {
         Ok(mut view) if !forget.done => {
             view["forget_pending"] = json!(true);
             Ok(view)
         }
         Ok(mut view) => {
-            for key in ["forgotten", "forget_error"] {
-                if let Some(value) = forget.view.as_ref().and_then(|done| done.get(key)) {
-                    view[key] = value.clone();
-                }
+            if let Some(error) = forget
+                .view
+                .as_ref()
+                .and_then(|last| last.get("forget_error"))
+            {
+                view["forget_error"] = error.clone();
             }
             Ok(view)
         }

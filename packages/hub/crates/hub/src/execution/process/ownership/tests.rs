@@ -56,12 +56,20 @@ fn submit_after(
     (client.join().unwrap(), published.get())
 }
 
+/// A server whose client limit only bounds a hang, so a client thread the
+/// machine is slow to schedule still gets its answer.
+fn patient_server(directory: &Path) -> Transfers {
+    let mut server = Transfers::open(&directory.join("guard.sock")).unwrap();
+    server.client_timeout = Duration::from_secs(5);
+    server
+}
+
 #[test]
 fn handoff_delayed_and_disconnected_clients_do_not_end_supervision() {
     let temp = tempfile::tempdir_in("/private/tmp").unwrap();
     let root = Root::explicit(temp.path().join("owner")).unwrap();
     let _lease = Lease::acquire(&root, Duration::ZERO).unwrap();
-    let server = Transfers::open(&temp.path().join("guard.sock")).unwrap();
+    let server = patient_server(temp.path());
     drop(UnixStream::connect(&server.path).unwrap());
     let mut report = report();
     server
@@ -89,7 +97,7 @@ fn handoff_refusals_preserve_receipts_after_cleanup_starts_and_at_capacity() {
     let temp = tempfile::tempdir_in("/private/tmp").unwrap();
     let root = Root::explicit(temp.path().join("owner")).unwrap();
     let _lease = Lease::acquire(&root, Duration::ZERO).unwrap();
-    let server = Transfers::open(&temp.path().join("guard.sock")).unwrap();
+    let server = patient_server(temp.path());
     let transfer = Transfer {
         process: native::identity(std::process::id()).unwrap().unwrap(),
         owner: "user_manager".into(),
@@ -98,6 +106,13 @@ fn handoff_refusals_preserve_receipts_after_cleanup_starts_and_at_capacity() {
     let mut report = report();
     let before = report.clone();
     assert_eq!(submit(&server, &mut report, true, &transfer), (2, false));
+    // This request overfills the socket's buffer, so its client is still
+    // writing when the refusal is due.
+    let oversized = Transfer {
+        endpoint: "x".repeat(12 * 1024).into(),
+        ..transfer.clone()
+    };
+    assert_eq!(submit(&server, &mut report, true, &oversized), (2, false));
     assert_eq!(report, before);
     report.transferred = (0..128)
         .map(|index| self::transfer(birth(index + 1000)))

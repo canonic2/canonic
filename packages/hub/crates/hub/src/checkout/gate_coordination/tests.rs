@@ -1675,7 +1675,7 @@ fn gate_branch_cleanup_can_follow_a_separate_worktree_cleanup() {
     );
     assert!(!f.target.exists());
     assert_eq!(git(&f.git.source, &["rev-parse", "review"]), f.git.commit);
-    drop(engine);
+    crate::workspaces::engine::release(engine);
     let engine = Arc::new(Engine::open(&f.profile).unwrap());
     let calls = f.calls().len();
     cleanup(
@@ -1791,7 +1791,7 @@ fn renamed_gate_repositories_keep_runtime_removal_and_later_branch_cleanup_worki
     );
     assert!(!f.target.exists());
     assert_eq!(git(&renamed, &["rev-parse", "review"]), f.git.commit);
-    drop(engine);
+    crate::workspaces::engine::release(engine);
     let engine = Arc::new(Engine::open(&f.profile).unwrap());
     let calls = f.calls().len();
     cleanup(
@@ -1961,7 +1961,7 @@ fn cleanup_friction_renamed_missing_checkout_can_finish_without_raw_git_or_state
         .unwrap();
     let result = settle(&engine, started["operation"]["id"].as_str().unwrap());
     assert_eq!(result["operation"]["phase"], "succeeded", "{result}");
-    drop(engine);
+    crate::workspaces::engine::release(engine);
     let engine = Arc::new(Engine::open(&f.profile).unwrap());
     let workspace = lock(&engine.store).unwrap().state.workspaces[&operation.workspace_id].clone();
     let receipt = workspace.gate_receipt.unwrap();
