@@ -1,6 +1,6 @@
 //! Bounded backend-owned condition observation; no input retries.
 use super::*;
-use crate::browser::page::{Condition, Locator};
+use crate::browser::page::Condition;
 
 const QUERY_KEY: &str = "canonic.testrun.condition-query.v2";
 
@@ -396,12 +396,4 @@ fn annotate_timeout(probe: Option<&Probe>, error: Error, deadline: Instant) -> E
         Some(probe) => probe.locator.timeout(error),
         None => error,
     }
-}
-
-pub(super) fn validate(locator: &Option<Locator>, condition: &Condition) -> Result<(), Error> {
-    if let Some(locator) = locator {
-        locator.selector()?;
-    }
-    condition.validate()?;
-    Ok(())
 }

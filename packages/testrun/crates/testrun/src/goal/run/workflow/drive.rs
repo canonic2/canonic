@@ -412,6 +412,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn structured_and_markdown_fills_choose_the_same_element_and_action() {
+        let markdown = page::parse("fill", &crate::goal::syntax::words("Email Ada"))
+            .unwrap()
+            .unwrap();
+        for surface in [Surface::Device, Surface::Browser] {
+            let action = decode(
+                surface,
+                "fill",
+                json!({"element":{"role":"field","name":"Email"},"value":"Ada"}),
+                Duration::from_secs(1),
+            )
+            .unwrap();
+            let PageAction::Step(step) = action else {
+                panic!()
+            };
+            assert_eq!(step, markdown);
+        }
+    }
+
+    #[test]
     fn terminal_preflight_matches_the_wire_operations() {
         for &op in TERMINAL_OPERATIONS {
             let args = match op {

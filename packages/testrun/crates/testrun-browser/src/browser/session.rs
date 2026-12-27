@@ -11,6 +11,7 @@ use super::{
     journal::Journal,
     lifecycle::{Kind, Operation, Outcome, Phase, State},
 };
+use crate::browser::base_url::ResolveBase as _;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

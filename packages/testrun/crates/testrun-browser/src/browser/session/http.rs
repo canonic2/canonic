@@ -2,6 +2,7 @@
 use super::*;
 use crate::browser::contract::Engine;
 use crate::browser::http::{self, Ready};
+use crate::browser::http_adapter::RouteFetch as _;
 use crate::browser::objects::ObjectRef;
 struct BrowserCookieAccess {
     connection: Connection,

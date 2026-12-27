@@ -225,6 +225,12 @@ steps:
 | Both | `on` with `name`, `goto` with `url`, `read` or `expect` with `element`, `fill` with `element` and `value`, `press` with `keys`, `screenshot` with `name` and `close` |
 | [Terminal](cli-targets.md#test-a-terminal-program) | `open` with `argv` and optional `cols` and `rows`, `type`, `paste` or `expect` with `text`, `press` with `keys`, `click` with `text` and optional `nth`, `resize` with `cols` and `rows`, `read`, `wait_exit` with `code` and `close` |
 
+A device `expect` with state `gone` needs complete accessibility coverage.
+On the iOS simulator, check for an element on the next screen instead.
+`fill` checks replacement support before tapping. On Android, give the
+field a unique identifier or label so Testrun can verify it after focus
+changes. Physical iOS through XCTest cannot replace text.
+
 Use [terminal evidence](cli-targets.md#capture-terminal-evidence) to save a
 PNG and inspectable grid with a goal. A terminal screenshot takes the active
 terminal's screen. Add `output: true` in `with` to render the most recently

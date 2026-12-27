@@ -119,10 +119,6 @@ pub fn validate_handlers(socket: &str, handlers: &Handlers) -> Result<(), &'stat
     }
     Ok(())
 }
-/// New routes forward like the pinned SDK unless the caller selects command mode.
-pub const fn sdk_defaults() -> bool {
-    true
-}
 /// Decoded bytes of one routed message.
 pub const MAX_MESSAGE_BYTES: usize = 512 * 1024;
 /// JSON-encoded text a routed message may occupy, so a message and its command

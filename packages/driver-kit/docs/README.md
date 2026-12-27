@@ -30,46 +30,63 @@ async fn open<B: Backend>(
 
 - `connect` starts a fresh browser with a private profile under the supplied
   directory. `active` reports whether the pool has any live connections.
-- `call` handles `browser_status` and `browser_send`. During startup,
-  `browser.phase` must reach `ready` and `browser.selectedPage` must contain
-  the first page reference. A send returns `operation.id`. Status requests
-  use `operationId` and `waitMs` to obtain `operation.settled`,
-  `operation.outcome` and `operation.result`. Include a stable error code
-  and dispatch evidence when input might have reached the page.
+- `ready` returns a `Page` with the connection, resource ID and generation.
+  Return `None` while startup is pending.
+- `submit` receives a typed `Request<Self::Platform>` and returns a receipt.
+  `poll` returns `None` while the operation runs and a `Reply` on success.
+  Supply a refusal with dispatch evidence when an operation fails. The host
+  verifies resource ownership on every call, including nested requests.
+- `dialogs` lists pending dialogs for the exact page. `dialog_response`
+  converts an answer into the runtime's callback type.
 - `close_connection` terminates one owned browser. `close` releases the
   whole pool, including connections left by an interrupted startup.
 
-Use `page()` to get the selected reference. `send` adds the page to a request.
-`act` waits for a unique visible match before sending input. `press` checks
-the current input observation. `read`, `text`, `url` and `screenshot` capture
-evidence. `attach` gives a popup its own name on an existing connection.
-`close_page` releases the connection when its last named page closes.
-Call `close().await` and check its result before deleting the profile directory.
+Use `page()` to get the selected reference. `navigate`, `wait_page` and
+`expect` handle navigation and conditions. `act` waits for a unique visible
+match before input. `press` obtains a fresh input observation. `value`
+refuses truncated text. To follow an unnamed page, call `popup` and then
+`attach` with a free name. Inspect a pending `dialog` before calling `answer`.
+Register each host-approved upload with `register` before `upload`. A
+`download` takes a baseline, clicks once and returns the new artifact.
+The host decides where it can be saved.
+
+Use `request` for the full browser API. Choose `browser::Portable` for
+pass-through extension values, or implement `browser::Platform` for native
+types, context defaults, key bindings and URL matching. Unsupported operations
+must return `CAPABILITY_UNAVAILABLE` before dispatch. Implement
+`browser::Management` for discovery, cancellation, history and input control.
+`close_page` releases the last page's connection. Check `close().await`
+before deleting the profile directory.
 
 ## Open mobile apps
 
-Implement `device::Backend::call` for the manager's JSON requests. Create
-`Devices::new(manager)` for one run. `open` acquires an in-process lock and
-sends `connect` with `targetId`. Use stable, canonical target identifiers
-across runs. The manager must arbitrate between processes and report a
-resolved `targetId` and whether the connection was `reused`.
+Implement `device::Backend` and create `Devices::new(manager)` for each run.
+The host chooses how to connect, prepare a device and start an app.
+`connect` returns a canonical target ID and whether the connection is
+borrowed. Use stable identifiers across runs and arbitrate between processes.
+Pass `None` for the installation path to launch an existing app. Authorize
+explicit installation only on a suitable test target. It may erase app data.
 
-Pass `None` for the installation path to launch an existing app. An explicit
-installation requests uninstall and replacement, which can erase app data.
-Only grant this on an appropriate test target. The manager also handles
-`act`, `ui_snapshot`, `observe` and `disconnect`. Successful actions return
-a batch with `status: completed`. Snapshot and screenshot results name
-host-verified local artifacts.
+Return a `device::Screen` from `observe`, including the tree, display,
+coverage and traversal truncation. Missing matches on partial trees cannot
+prove absence. A truncated traversal cannot prove a unique target. Use
+`expect`, `tap`, `read`, `swipe` and `scroll_to` on the selected app.
+The backend supplies a replacement mode and validates each `Action`
+before `perform`. `fill` checks replacement support before tapping.
+For `FreshQuery`, resolve the query again after focus changes and check
+the field's identity, focus and editability before replacement.
 
-`look` reads a screen. `device::find` resolves a mobile selector against its
-accessibility tree. `poll` repeats observation until its predicate succeeds
-or the deadline passes. Inspect the returned boolean and match count before
-acting. `close_app` transfers connection ownership to another remaining app
-on the device. `close().await` disconnects connections the run owns.
-Connections borrowed from the host stay available. Missing ownership
-information stops startup. Check close results. When more than one device
-needs releasing, the driver attempts all of them and reports the first
-failure.
+Implement `capability::Capabilities` to handle typed `capability::Request`
+operations, including recording, preview, network, playback, volume,
+diagnostics and input control. The host chooses its diagnostic options,
+output type and evidence storage. The driver validates portable options
+before handing an operation to the selected device. Check availability
+before applying changes and report `CAPABILITY_UNAVAILABLE` for unsupported
+features.
+
+`close_app` transfers connection ownership to another remaining app on
+the device. `close().await` attempts every owned disconnect, preserves
+borrowed connections and reports the first failure.
 
 ## Lost responses
 

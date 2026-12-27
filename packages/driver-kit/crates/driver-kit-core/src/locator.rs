@@ -5,6 +5,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+/// Selector engine used to resolve a retained snapshot element.
+pub const ELEMENT_ENGINE: &str = "element";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Locator {
@@ -103,7 +106,7 @@ impl Locator {
         };
         let result = match self {
             Self::Element { frame, id } => {
-                format!("testrun={}.{}.{id}", frame.id, frame.generation)
+                format!("{ELEMENT_ENGINE}={}.{}.{id}", frame.id, frame.generation)
             }
             Self::Css { selector } | Self::Xpath { selector } => {
                 if selector.is_empty()

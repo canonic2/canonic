@@ -486,43 +486,7 @@ pub(super) fn screenshot_name(name: &str) -> bool {
 /// terminal takes work for both; a browser also takes its own spelling, such
 /// as `Meta+K`.
 pub(crate) fn browser_key(key: &str) -> Result<String, String> {
-    let mut modifiers = Vec::new();
-    let mut rest = key;
-    while let Some((prefix, after)) = rest.split_once(['-', '+']) {
-        let modifier = match prefix.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => "Control",
-            "alt" => "Alt",
-            "shift" => "Shift",
-            "meta" | "cmd" => "Meta",
-            "controlormeta" => "ControlOrMeta",
-            _ => break,
-        };
-        if after.is_empty() {
-            break;
-        }
-        modifiers.push(modifier);
-        rest = after;
-    }
-    let name = match rest.to_ascii_lowercase().as_str() {
-        "esc" | "escape" => "Escape",
-        "up" => "ArrowUp",
-        "down" => "ArrowDown",
-        "left" => "ArrowLeft",
-        "right" => "ArrowRight",
-        "space" => "Space",
-        "enter" => "Enter",
-        "tab" => "Tab",
-        "backspace" => "Backspace",
-        "delete" => "Delete",
-        "insert" => "Insert",
-        "home" => "Home",
-        "end" => "End",
-        "pageup" => "PageUp",
-        "pagedown" => "PageDown",
-        _ => rest,
-    };
-    modifiers.push(name);
-    let spelled = modifiers.join("+");
+    let spelled = canonic_driver_kit::browser::key_name(key);
     keyboard::press_keys(&spelled)
         .map(|_| spelled)
         .map_err(|_| {
@@ -530,52 +494,7 @@ pub(crate) fn browser_key(key: &str) -> Result<String, String> {
         })
 }
 
-/// A `press` key as a phone takes it: the key and its modifiers. The names a
-/// terminal and a browser take work too, such as `Enter`, `Down` and
-/// `Ctrl-A`, and so do a phone's own, such as `back` and `home_screen`.
-pub(crate) fn mobile_key(key: &str) -> Result<(String, Vec<&'static str>), String> {
-    let mut modifiers = Vec::new();
-    let mut rest = key;
-    while let Some((prefix, after)) = rest.split_once(['-', '+']) {
-        let modifier = match prefix.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => "control",
-            "alt" => "alt",
-            "shift" => "shift",
-            "meta" | "cmd" => "meta",
-            _ => break,
-        };
-        if after.is_empty() {
-            break;
-        }
-        modifiers.push(modifier);
-        rest = after;
-    }
-    let lower = rest.to_ascii_lowercase();
-    let name = match lower.as_str() {
-        "esc" | "escape" => "escape",
-        "enter" | "return" => "enter",
-        "up" | "arrowup" | "arrow_up" => "arrow_up",
-        "down" | "arrowdown" | "arrow_down" => "arrow_down",
-        "left" | "arrowleft" | "arrow_left" => "arrow_left",
-        "right" | "arrowright" | "arrow_right" => "arrow_right",
-        "pageup" | "page_up" => "page_up",
-        "pagedown" | "page_down" => "page_down",
-        "homescreen" | "home_screen" => "home_screen",
-        "appswitch" | "app_switch" => "app_switch",
-        "volumeup" | "volume_up" => "volume_up",
-        "volumedown" | "volume_down" => "volume_down",
-        name @ ("tab" | "space" | "backspace" | "delete" | "home" | "end" | "back" | "power") => {
-            name
-        }
-        letter if letter.len() == 1 && letter.as_bytes()[0].is_ascii_lowercase() => letter,
-        _ => {
-            return Err(format!(
-                "a phone has no key `{key}`; use a name such as Enter, Escape, Down, back or home_screen, or a letter, with optional Ctrl-, Alt-, Shift- or Meta-"
-            ));
-        }
-    };
-    Ok((name.to_owned(), modifiers))
-}
+pub(crate) use canonic_driver_kit::device::mobile_key;
 
 #[cfg(test)]
 mod tests {

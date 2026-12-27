@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// An element is either a current query or a snapshot-qualified element id.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum Target {
     Query {
@@ -45,10 +45,19 @@ pub fn parse_target(value: &Value) -> Result<Target> {
     }
     let target: Target =
         serde_json::from_value(value.clone()).map_err(|_| Error::invalid("Invalid element"))?;
-    if let Target::Query { query } = &target {
-        query.validate()?;
-    }
+    target.validate()?;
     Ok(target)
+}
+
+impl Target {
+    /// # Errors
+    /// Reject invalid query matchers before looking up an element.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Query { query } => query.validate(),
+            Self::Reference { .. } => Ok(()),
+        }
+    }
 }
 
 /// Partial scope is not traversal truncation: uniqueness can be proved inside
@@ -197,7 +206,7 @@ fn stale(reason: &str, message: &str) -> Error {
     .details(json!({"reason":reason}))
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Condition {
     Exists {
@@ -221,43 +230,34 @@ pub enum Condition {
     },
 }
 
+pub(crate) fn default_wait_ms() -> u64 {
+    10_000
+}
+
 /// # Errors
-/// Rejects invalid conditions or timeouts, unsupported simulator states
-/// and simulator element waits without explicit partial-tree consent.
-pub fn parse_wait(platform: &str, args: &Value) -> Result<(Vec<Condition>, u64)> {
+/// Rejects invalid conditions or timeouts. The host checks platform capabilities.
+pub fn parse_wait(args: &Value) -> Result<(Vec<Condition>, u64)> {
     let conditions = Vec::<Condition>::deserialize(&args["conditions"])
         .map_err(|_| Error::invalid("Arguments do not match the tool schema"))?;
+    let ms = args
+        .get("timeoutMs")
+        .map_or(Some(default_wait_ms()), Value::as_u64)
+        .ok_or_else(|| Error::invalid("timeoutMs must be 0..30000"))?;
+    validate_wait(&conditions, ms)?;
+    Ok((conditions, ms))
+}
+
+pub(crate) fn validate_wait(conditions: &[Condition], ms: u64) -> Result<()> {
     if conditions.is_empty() || conditions.len() > 8 {
         return Err(Error::invalid("Supply 1..8 conditions"));
     }
-    for condition in &conditions {
+    for condition in conditions {
         condition.validate()?;
-        if platform == "simulator"
-            && matches!(condition, Condition::State { state, .. } if !["enabled", "focused"].contains(&state.as_str()))
-        {
-            return Err(Error::new(
-                "CAPABILITY_UNAVAILABLE",
-                "Simulator state predicates support enabled and focused only",
-            ));
-        }
     }
-    if platform == "simulator"
-        && args["allowPartial"] != true
-        && conditions
-            .iter()
-            .any(|condition| !matches!(condition, Condition::Foreground { .. }))
-    {
-        return Err(Error::new(
-            "PARTIAL_UI_TREE",
-            "Explicit allowPartial is required for simulator UI conditions",
-        ));
+    if ms > 30000 {
+        return Err(Error::invalid("timeoutMs must be 0..30000"));
     }
-    let ms = args
-        .get("timeoutMs")
-        .map_or(Some(10000), Value::as_u64)
-        .filter(|ms| *ms <= 30000)
-        .ok_or_else(|| Error::invalid("timeoutMs must be 0..30000"))?;
-    Ok((conditions, ms))
+    Ok(())
 }
 
 impl Condition {
@@ -407,6 +407,20 @@ mod tests {
             "ELEMENT_NOT_FOUND"
         );
     }
+    #[test]
+    fn clipped_attributes_do_not_prove_absence_or_uniqueness() {
+        let mut tree = snapshot();
+        tree["quality"] = json!("complete");
+        let node = &mut tree["root"]["children"][0];
+        node["identifier"] = json!("acme.");
+        node["identifierTruncated"] = json!(true);
+        let gone = Condition::Gone { query: query() };
+        assert!(!gone.evaluate(&tree).unwrap().0);
+        assert_eq!(unique(&query(), &tree).unwrap_err().code, "INCONCLUSIVE");
+        tree["root"]["children"][0]["identifier"] = json!("other.");
+        assert!(gone.evaluate(&tree).unwrap().0);
+    }
+
     #[test]
     fn reference_requires_an_unchanged_element_and_process() {
         let old = snapshot();

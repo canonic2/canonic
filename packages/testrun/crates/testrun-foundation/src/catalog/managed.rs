@@ -2,21 +2,7 @@
 use super::{schema, tool};
 use serde_json::{Value, json};
 
-/// Fields each `act` action accepts besides `action`.
-pub fn action_fields(action: &str) -> Option<&'static [&'static str]> {
-    Some(match action {
-        "tap" => &["point", "element", "allowPartial"],
-        "swipe" => &["from", "to", "durationMs"],
-        "long_press" => &["point", "durationMs", "element", "allowPartial"],
-        "key" => &["key", "modifiers"],
-        "type_text" => &["text", "replace", "element"],
-        "app_launch" | "app_restart" => &["appId", "readiness", "args", "env"],
-        "app_terminate" => &["appId"],
-        "open_url" => &["url"],
-        "delay" => &["durationMs"],
-        _ => return None,
-    })
-}
+pub use canonic_driver_kit_device::batch::action_fields;
 
 pub fn tools() -> Vec<Value> {
     let point = json!({"type":"object","properties":{"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}},"required":["x","y"],"additionalProperties":false});

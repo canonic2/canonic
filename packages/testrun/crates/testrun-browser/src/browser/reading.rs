@@ -11,12 +11,13 @@ pub const SECURE_FIXTURE: &str =
 
 pub fn selector(browser: &str) -> String {
     format!(
-        "(() => {{return {} ||= (()=>{{const module={{exports:{{}}}};\n{}\nreturn ({}) (module.exports.InjectedScript(),generateAriaTree,ariaNodeElement,renderAriaTreeAsJSON,renderAriaSnapshotAsYaml,{},{});}})();}})()",
+        "(() => {{return {} ||= (()=>{{const module={{exports:{{}}}};\n{}\nreturn ({}) (module.exports.InjectedScript(),generateAriaTree,ariaNodeElement,renderAriaTreeAsJSON,renderAriaSnapshotAsYaml,{},{},{});}})();}})()",
         CACHED_SELECTOR,
         include_str!("reading/selector.js"),
         include_str!("reading/factory.js"),
         serde_json::json!(browser),
-        serde_json::json!(REFERENCES)
+        serde_json::json!(REFERENCES),
+        serde_json::json!(canonic_driver_kit_core::locator::ELEMENT_ENGINE)
     )
 }
 

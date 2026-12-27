@@ -1554,6 +1554,7 @@ async fn held_input_expiry_releases_once_and_fences_old_observations() {
     tokio::time::timeout_at(deadline(), async {
         loop {
             let blocked = session.0.host.inputs.lock().unwrap().held[&page]
+                .cleanup
                 .blocked_keys
                 .contains("ShiftLeft");
             if blocked {

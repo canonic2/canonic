@@ -282,6 +282,7 @@ impl Service {
             request["args"]["expectedSha256"] = artifact["sha256"].clone();
         }
         let mut request = parse(&request)?;
+        crate::drivers::validate_managed(&request.name, &request.args)?;
         if role(&request.name) == Role::Inspect {
             return self.inspect(request).await;
         }
@@ -617,7 +618,7 @@ impl Service {
         {
             if name == "wait" {
                 let (platform, _) = target.split_once(':').expect("Named wait target");
-                crate::ui::semantic::parse_wait(platform, &request.args)?;
+                crate::mobile::parse_wait(platform, &request.args)?;
             }
             let connect = Request {
                 identity: request.identity.clone(),

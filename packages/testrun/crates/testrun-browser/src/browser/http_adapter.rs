@@ -18,8 +18,12 @@ impl ContextOptions {
         }
     }
 }
-impl Request {
-    pub fn route_fetch_options(&self) -> Option<http::RouteFetchOptions> {
+pub(crate) trait RouteFetch: Sized {
+    fn route_fetch_options(&self) -> Option<http::RouteFetchOptions>;
+}
+
+impl RouteFetch for Request {
+    fn route_fetch_options(&self) -> Option<http::RouteFetchOptions> {
         let Self::RouteFetch {
             max_redirects,
             max_retries,

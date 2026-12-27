@@ -7,7 +7,7 @@
 use super::browser::{Screenshot, seconds};
 use super::{Runner, Step0, expand};
 use crate::goal::element::Element;
-use canonic_driver_kit::device::{checked, describe, enabled, find, nodes};
+use canonic_driver_kit::device::{Action, Refusal, describe, describe_matches, nodes};
 pub(super) type Devices = canonic_driver_kit::device::Devices<crate::drivers::Device>;
 use crate::goal::page::{Direction, State, mobile_key};
 use serde_json::{Value, json};
@@ -17,30 +17,7 @@ use std::time::{Duration, Instant};
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Swipes `scroll to` makes before it gives up.
 const MAX_SCROLLS: usize = 12;
-/// Matches an ambiguous name lists.
-const LISTED_MATCHES: usize = 5;
-/// Where a swipe starts and ends, as display fractions. `Up` moves the
-/// finger up, which shows what is further down.
-fn swipe_points(direction: Direction) -> (Value, Value) {
-    let (from, to) = match direction {
-        Direction::Up => ((0.5, 0.75), (0.5, 0.3)),
-        Direction::Down => ((0.5, 0.3), (0.5, 0.75)),
-        Direction::Left => ((0.8, 0.5), (0.2, 0.5)),
-        Direction::Right => ((0.2, 0.5), (0.8, 0.5)),
-    };
-    (json!({"x":from.0,"y":from.1}), json!({"x":to.0,"y":to.1}))
-}
-
-/// The swipe that moves content in `direction` into view: scrolling down
-/// swipes up.
-fn scroll_swipe(direction: Direction) -> Direction {
-    match direction {
-        Direction::Up => Direction::Down,
-        Direction::Down => Direction::Up,
-        Direction::Left => Direction::Right,
-        Direction::Right => Direction::Left,
-    }
-}
+const NARROW: &str = "Say what holds the one you mean, such as `in row 'NAME'`, or add `nth N`";
 
 impl Runner<'_> {
     pub(super) async fn open_app(
@@ -81,77 +58,77 @@ impl Runner<'_> {
         })
     }
 
-    /// Finds the one shown match of `element`, waiting up to `timeout`.
-    async fn one(
-        &mut self,
+    fn mobile_failure(
+        &self,
         line: usize,
-        element: &Element,
-        timeout: Duration,
-    ) -> Result<Value, Box<super::Failure>> {
-        let mobile = element
-            .mobile()
-            .map_err(|message| self.failure(line, message))?;
-        let deadline = Instant::now() + timeout;
-        let polled = self
-            .devices
-            .poll(&mobile, deadline, |matches| matches.len() == 1)
-            .await;
-        match polled {
-            Ok((mut matches, true)) => Ok(matches.remove(0)),
-            Ok((matches, false)) => Err(self.failure(line, mismatch(element, &matches, timeout))),
-            Err(refusal) => Err(self.failure(line, refusal.message)),
-        }
+        action: impl std::fmt::Display,
+        refusal: Refusal,
+    ) -> Box<super::Failure> {
+        self.failure(
+            line,
+            refusal.qualify(format!("Cannot {action}: {}", refusal.message)),
+        )
     }
 
-    /// Taps an element of the current app.
+    fn element_failure(
+        &self,
+        line: usize,
+        action: &str,
+        element: &Element,
+        timeout: Option<Duration>,
+        refusal: Refusal,
+    ) -> Box<super::Failure> {
+        let message = match (refusal.code.as_str(), timeout) {
+            ("ELEMENT_NOT_FOUND", Some(timeout)) => mismatch(element, &[], timeout),
+            ("AMBIGUOUS_ELEMENT", _) => format!("{element} {}\n{NARROW}", refusal.message),
+            _ => return self.mobile_failure(line, format!("{action} {element}"), refusal),
+        };
+        self.failure(line, refusal.qualify(message))
+    }
+
     pub(super) async fn tap(&mut self, line: usize, element: &Element) -> Step0 {
+        let mobile = element.mobile().map_err(|e| self.failure(line, e))?;
         let timeout = self.driver_timeout(EXPECT_TIMEOUT);
-        let node = self.one(line, element, timeout).await?;
-        self.device_act(
-            line,
-            json!({"action":"tap","point":node["center"]}),
-            element,
-        )
-        .await
+        let deadline = Instant::now() + timeout;
+        self.devices
+            .tap(&mobile, deadline)
+            .await
+            .map_err(|e| self.element_failure(line, "tap", element, Some(timeout), e))
     }
 
     pub(super) async fn type_into(&mut self, line: usize, element: &Element, value: &str) -> Step0 {
-        self.tap(line, element).await?;
+        let mobile = element.mobile().map_err(|e| self.failure(line, e))?;
         let value = expand(value, &self.vars().await);
-        self.device_act(
-            line,
-            json!({"action":"type_text","text":value,"replace":true}),
-            element,
-        )
-        .await
+        let timeout = self.driver_timeout(EXPECT_TIMEOUT);
+        let deadline = Instant::now() + timeout;
+        self.devices
+            .fill(&mobile, value, deadline)
+            .await
+            .map_err(|e| self.element_failure(line, "fill", element, Some(timeout), e))
     }
 
     pub(super) async fn press_keys(&mut self, line: usize, keys: &[String]) -> Step0 {
-        for key in keys {
-            let (name, modifiers) =
-                mobile_key(key).map_err(|message| self.failure(line, message))?;
-            let mut action = json!({"action":"key","key":name});
-            if !modifiers.is_empty() {
-                action["modifiers"] = json!(modifiers);
-            }
-            if let Err(refusal) = self.devices.act(action).await {
-                let message = format!("Cannot press `{key}`: {}", refusal.message);
-                return Err(self.failure(line, refusal.qualify(message)));
-            }
-        }
-        Ok(())
+        let actions = keys
+            .iter()
+            .map(|key| {
+                let (key, modifiers) = mobile_key(key).map_err(|e| self.failure(line, e))?;
+                Ok(Action::Key {
+                    key,
+                    modifiers: modifiers.into_iter().map(str::to_owned).collect(),
+                })
+            })
+            .collect::<Result<Vec<_>, Box<super::Failure>>>()?;
+        self.devices
+            .sequence(actions)
+            .await
+            .map_err(|e| self.mobile_failure(line, format!("press `{}`", keys.join(" ")), e))
     }
 
     pub(super) async fn swipe(&mut self, line: usize, direction: Direction) -> Step0 {
-        let (from, to) = swipe_points(direction);
-        let swiped = self
-            .devices
-            .act(json!({"action":"swipe","from":from,"to":to,"durationMs":300}))
-            .await;
-        swiped.map_err(|refusal| {
-            let message = format!("Cannot swipe: {}", refusal.message);
-            self.failure(line, refusal.qualify(message))
-        })
+        self.devices
+            .swipe(direction)
+            .await
+            .map_err(|e| self.mobile_failure(line, "swipe", e))
     }
 
     pub(super) async fn scroll_to(
@@ -160,30 +137,16 @@ impl Runner<'_> {
         direction: Direction,
         element: &Element,
     ) -> Step0 {
-        let mobile = element
-            .mobile()
-            .map_err(|message| self.failure(line, message))?;
-        for swipes in 0..=MAX_SCROLLS {
-            let screen = self
-                .devices
-                .look()
-                .await
-                .map_err(|refusal| self.failure(line, refusal.message))?;
-            let matches = find(&screen, &mobile);
-            match matches.len() {
-                1 => return Ok(()),
-                0 => {}
-                _ => return Err(self.failure(line, mismatch(element, &matches, Duration::ZERO))),
-            }
-            if swipes == MAX_SCROLLS || self.remaining().is_zero() {
-                break;
-            }
-            self.swipe(line, scroll_swipe(direction)).await?;
-        }
-        Err(self.failure(
-            line,
-            format!("The screen shows no {element} after {MAX_SCROLLS} swipes"),
-        ))
+        let mobile = element.mobile().map_err(|e| self.failure(line, e))?;
+        self.devices
+            .scroll_to(
+                &mobile,
+                direction,
+                MAX_SCROLLS,
+                Instant::now() + self.remaining(),
+            )
+            .await
+            .map_err(|e| self.element_failure(line, "scroll to", element, None, e))
     }
 
     pub(super) async fn device_expect(
@@ -197,31 +160,16 @@ impl Runner<'_> {
             .mobile()
             .map_err(|message| self.failure(line, message))?;
         let wanted = match state {
-            State::Value(value) => Some(expand(value, &self.vars().await)),
-            _ => None,
+            State::Value(value) => State::Value(expand(value, &self.vars().await)),
+            other => other.clone(),
         };
         let timeout = self.driver_timeout(within.unwrap_or(EXPECT_TIMEOUT));
         let deadline = Instant::now() + timeout;
-        let holds = |matches: &[Value]| match state {
-            State::Gone => matches.is_empty(),
-            _ if matches.len() != 1 => false,
-            State::Visible => true,
-            State::Enabled => enabled(&matches[0]),
-            State::Disabled => !enabled(&matches[0]),
-            State::On => checked(&matches[0]),
-            State::Off => !checked(&matches[0]),
-            State::Value(_) => {
-                matches[0]["value"].as_str() == wanted.as_deref()
-                    || matches[0]["secure"] != true
-                        && matches[0]["value"].is_null()
-                        && matches[0]["label"].as_str() == wanted.as_deref()
-            }
-        };
         let (matches, met) = self
             .devices
-            .poll(&mobile, deadline, holds)
+            .expect(&mobile, &wanted, deadline)
             .await
-            .map_err(|refusal| self.failure(line, refusal.message))?;
+            .map_err(|e| self.mobile_failure(line, format!("verify {element}"), e))?;
         if met {
             return Ok(());
         }
@@ -258,10 +206,7 @@ impl Runner<'_> {
 
     pub(super) async fn open_link(&mut self, line: usize, url: &str) -> Step0 {
         let url = expand(url, &self.vars().await);
-        let opened = self
-            .devices
-            .act(json!({"action":"open_url","url":url}))
-            .await;
+        let opened = self.devices.act(Action::OpenUrl(url.clone())).await;
         opened.map_err(|refusal| {
             let message = format!("Cannot open {url}: {}", refusal.message);
             self.failure(line, refusal.qualify(message))
@@ -275,25 +220,11 @@ impl Runner<'_> {
         element: &Element,
     ) -> Result<String, Box<super::Failure>> {
         let timeout = self.driver_timeout(EXPECT_TIMEOUT);
-        let node = self.one(line, element, timeout).await?;
-        if node["secure"] == true {
-            return Err(self.failure(
-                line,
-                format!("{element} is a secure field; its value cannot be read"),
-            ));
-        }
-        Ok(node["value"]
-            .as_str()
-            .or_else(|| node["label"].as_str())
-            .unwrap_or_default()
-            .to_owned())
-    }
-
-    async fn device_act(&mut self, line: usize, action: Value, element: &Element) -> Step0 {
-        self.devices.act(action).await.map_err(|refusal| {
-            let message = format!("Cannot use {element}: {}", refusal.message);
-            self.failure(line, refusal.qualify(message))
-        })
+        let mobile = element.mobile().map_err(|e| self.failure(line, e))?;
+        self.devices
+            .read(&mobile, Instant::now() + timeout)
+            .await
+            .map_err(|e| self.element_failure(line, "read", element, Some(timeout), e))
     }
 
     /// Adds what the device showed to the failure of a step that used it.
@@ -334,18 +265,7 @@ fn mismatch(element: &Element, matches: &[Value], timeout: Duration) -> String {
         }
         return format!("The screen shows no {element} after {waited}");
     }
-    let mut message = format!("{element} matches {} elements", matches.len());
-    for (index, node) in matches.iter().take(LISTED_MATCHES).enumerate() {
-        message.push_str(&format!("\n  {}. {}", index + 1, describe(node)));
-    }
-    if matches.len() > LISTED_MATCHES {
-        message.push_str(&format!(
-            "\n  … and {} more",
-            matches.len() - LISTED_MATCHES
-        ));
-    }
-    message.push_str("\nSay what holds the one you mean, such as `in row 'NAME'`, or add `nth N`");
-    message
+    format!("{element} {}\n{NARROW}", describe_matches(matches))
 }
 
 #[cfg(test)]
@@ -353,7 +273,7 @@ mod tests {
     use super::*;
     use crate::goal::element::Kind;
     use crate::goal::syntax::words;
-    use canonic_driver_kit::device::{Screen, restart_action};
+    use canonic_driver_kit::device::{Screen, checked, enabled, find};
 
     fn node(role: &str, label: &str, frame: [f64; 4], children: Vec<Value>) -> Value {
         json!({
@@ -376,6 +296,8 @@ mod tests {
             )
         };
         Screen {
+            complete: true,
+            truncated: false,
             root: node(
                 "application",
                 "Acme",
@@ -399,6 +321,7 @@ mod tests {
     fn found(text: &str) -> Vec<String> {
         let element = crate::goal::element::parse(&words(text), Kind::Own).unwrap();
         find(&screen(), &element.mobile().unwrap())
+            .unwrap()
             .iter()
             .map(describe)
             .collect()
@@ -422,6 +345,23 @@ mod tests {
     }
 
     #[test]
+    fn truncated_text_outside_the_requested_row_does_not_block_a_match() {
+        let mut view = screen();
+        let element = crate::goal::element::parse(&words("button Remove in row 'Jo'"), Kind::Own)
+            .unwrap()
+            .mobile()
+            .unwrap();
+        let other = &mut view.root["children"][0]["children"][1];
+        other["label"] = json!("Re");
+        other["labelTruncated"] = json!(true);
+        assert_eq!(find(&view, &element).unwrap().len(), 1);
+        let inside = &mut view.root["children"][1]["children"][1];
+        inside["label"] = json!("Re");
+        inside["labelTruncated"] = json!(true);
+        assert_eq!(find(&view, &element).unwrap_err().code, "INCONCLUSIVE");
+    }
+
+    #[test]
     fn a_phone_has_no_frames() {
         let element =
             crate::goal::element::parse(&words("button Save in frame Pay"), Kind::Own).unwrap();
@@ -434,32 +374,5 @@ mod tests {
         assert!(checked(&json!({"value":"1"})));
         assert!(!checked(&json!({"value":"0","states":{}})));
         assert!(!enabled(&json!({"states":{"enabled":false}})));
-    }
-
-    #[test]
-    fn restart_uses_only_the_platforms_supported_launch_options() {
-        for target in ["device:acme", "simulator:acme", "android:acme"] {
-            let action = restart_action(target, "com.acme.app");
-            assert_eq!(action["action"], "app_restart");
-            assert_eq!(action["appId"], "com.acme.app");
-            assert_eq!(
-                action.get("readiness").is_some(),
-                !target.starts_with("device:")
-            );
-            crate::mobile::validate_backend_options(
-                target.split(':').next().unwrap(),
-                Some("xctest"),
-                "app_restart",
-                &action,
-            )
-            .unwrap();
-        }
-    }
-
-    #[test]
-    fn scrolling_down_swipes_up() {
-        assert_eq!(scroll_swipe(Direction::Down), Direction::Up);
-        let (from, to) = swipe_points(Direction::Up);
-        assert!(from["y"].as_f64() > to["y"].as_f64());
     }
 }

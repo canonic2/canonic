@@ -444,7 +444,6 @@ name = "canonic-driver-kit-browser"
 version = "0.2.0"
 dependencies = [
  "canonic-driver-kit-core",
- "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "uuid",

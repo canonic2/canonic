@@ -2,13 +2,44 @@
 use crate::{
     error::{Error, Result},
     targets::Target,
-    ui::Point,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
 mod adapters;
 pub(crate) use adapters::perform;
 pub(crate) use adapters::preflight;
+
+pub(crate) fn parse_wait(
+    platform: &str,
+    args: &Value,
+) -> Result<(Vec<crate::ui::semantic::Condition>, u64)> {
+    use crate::ui::semantic::Condition;
+    let (conditions, ms) = crate::ui::semantic::parse_wait(args)?;
+    if platform != "simulator" {
+        return Ok((conditions, ms));
+    }
+    for condition in &conditions {
+        if matches!(condition, Condition::State { state, .. } if !["enabled", "focused"].contains(&state.as_str()))
+        {
+            return Err(Error::new(
+                "CAPABILITY_UNAVAILABLE",
+                "Simulator state predicates support enabled and focused only",
+            ));
+        }
+    }
+    if args["allowPartial"] != true
+        && conditions
+            .iter()
+            .any(|condition| !matches!(condition, Condition::Foreground { .. }))
+    {
+        return Err(Error::new(
+            "PARTIAL_UI_TREE",
+            "Explicit allowPartial is required for simulator UI conditions",
+        ));
+    }
+
+    Ok((conditions, ms))
+}
 
 pub struct Mutation {
     pub operation: String,
@@ -23,15 +54,6 @@ fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
         .filter(|v| !v.is_empty())
         .ok_or_else(|| Error::invalid(format!("Required {key} is missing")))
 }
-fn point(args: &Value, key: &str) -> Result<[f64; 2]> {
-    let point: Point = serde_json::from_value(
-        args.get(key)
-            .cloned()
-            .ok_or_else(|| Error::invalid("A typed point is required"))?,
-    )
-    .map_err(|_| Error::invalid("Invalid normalized point"))?;
-    point.validate()
-}
 pub fn validate(mutation: &Mutation) -> Result<()> {
     let name = mutation.operation.as_str();
     let args = &mutation.arguments;
@@ -44,22 +66,7 @@ pub fn validate(mutation: &Mutation) -> Result<()> {
     } else {
         validate_backend_options(&mutation.target.kind, None, name, args)?;
     }
-    if matches!(name, "tap" | "long_press") {
-        crate::ui::semantic::validate_pointer(args)?;
-        if args.get("point").is_some() {
-            point(args, "point")?;
-        }
-        if mutation.target.kind == "device" && args.get("element").is_some() {
-            return Err(Error::new(
-                "CAPABILITY_UNAVAILABLE",
-                "Physical semantic pointer targets are unavailable",
-            ));
-        }
-    }
-    if name == "swipe" {
-        point(args, "from")?;
-        point(args, "to")?;
-    }
+    canonic_driver_kit::batch::validate_input(name, args)?;
     if mutation.target.kind == "device"
         && matches!(name, "tap" | "long_press" | "swipe" | "key" | "type_text")
         && !matches!(args["scope"]["kind"].as_str(), Some("app" | "system"))
@@ -70,12 +77,6 @@ pub fn validate(mutation: &Mutation) -> Result<()> {
     }
     if mutation.target.kind == "device" && args["scope"]["kind"] == "app" {
         string(&args["scope"], "appId")?;
-    }
-    if matches!(name, "long_press" | "swipe") {
-        let duration = args["durationMs"].as_u64().ok_or_else(|| {
-            Error::invalid("durationMs must be an integer between 0 and 10000 ms")
-        })?;
-        crate::ui::validate_gesture_duration(duration)?;
     }
     Ok(())
 }
@@ -294,21 +295,7 @@ pub(crate) fn validate_android(name: &str, args: &Value, chords: bool) -> Result
 
 /// A bounded URL with a scheme and no whitespace or control characters.
 pub(crate) fn url(args: &Value) -> Result<&str> {
-    let url = string(args, "url")?;
-    let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
-    if url.len() > 4096
-        || scheme.is_empty()
-        || !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-        || url.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Err(Error::invalid(
-            "Invalid URL; supply a scheme and no whitespace, within 4096 bytes",
-        ));
-    }
-    Ok(url)
+    canonic_driver_kit::batch::url(string(args, "url")?)
 }
 
 pub fn status(command_id: &str, result: Result<Value>) -> Value {

@@ -154,13 +154,13 @@ pub fn output_path(capture: &Screenshot) -> Result<Option<Output>, Error> {
         .map_err(|_| Error::from("CAPTURE_OUTPUT_DIRECTORY_UNAVAILABLE"))?;
     let output = Output {
         path: parent.join(name),
-        overwrite: capture.overwrite,
+        overwrite: capture.existing_file.into(),
     };
     match std::fs::symlink_metadata(&output.path) {
         Ok(existing) if !existing.is_file() => Err(output_exists(
             "The path is not a regular file; choose another outputPath.",
         )),
-        Ok(_) if !capture.overwrite => Err(output_exists(OVERWRITE_HINT)),
+        Ok(_) if !output.overwrite => Err(output_exists(OVERWRITE_HINT)),
         Ok(_) => Ok(Some(output)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(output)),
         Err(_) => Err("CAPTURE_IO".into()),
@@ -458,7 +458,7 @@ mod tests {
         let path = evidence.join("checkout.png");
         let capture = |path: &Path| Screenshot {
             output_path: Some(path.to_str().unwrap().into()),
-            overwrite: true,
+            existing_file: canonic_driver_kit_core::page::ExistingFile::Replace,
             ..Default::default()
         };
         for (bytes, replaced) in [(b"first", false), (b"later", true)] {

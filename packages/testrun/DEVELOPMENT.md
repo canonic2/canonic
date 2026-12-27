@@ -31,7 +31,11 @@ skills and release resources. Build scripts use explicit paths to these assets.
 and schedules actions. `crates/testrun/src/goal/workflow.rs` binds inputs,
 scripts and accounts before execution. `goal/run/workflow.rs` coordinates the
 isolated host and evidence. `drivers.rs` supplies browser and device backends
-to [Driver Kit](../driver-kit/README.md). [Connection Kit](../connection-kit/README.md)
+to [Driver Kit](../driver-kit/README.md). Browser `contract::RuntimeOptions`
+binds the browser request model to native options. The runtime submits typed
+requests to the owning session. `drivers/device.rs` maps device actions to
+the manager and retains platform setup, control paths and artifact handling.
+Managed input and goal steps share the kit's validation and selection rules. [Connection Kit](../connection-kit/README.md)
 supplies in-memory account bindings for HTTP and MCP. The Testrun dependency
 disables native credential stores.
 

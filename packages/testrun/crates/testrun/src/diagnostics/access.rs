@@ -68,8 +68,9 @@ pub(crate) fn effects(name: &str) -> Value {
     json!({"effects":effects,"appDataChanges":false,"deviceSettingChanges":false,"attach":name=="diagnostics_start","pause":false,"gc":false,"injection":name=="diagnostics_start","install":false,"remoteTransmission":name=="diagnostics_start","remoteTransmissionMeaning":"possible configured provider selectors/authorization; captured evidence is not uploaded automatically"})
 }
 pub(crate) fn capabilities() -> Value {
-    let operations: Vec<_> = super::surface::NAMES
+    let operations: Vec<_> = canonic_driver_kit::capability::Diagnostic::ALL
         .iter()
+        .map(|op| op.name())
         .map(|name| json!({"operation":name,"access":effects(name)}))
         .collect();
     let mut value = json!({"version":1,"host":{"os":std::env::consts::OS,"architecture":std::env::consts::ARCH},"operations":operations,

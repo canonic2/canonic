@@ -1,22 +1,153 @@
 //! Named device apps, connection ownership and accessibility observations.
 //! Never replay input after the platform cannot establish its outcome.
 
+use canonic_driver_kit_core::MAX_TIMEOUT;
 use canonic_driver_kit_core::element::MobileElement;
-use canonic_driver_kit_core::{MAX_TIMEOUT, error};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::OwnedMutexGuard;
 
-/// A trusted device manager. It must enforce grants, return owned artifact
-/// paths, and preserve the distinction between borrowed and new connections.
-pub trait Backend: Send + Sync + 'static {
-    fn call(&self, name: &str, args: Value) -> impl Future<Output = error::Result<Value>> + Send;
+use crate::ui::{Point, Query};
+use canonic_driver_kit_core::command::{Direction, State};
+
+mod matching;
+use matching::{Prepared, center, edit_query, read_value, satisfies};
+pub use matching::{checked, describe, enabled, find, nodes};
+
+/// Replacement is never emulated by appending text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replacement {
+    Unsupported,
+    Focused,
+    FreshQuery,
 }
 
-/// Bound of starting an app until its window is in front.
-const LAUNCH_TIMEOUT_MS: u64 = 30_000;
+/// Native input. Hosts translate only after preflight, including the text
+/// and the exact target that will be used after the field is focused.
+#[derive(Clone, Debug)]
+pub enum Action {
+    Tap(Point),
+    LongPress {
+        point: Point,
+        duration_ms: u64,
+    },
+    Swipe {
+        from: Point,
+        to: Point,
+        duration_ms: u64,
+    },
+    Key {
+        key: String,
+        modifiers: Vec<String>,
+    },
+    Text {
+        text: String,
+        replace: bool,
+        query: Option<Query>,
+    },
+    OpenUrl(String),
+    Launch(String),
+    Restart(String),
+    Terminate(String),
+    Delay(Duration),
+}
+
+impl Action {
+    /// # Errors
+    /// Reject invalid input before platform-specific admission.
+    pub fn validate(&self) -> Result<(), Refusal> {
+        let bad = |message| Refusal::new("INVALID_ARGUMENT", message);
+        match self {
+            Self::Tap(point) => {
+                point.validate().map_err(invalid)?;
+            }
+            Self::LongPress { point, duration_ms } => {
+                point.validate().map_err(invalid)?;
+                crate::ui::validate_gesture_duration(*duration_ms).map_err(invalid)?;
+            }
+            Self::Swipe {
+                from,
+                to,
+                duration_ms,
+            } => {
+                from.validate().map_err(invalid)?;
+                to.validate().map_err(invalid)?;
+                crate::ui::validate_gesture_duration(*duration_ms).map_err(invalid)?;
+            }
+            Self::Text { text, query, .. } => {
+                if text.len() > 65_536 || text.contains('\0') {
+                    return Err(bad("invalid text input"));
+                }
+                if let Some(query) = query {
+                    query.validate().map_err(invalid)?;
+                }
+            }
+            Self::Key { key, modifiers }
+                if key.is_empty()
+                    || modifiers.len() > 4
+                    || modifiers
+                        .iter()
+                        .any(|m| !matches!(m.as_str(), "shift" | "alt" | "meta" | "control")) =>
+            {
+                return Err(bad("invalid key or modifiers"));
+            }
+            Self::OpenUrl(url) => {
+                crate::batch::url(url).map_err(invalid)?;
+            }
+            Self::Launch(id) | Self::Restart(id) | Self::Terminate(id) if id.trim().is_empty() => {
+                return Err(bad("missing app identity"));
+            }
+            Self::Delay(duration)
+                if *duration > Duration::from_millis(crate::batch::DELAY_MAX_MS) =>
+            {
+                return Err(bad("invalid delay"));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// A connection is owned only when the backend positively reports it.
+pub struct Connection {
+    pub target: String,
+    pub borrowed: bool,
+}
+
+/// Native adapters own platform setup, file authorization and wire encoding.
+pub trait Backend: Send + Sync + 'static {
+    fn connect(
+        &self,
+        target: &str,
+        app: &str,
+    ) -> impl Future<Output = Result<Connection, Refusal>> + Send;
+    fn disconnect(&self, target: &str) -> impl Future<Output = Result<(), Refusal>> + Send;
+    fn install(
+        &self,
+        target: &str,
+        app: &str,
+        path: &std::path::Path,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send;
+    fn observe(
+        &self,
+        target: &str,
+        app: &str,
+    ) -> impl Future<Output = Result<Screen, Refusal>> + Send;
+    fn screenshot(&self, target: &str) -> impl Future<Output = Result<Vec<u8>, Refusal>> + Send;
+    fn replacement(&self, target: &str) -> Replacement;
+    /// # Errors
+    /// Reject unsupported options without dispatching any input.
+    fn validate(&self, target: &str, action: &Action) -> Result<(), Refusal>;
+    fn perform(
+        &self,
+        target: &str,
+        action: Action,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send;
+}
+
 /// Pause between two looks at the screen.
 const POLL_PAUSE: Duration = Duration::from_millis(250);
 
@@ -32,7 +163,6 @@ pub struct Devices<B: Backend> {
     current: Option<String>,
 }
 
-#[derive(Clone)]
 struct App {
     requested: String,
     /// The target ID the manager reports for the device.
@@ -54,42 +184,12 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn new(code: &str, message: impl Into<String>) -> Self {
+    #[must_use]
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_owned(),
             message: message.into(),
             uncertain: false,
-        }
-    }
-
-    fn from_error(error: error::Error) -> Self {
-        let uncertain = matches!(
-            error.code.as_str(),
-            "BATCH_OUTCOME_UNKNOWN"
-                | "BATCH_FAILED"
-                | "SESSION_UNCERTAIN"
-                | "SESSION_NOT_FOUND"
-                | "TRANSPORT_IO"
-                | "CLIENT_STOPPED"
-                | "CONNECTION_CLOSED"
-        );
-        // The manager's message names the recovery; the platform's first
-        // error line, such as Xcode's signing refusal, says what went wrong.
-        let diagnostic = error
-            .details
-            .as_ref()
-            .and_then(|details| details["result"]["diagnostic"].as_str())
-            .and_then(|text| text.lines().find(|line| line.contains("error:")))
-            .map(|line| line.rsplit("error: ").next().unwrap_or(line).trim())
-            .map(|line| line.chars().take(300).collect::<String>());
-        let message = match diagnostic {
-            Some(cause) => format!("{} ({}: {cause})", error.message, error.code),
-            None => format!("{} ({})", error.message, error.code),
-        };
-        Self {
-            code: error.code,
-            message,
-            uncertain,
         }
     }
 
@@ -114,17 +214,20 @@ impl Refusal {
 pub struct Screen {
     pub root: Value,
     pub display: Value,
+    /// Partial scope can prove presence, but never absence.
+    pub complete: bool,
+    /// Interrupted traversal cannot establish uniqueness or position.
+    pub truncated: bool,
 }
 
 // Hold the exclusive target guard across disconnect, even when the caller
 // cancels the close. A new run must never inherit an in-flight disconnect.
 async fn disconnect<B: Backend>(client: &B, app: App) -> Result<(), Refusal> {
-    let request = client.call("disconnect", json!({"targetId":app.target}));
+    let request = client.disconnect(&app.target);
     let result = tokio::time::timeout(Duration::from_secs(35), request).await;
     drop(app);
     match result {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(error)) => Err(Refusal::from_error(error)),
+        Ok(result) => result,
         Err(_) => Err(Refusal::uncertain_disconnect()),
     }
 }
@@ -183,19 +286,15 @@ impl<B: Backend> Devices<B> {
         self.apps.contains_key(name)
     }
 
-    fn app(&self) -> Result<App, Refusal> {
+    pub(crate) fn selected(&self) -> Result<(&B, &str), Refusal> {
+        Ok((&self.client, &self.app()?.target))
+    }
+
+    fn app(&self) -> Result<&App, Refusal> {
         self.current
             .as_ref()
             .and_then(|name| self.apps.get(name))
-            .cloned()
             .ok_or_else(|| Refusal::new("NO_APP", "This step needs an app; `open` one first"))
-    }
-
-    async fn call(&mut self, name: &str, args: Value) -> Result<Value, Refusal> {
-        self.client
-            .call(name, args)
-            .await
-            .map_err(Refusal::from_error)
     }
 
     /// Holds `target` for this run, waiting while another run uses it.
@@ -262,29 +361,17 @@ impl<B: Backend> Devices<B> {
             .hold(target, timeout)
             .await
             .map_err(|message| Refusal::new("DEVICE_BUSY", message))?;
-        let mut connect = json!({"targetId":target});
-        if target.starts_with("simulator:") || target.starts_with("android:avd:") {
-            connect["boot"] = json!(true);
-        }
-        if target.starts_with("device:") {
-            // Elements on an iPhone come from its XCTest runner, which `setup`
-            // prepares with the host's saved signing team when it is missing.
-            connect["controlPath"] = json!("xctest");
-            connect["appId"] = json!(app);
-            connect["setup"] = json!(true);
-        }
-        let connected = self.call("connect", connect).await?;
-        let (Some(resolved), Some(reused)) = (
-            connected["targetId"].as_str().filter(|id| !id.is_empty()),
-            connected["reused"].as_bool(),
-        ) else {
+        let Connection {
+            target: resolved,
+            borrowed: reused,
+        } = self.client.connect(target, app).await?;
+        if resolved.trim().is_empty() {
             return Err(Refusal {
                 code: "OWNERSHIP_UNKNOWN".into(),
-                message: "the device manager did not identify the connection owner".into(),
+                message: "missing device identity".into(),
                 uncertain: true,
             });
-        };
-        let resolved = resolved.to_owned();
+        }
         let owned = !reused
             && !self
                 .apps
@@ -300,21 +387,7 @@ impl<B: Backend> Devices<B> {
         // Retain ownership before any cancellable installation or launch.
         self.apps.insert(name.to_owned(), opened);
         if let Some(path) = install {
-            let installed = async {
-                match self
-                    .call("app_uninstall", json!({"targetId":resolved,"appId":app}))
-                    .await
-                {
-                    Err(refusal) if refusal.code != "APP_NOT_INSTALLED" => return Err(refusal),
-                    _ => {}
-                }
-                self.call(
-                    "app_install",
-                    json!({"targetId":resolved,"path":path,"replace":true}),
-                )
-                .await
-            }
-            .await;
+            let installed = self.client.install(&resolved, app, path).await;
             if let Err(refusal) = installed {
                 let _ = self.close_app(name).await;
                 return Err(refusal);
@@ -334,96 +407,33 @@ impl<B: Backend> Devices<B> {
     /// Fails without a selected app or if the manager cannot confirm the restart.
     pub async fn restart(&mut self) -> Result<(), Refusal> {
         let app = self.app()?;
-        self.act(restart_action(&app.target, &app.identifier)).await
+        self.act(Action::Restart(app.identifier.clone())).await
     }
 
-    /// Sends one action to the current device.
-    ///
     /// # Errors
-    /// Fails without a selected app or when the device rejects the action or
-    /// reports an incomplete batch. Check `uncertain` before retrying.
-    pub async fn act(&mut self, action: Value) -> Result<(), Refusal> {
-        let target = self.app()?.target;
-        let result = self
-            .call(
-                "act",
-                json!({"targetId":target,"actions":[action],"observeAfterEach":false}),
-            )
-            .await?;
-        action_result(&result)
+    /// Fails before dispatch on unsupported input or after an uncertain receipt.
+    pub async fn act(&self, action: Action) -> Result<(), Refusal> {
+        let target = &self.app()?.target;
+        self.preflight(target, &action)?;
+        self.client.perform(target, action).await
     }
 
-    /// Looks at the current app's screen.
-    ///
+    fn preflight(&self, target: &str, action: &Action) -> Result<(), Refusal> {
+        action.validate()?;
+        self.client.validate(target, action)
+    }
+
     /// # Errors
-    /// Fails without a selected app or when the manager cannot supply its UI tree.
-    pub async fn look(&mut self) -> Result<Screen, Refusal> {
+    /// Propagates observation failures without treating them as an empty tree.
+    pub async fn look(&self) -> Result<Screen, Refusal> {
         let app = self.app()?;
-        let found = self
-            .call(
-                "ui_snapshot",
-                snapshot_request(&app.target, &app.identifier),
-            )
-            .await?;
-        let path = found["artifactPath"]
-            .as_str()
-            .ok_or_else(|| Refusal::new("UI_UNREADABLE", "the device returned no element tree"))?;
-        let mut snapshot: Value = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| Refusal::new("UI_UNREADABLE", "the element tree could not be read"))?;
-        Ok(Screen {
-            root: snapshot["root"].take(),
-            display: snapshot["display"].take(),
-        })
-    }
-    /// Looks until `done` holds for the matches or `deadline` passes, then
-    /// returns the last matches.
-    ///
-    /// # Errors
-    /// Returns a refusal if a screen observation fails during polling.
-    pub async fn poll(
-        &mut self,
-        element: &MobileElement,
-        deadline: Instant,
-        done: impl Fn(&[Value]) -> bool,
-    ) -> Result<(Vec<Value>, bool), Refusal> {
-        loop {
-            let screen = self.look().await?;
-            let matches = find(&screen, element);
-            if done(&matches) {
-                return Ok((matches, true));
-            }
-            if Instant::now() + POLL_PAUSE >= deadline {
-                return Ok((matches, false));
-            }
-            tokio::time::sleep(POLL_PAUSE).await;
-        }
+        self.client.observe(&app.target, &app.identifier).await
     }
 
     /// # Errors
-    /// Fails without a selected app or when capture fails, has the wrong media
-    /// type or produces an unreadable file.
-    pub async fn screenshot(&mut self) -> Result<Vec<u8>, Refusal> {
-        let target = self.app()?.target;
-        let observed = self
-            .call("observe", json!({"targetId":target,"profile":"evidence"}))
-            .await?;
-        let image = if observed["observation"].is_object() {
-            &observed["observation"]
-        } else {
-            &observed
-        };
-        if image["mimeType"] != "image/png" {
-            return Err(Refusal::new(
-                "CAPTURE_FORMAT",
-                "the device's screenshot is not a PNG",
-            ));
-        }
-        image["path"]
-            .as_str()
-            .and_then(|path| std::fs::read(path).ok())
-            .ok_or_else(|| Refusal::new("CAPTURE_UNREADABLE", "the screenshot could not be read"))
+    /// Fails if no app is selected or the host cannot produce a capture.
+    pub async fn screenshot(&self) -> Result<Vec<u8>, Refusal> {
+        self.client.screenshot(&self.app()?.target).await
     }
 
     /// Transfer ownership to another open app or release the last connection.
@@ -469,246 +479,332 @@ impl<B: Backend> Devices<B> {
     }
 }
 
-#[must_use]
-pub fn restart_action(target: &str, app: &str) -> Value {
-    let mut action = json!({"action":"app_restart","appId":app});
-    // Physical iOS launches through CoreDevice; its adapter refuses
-    // the simulator/Android readiness option before dispatching any action.
-    if !target.starts_with("device:") {
-        action["readiness"] = json!({"timeoutMs":LAUNCH_TIMEOUT_MS});
-    }
-    action
+fn invalid(error: canonic_driver_kit_core::error::Error) -> Refusal {
+    Refusal::new(&error.code, error.message)
 }
 
-fn action_result(result: &Value) -> Result<(), Refusal> {
-    // Client::call returns the batch itself, not its transport envelope.
-    let status = &result["status"];
-    if status == "completed" {
-        return Ok(());
-    }
-    Err(Refusal {
-        code: status.as_str().unwrap_or("UNKNOWN").to_owned(),
-        message: format!("the device reported {status}"),
-        uncertain: true,
-    })
-}
-
-fn snapshot_request(target: &str, app: &str) -> Value {
-    // Physical iOS exposes one app's tree, not a display-wide tree.
-    let scope = if target.starts_with("device:") {
-        json!({"kind":"app","appId":app})
-    } else {
-        json!({"kind":"display"})
+/// Where a swipe starts and ends, as display fractions. `Up` moves the
+/// finger up, which shows what is further down.
+fn swipe_points(direction: Direction) -> (Point, Point) {
+    let (from, to) = match direction {
+        Direction::Up => ((0.5, 0.75), (0.5, 0.3)),
+        Direction::Down => ((0.5, 0.3), (0.5, 0.75)),
+        Direction::Left => ((0.8, 0.5), (0.2, 0.5)),
+        Direction::Right => ((0.2, 0.5), (0.8, 0.5)),
     };
-    json!({"targetId":target,"scope":scope,"allowPartial":true,"limit":1})
+    (
+        Point {
+            x: from.0,
+            y: from.1,
+        },
+        Point { x: to.0, y: to.1 },
+    )
 }
 
-/// Every element in the tree, depth first.
-#[must_use]
-pub fn nodes(root: &Value) -> Vec<&Value> {
-    let mut stack = vec![root];
-    let mut all = Vec::new();
-    while let Some(node) = stack.pop() {
-        all.push(node);
-        if let Some(children) = node["children"].as_array() {
-            stack.extend(children.iter().rev());
+/// The swipe that moves content in `direction` into view: scrolling down
+/// swipes up.
+fn scroll_swipe(direction: Direction) -> Direction {
+    match direction {
+        Direction::Up => Direction::Down,
+        Direction::Down => Direction::Up,
+        Direction::Left => Direction::Right,
+        Direction::Right => Direction::Left,
+    }
+}
+
+/// A `press` key as a phone takes it: the key and its modifiers. The names a
+/// terminal and a browser take work too, such as `Enter`, `Down` and
+/// `Ctrl-A`, and so do a phone's own, such as `back` and `home_screen`.
+/// # Errors
+/// Returns an error for an unknown key.
+pub fn mobile_key(key: &str) -> Result<(String, Vec<&'static str>), String> {
+    let mut modifiers = Vec::new();
+    let mut rest = key;
+    while let Some((prefix, after)) = rest.split_once(['-', '+']) {
+        let modifier = match prefix.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "control",
+            "alt" => "alt",
+            "shift" => "shift",
+            "meta" | "cmd" => "meta",
+            _ => break,
+        };
+        if after.is_empty() {
+            break;
+        }
+        modifiers.push(modifier);
+        rest = after;
+    }
+    let lower = rest.to_ascii_lowercase();
+    let name = match lower.as_str() {
+        "esc" | "escape" => "escape",
+        "enter" | "return" => "enter",
+        "up" | "arrowup" | "arrow_up" => "arrow_up",
+        "down" | "arrowdown" | "arrow_down" => "arrow_down",
+        "left" | "arrowleft" | "arrow_left" => "arrow_left",
+        "right" | "arrowright" | "arrow_right" => "arrow_right",
+        "pageup" | "page_up" => "page_up",
+        "pagedown" | "page_down" => "page_down",
+        "homescreen" | "home_screen" => "home_screen",
+        "appswitch" | "app_switch" => "app_switch",
+        "volumeup" | "volume_up" => "volume_up",
+        "volumedown" | "volume_down" => "volume_down",
+        name @ ("tab" | "space" | "backspace" | "delete" | "home" | "end" | "back" | "power") => {
+            name
+        }
+        letter if letter.len() == 1 && letter.as_bytes()[0].is_ascii_lowercase() => letter,
+        _ => {
+            return Err(format!(
+                "a phone has no key `{key}`; use a name such as Enter, Escape, Down, back or home_screen, or a letter, with optional Ctrl-, Alt-, Shift- or Meta-"
+            ));
+        }
+    };
+    Ok((name.to_owned(), modifiers))
+}
+
+impl<B: Backend> Devices<B> {
+    /// Validate the entire sequence before dispatching the first action.
+    /// # Errors
+    /// A later failure after any dispatch is always marked uncertain.
+    pub async fn sequence(&self, actions: Vec<Action>) -> Result<(), Refusal> {
+        let target = &self.app()?.target;
+        let failed = |index: usize, mut error: Refusal| {
+            error.message = format!("action {} failed: {}", index + 1, error.message);
+            error
+        };
+        for (index, action) in actions.iter().enumerate() {
+            self.preflight(target, action)
+                .map_err(|e| failed(index, e))?;
+        }
+        for (index, action) in actions.into_iter().enumerate() {
+            self.client.perform(target, action).await.map_err(|mut e| {
+                e.uncertain |= index != 0;
+                failed(index, e)
+            })?;
+        }
+        Ok(())
+    }
+
+    async fn look_before(&self, deadline: Instant) -> Result<Screen, Refusal> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let timeout = || Refusal::new("CONDITION_TIMEOUT", "observation timed out");
+        if left.is_zero() {
+            return Err(timeout());
+        }
+        tokio::time::timeout(left, self.look())
+            .await
+            .map_err(|_| timeout())?
+    }
+
+    /// Wait for the requested state, keeping the last selection for diagnostics.
+    /// # Errors
+    /// Fails on invalid or inconclusive evidence or observation failure.
+    pub async fn expect(
+        &self,
+        element: &MobileElement,
+        state: &State,
+        deadline: Instant,
+    ) -> Result<(Vec<Value>, bool), Refusal> {
+        let (nodes, met, _) = self.poll(element, state, deadline).await?;
+        Ok((nodes, met))
+    }
+
+    async fn poll(
+        &self,
+        element: &MobileElement,
+        state: &State,
+        deadline: Instant,
+    ) -> Result<(Vec<Value>, bool, Screen), Refusal> {
+        let prepared = Prepared::new(element)?;
+        let mut previous = None;
+        loop {
+            let screen = match self.look_before(deadline).await {
+                Ok(screen) => screen,
+                Err(e) if e.code == "CONDITION_TIMEOUT" => return previous.unwrap_or(Err(e)),
+                Err(e) => return Err(e),
+            };
+            let judged = prepared.find(&screen).and_then(|nodes| {
+                let met = satisfies(state, &nodes, screen.complete)?;
+                Ok((nodes, met, screen))
+            });
+            match &judged {
+                Ok((_, true, _)) => return judged,
+                Err(e) if e.code != "INCONCLUSIVE" => return judged,
+                _ if Instant::now() + POLL_PAUSE >= deadline => return judged,
+                _ => previous = Some(judged),
+            }
+            tokio::time::sleep(POLL_PAUSE).await;
         }
     }
-    all
-}
 
-fn queries(queries: &[Value]) -> Vec<crate::ui::Query> {
-    queries
-        .iter()
-        .filter_map(|query| serde_json::from_value(query.clone()).ok())
-        .collect()
-}
-
-fn matches_any(queries: &[crate::ui::Query], node: &Value) -> bool {
-    queries
-        .iter()
-        .any(|query| query.matches_node(node).unwrap_or(false))
-}
-
-fn matching<'a>(all: &[&'a Value], wanted: &[Value]) -> Vec<&'a Value> {
-    let wanted = queries(wanted);
-    all.iter()
-        .copied()
-        .filter(|node| matches_any(&wanted, node))
-        .collect()
-}
-
-/// The innermost matches under `node`: a match that holds another one, such
-/// as a row whose label repeats its text's, gives way to it.
-fn innermost<'a>(node: &'a Value, wanted: &[crate::ui::Query], found: &mut Vec<&'a Value>) {
-    let before = found.len();
-    for child in node["children"].as_array().into_iter().flatten() {
-        innermost(child, wanted, found);
+    async fn one(
+        &self,
+        element: &MobileElement,
+        deadline: Instant,
+    ) -> Result<(Value, Screen), Refusal> {
+        let (mut nodes, met, screen) = self.poll(element, &State::Visible, deadline).await?;
+        if !met {
+            if nodes.is_empty() {
+                return Err(Refusal::new(
+                    "ELEMENT_NOT_FOUND",
+                    "no visible match in the observed scope",
+                ));
+            }
+            return Err(ambiguous(&nodes));
+        }
+        Ok((nodes.remove(0), screen))
     }
-    if found.len() == before && matches_any(wanted, node) {
-        found.push(node);
+
+    /// # Errors
+    /// Refuses ambiguous, incomplete or protected evidence.
+    pub async fn read(
+        &self,
+        element: &MobileElement,
+        deadline: Instant,
+    ) -> Result<String, Refusal> {
+        let (node, _) = self.one(element, deadline).await?;
+        read_value(&node).map(str::to_owned)
     }
-}
 
-fn rectangle(node: &Value) -> Option<[f64; 4]> {
-    let frame = &node["frame"];
-    Some([
-        frame["x"].as_f64()?,
-        frame["y"].as_f64()?,
-        frame["width"].as_f64()?,
-        frame["height"].as_f64()?,
-    ])
-}
-
-/// Whether `inner`'s frame lies within `outer`'s.
-fn inside(inner: &Value, outer: &Value) -> bool {
-    let (Some(a), Some(b)) = (rectangle(inner), rectangle(outer)) else {
-        return false;
-    };
-    a[0] >= b[0] && a[1] >= b[1] && a[0] + a[2] <= b[0] + b[2] && a[1] + a[3] <= b[1] + b[3]
-}
-
-/// The shown matches of `element`, after its containers and `nth`. Each
-/// carries the `center` a tap takes.
-#[must_use]
-pub fn find(screen: &Screen, element: &MobileElement) -> Vec<Value> {
-    let all = nodes(&screen.root);
-    // The farthest container first: each nearer one must lie within it.
-    let mut holders: Option<Vec<&Value>> = None;
-    for queries in element.containers.iter().rev() {
-        let found = matching(&all, queries);
-        holders = Some(match holders {
-            None => found,
-            Some(outer) => found
-                .into_iter()
-                .filter(|node| outer.iter().any(|holder| inside(node, holder)))
-                .collect(),
-        });
+    /// # Errors
+    /// Refuses unproven positions and propagates dispatch failures.
+    pub async fn tap(&self, element: &MobileElement, deadline: Instant) -> Result<(), Refusal> {
+        let (node, _) = self.one(element, deadline).await?;
+        self.act(Action::Tap(center(&node)?)).await
     }
-    let mut found = Vec::new();
-    innermost(&screen.root, &queries(&element.target), &mut found);
-    let mut shown: Vec<Value> = found
-        .into_iter()
-        .filter(|node| {
-            holders
-                .as_ref()
-                .is_none_or(|holders| holders.iter().any(|holder| inside(node, holder)))
+
+    /// Validate the complete edit before changing focus. The backend resolves
+    /// the supplied query again after the tap, immediately before replacement.
+    /// # Errors
+    /// Fails on unsupported edits, ambiguous targets or unconfirmed input.
+    pub async fn fill(
+        &self,
+        element: &MobileElement,
+        text: String,
+        deadline: Instant,
+    ) -> Result<(), Refusal> {
+        let target = &self.app()?.target;
+        let mode = self.client.replacement(target);
+        if mode == Replacement::Unsupported {
+            return Err(Refusal::new(
+                "CAPABILITY_UNAVAILABLE",
+                "this target cannot replace text",
+            ));
+        }
+        let (node, screen) = self.one(element, deadline).await?;
+        let query = if mode == Replacement::FreshQuery {
+            if !matches!(
+                crate::ui::canonical_role(node["role"].as_str().unwrap_or_default()),
+                "text_field" | "secure_text_field" | "text_area"
+            ) || node["states"]["enabled"] != true
+            {
+                return Err(Refusal::new(
+                    "FOCUS_NOT_PROVEN",
+                    "replacement needs an enabled editable field",
+                ));
+            }
+            Some(edit_query(&screen, &node)?)
+        } else {
+            None
+        };
+        let edit = Action::Text {
+            text,
+            replace: true,
+            query,
+        };
+        self.preflight(target, &edit)?;
+        if Instant::now() >= deadline {
+            return Err(Refusal::new(
+                "CONDITION_TIMEOUT",
+                "the field lookup deadline expired before focus",
+            ));
+        }
+        self.act(Action::Tap(center(&node)?)).await?;
+        // A confirmed focus commits us to one edit. The lookup timeout
+        // cannot interrupt the sequence halfway through.
+        self.client
+            .perform(target, edit)
+            .await
+            .map_err(|mut error| {
+                error.uncertain = true;
+                error
+            })
+    }
+
+    /// # Errors
+    /// Refuses unsupported gestures and uncertain delivery.
+    pub async fn swipe(&self, direction: Direction) -> Result<(), Refusal> {
+        let (from, to) = swipe_points(direction);
+        self.act(Action::Swipe {
+            from,
+            to,
+            duration_ms: 300,
         })
-        .map(|node| {
-            let mut node = node.clone();
-            node.as_object_mut().map(|object| object.remove("children"));
-            node
-        })
-        .collect();
-    crate::ui::add_node_centers(&mut shown, &screen.display);
-    shown.retain(|node| node["center"].is_object() && node["states"]["hidden"] != true);
-    match element.nth {
-        Some(nth) => nth
-            .checked_sub(1)
-            .and_then(|index| shown.into_iter().nth(index as usize))
-            .into_iter()
-            .collect(),
-        None => shown,
+        .await
+    }
+
+    /// # Errors
+    /// Stops on ambiguous matches, incomplete evidence, cancellation or the limit.
+    pub async fn scroll_to(
+        &self,
+        element: &MobileElement,
+        direction: Direction,
+        limit: usize,
+        deadline: Instant,
+    ) -> Result<(), Refusal> {
+        let prepared = Prepared::new(element)?;
+        let mut swipes = 0;
+        while Instant::now() < deadline {
+            let screen = self.look_before(deadline).await?;
+            let nodes = match prepared.find(&screen) {
+                Ok(nodes) => nodes,
+                Err(e) if e.code == "INCONCLUSIVE" && Instant::now() + POLL_PAUSE < deadline => {
+                    tokio::time::sleep(POLL_PAUSE).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            match nodes.len() {
+                1 => return Ok(()),
+                0 if swipes < limit && Instant::now() < deadline => {
+                    self.swipe(scroll_swipe(direction)).await?;
+                    swipes += 1;
+                }
+                0 => break,
+                _ => return Err(ambiguous(&nodes)),
+            }
+        }
+        Err(Refusal::new(
+            "ELEMENT_NOT_FOUND",
+            format!("no visible match after {swipes} swipes"),
+        ))
     }
 }
 
-/// Whether a switch or check box is on.
+/// Number and describe only a bounded sample.
 #[must_use]
-pub fn checked(node: &Value) -> bool {
-    node["states"]["checked"] == true
-        || (node["states"]["selected"] == true && node["role"] == "switch")
-        || matches!(node["value"].as_str(), Some("1" | "true" | "on" | "On"))
-}
-
-#[must_use]
-pub fn enabled(node: &Value) -> bool {
-    node["states"]["enabled"] != false && node["states"]["disabled"] != true
-}
-
-#[must_use]
-pub fn describe(node: &Value) -> String {
-    let role = node["role"].as_str().unwrap_or("element");
-    match node["label"].as_str().filter(|label| !label.is_empty()) {
-        Some(label) => format!("{role} '{label}'"),
-        None => node["identifier"]
-            .as_str()
-            .map_or_else(|| role.to_owned(), |id| format!("{role} #{id}")),
+pub fn describe_matches(nodes: &[Value]) -> String {
+    const LIMIT: usize = 5;
+    let mut message = format!("matches {} elements", nodes.len());
+    for (index, node) in nodes.iter().take(LIMIT).enumerate() {
+        let _ = write!(message, "\n  {}. {}", index + 1, describe(node));
     }
+    if nodes.len() > LIMIT {
+        let _ = write!(message, "\n  … and {} more", nodes.len() - LIMIT);
+    }
+    message
+}
+
+fn ambiguous(nodes: &[Value]) -> Refusal {
+    Refusal::new("AMBIGUOUS_ELEMENT", describe_matches(nodes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn physical_iphone_snapshots_name_the_app_instead_of_the_display() {
-        assert_eq!(
-            snapshot_request("device:acme", "com.acme.app")["scope"],
-            json!({"kind":"app","appId":"com.acme.app"})
-        );
-        for target in ["simulator:acme", "android:acme"] {
-            assert_eq!(
-                snapshot_request(target, "com.acme.app")["scope"],
-                json!({"kind":"display"})
-            );
-        }
-    }
-
-    #[test]
-    fn a_completed_action_uses_the_managers_batch_status() {
-        assert!(action_result(&json!({"status":"completed","results":[]})).is_ok());
-        for result in [
-            json!({"status":"unknown"}),
-            json!({"state":"recorded"}),
-            json!({}),
-        ] {
-            assert!(action_result(&result).unwrap_err().uncertain);
-        }
-    }
-
-    #[test]
-    fn a_device_failure_says_what_the_platform_refused() {
-        let mut error = error::Error::new("RUNNER_BUILD_FAILED", "Runner setup failed.");
-        error.details = Some(json!({"result":{"diagnostic":
-            "/tmp/Runner.xcodeproj: error: Failed Registering Bundle Identifier: not available.\nmore"}}));
-        assert_eq!(
-            Refusal::from_error(error).message,
-            "Runner setup failed. (RUNNER_BUILD_FAILED: Failed Registering Bundle Identifier: not available.)"
-        );
-    }
-
-    struct Unused;
-    impl Backend for Unused {
-        async fn call(&self, _: &str, _: Value) -> error::Result<Value> {
-            panic!("the connection still has another app");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_last_app_keeps_responsibility_for_its_device_connection() {
-        for owned in [true, false] {
-            let held = Arc::new(Arc::new(tokio::sync::Mutex::new(())).lock_owned().await);
-            let app = App {
-                requested: "device:acme".into(),
-                target: "device:acme".into(),
-                identifier: "com.acme.first".into(),
-                owned,
-                held,
-            };
-            let mut devices = Devices::new(Unused);
-            devices.apps.insert("first".into(), app.clone());
-            devices.apps.insert(
-                "second".into(),
-                App {
-                    identifier: "com.acme.second".into(),
-                    owned: false,
-                    ..app
-                },
-            );
-            devices.current = Some("first".into());
-            devices.close_app("first").await.unwrap();
-            assert!(devices.current.is_none());
-            assert_eq!(devices.apps["second"].owned, owned);
-            devices.apps.clear();
-        }
+    fn scrolling_down_swipes_up() {
+        assert_eq!(scroll_swipe(Direction::Down), Direction::Up);
+        let (from, to) = swipe_points(Direction::Up);
+        assert!(from.y > to.y);
     }
 }

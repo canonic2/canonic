@@ -3,15 +3,16 @@
 //! browser the Testrun manager or a person has open.
 
 use super::{Failure, Runner, Step0, expand};
-use crate::browser::contract::Engine;
-use canonic_driver_kit::browser::Page;
+use crate::browser::contract::{Engine, UrlMatcher};
+use crate::browser::page::{Action, Condition, Load, Navigation, Read as PageRead};
+use crate::browser::transfer::{Clearance, Provenance, Registration};
 pub(super) type Browsers = canonic_driver_kit::browser::Browsers<crate::drivers::Browser>;
 use crate::goal::element::Element;
 use crate::goal::page::{
     Address, FAILURE_SCREENSHOT, Message, Opened, PageStep, Saved, State, browser_key,
 };
 use base64::Engine as _;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
@@ -25,9 +26,6 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const EVIDENCE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Matches an ambiguous name lists.
 const LISTED_MATCHES: u64 = 5;
-/// Pause before repeating a step whose document was replaced.
-const RETRY_PAUSE: Duration = Duration::from_millis(50);
-
 /// A screenshot kept as evidence.
 #[derive(Clone)]
 pub(crate) struct Screenshot {
@@ -68,10 +66,6 @@ fn mime_type(name: &str) -> &'static str {
     }
 }
 
-fn left(deadline: Instant) -> Duration {
-    deadline.saturating_duration_since(Instant::now())
-}
-
 impl Runner<'_> {
     fn browser_timeout(&self, default: Duration) -> Duration {
         self.driver_timeout(default).min(Duration::from_millis(
@@ -103,13 +97,27 @@ impl Runner<'_> {
             PageStep::On(name) => self.select(line, name),
             PageStep::Goto(url) => {
                 let url = expand(url, &self.vars().await);
-                self.navigate(line, json!({"kind":"goto","url":url})).await
+                self.navigate(
+                    line,
+                    Navigation::Goto {
+                        url,
+                        wait_until: Load::Load,
+                    },
+                )
+                .await
             }
-            PageStep::Reload => self.navigate(line, json!({"kind":"reload"})).await,
+            PageStep::Reload => {
+                self.navigate(
+                    line,
+                    Navigation::Reload {
+                        wait_until: Load::Load,
+                    },
+                )
+                .await
+            }
             PageStep::Fill { element, value } => {
                 let value = expand(value, &self.vars().await);
-                self.act_on(line, element, json!({"kind":"fill","value":value}))
-                    .await
+                self.act_on(line, element, Action::Fill { value }).await
             }
             PageStep::Expect {
                 element,
@@ -229,7 +237,14 @@ impl Runner<'_> {
             .map_err(|message| {
                 self.failure(line, format!("Cannot start {}: {message}", engine.name()))
             })?;
-        self.navigate(line, json!({"kind":"goto","url":url})).await
+        self.navigate(
+            line,
+            Navigation::Goto {
+                url,
+                wait_until: Load::Load,
+            },
+        )
+        .await
     }
 
     fn select(&mut self, line: usize, name: &str) -> Step0 {
@@ -268,16 +283,17 @@ impl Runner<'_> {
             .map_err(|message| self.failure(line, message))
     }
 
-    async fn navigate(&mut self, line: usize, navigation: Value) -> Step0 {
+    async fn navigate(&mut self, line: usize, navigation: Navigation) -> Step0 {
         let timeout = self.browser_timeout(LOAD_TIMEOUT);
-        let request = json!({"operation":"page_navigate","navigation":navigation});
-        let loaded = match self.browsers.page() {
-            Ok(page) => self.browsers.send(&page, request, timeout).await,
-            Err(refusal) => Err(refusal),
+        let url = match &navigation {
+            Navigation::Goto { url, .. } => url.clone(),
+            _ => "the page".to_owned(),
         };
-        loaded.map(|_| ()).map_err(|refusal| {
-            let url = navigation["url"].as_str().unwrap_or("the page");
-            self.failure(
+        self.browsers
+            .navigate(navigation, timeout)
+            .await
+            .map_err(|refusal| {
+                self.failure(
                 line,
                 match refusal.code.as_str() {
                     "NAVIGATION_FAILED" => {
@@ -294,10 +310,10 @@ impl Runner<'_> {
                     }),
                 },
             )
-        })
+            })
     }
 
-    async fn act_on(&mut self, line: usize, element: &Element, action: Value) -> Step0 {
+    async fn act_on(&mut self, line: usize, element: &Element, action: Action) -> Step0 {
         let timeout = self.browser_timeout(ACTION_TIMEOUT);
         let acted = self
             .browsers
@@ -315,7 +331,7 @@ impl Runner<'_> {
         if self.devices.on_device() {
             return self.tap(line, element).await;
         }
-        self.act_on(line, element, json!({"kind":"click"})).await
+        self.act_on(line, element, Action::Click {}).await
     }
 
     /// Presses keys on the current page or device.
@@ -343,25 +359,14 @@ impl Runner<'_> {
         within: Option<Duration>,
     ) -> Step0 {
         let condition = match state {
-            State::Visible => json!({"kind":"visible"}),
-            State::Gone => json!({"kind":"count","value":0}),
-            State::Enabled => json!({"kind":"enabled"}),
-            State::Disabled => json!({"kind":"disabled"}),
-            State::On => json!({"kind":"checked"}),
-            State::Off => json!({"kind":"unchecked"}),
-            State::Value(value) => {
-                json!({"kind":"value","value":expand(value, &self.vars().await)})
-            }
+            State::Value(value) => State::Value(expand(value, &self.vars().await)),
+            _ => state.clone(),
         };
         let timeout = self.browser_timeout(within.unwrap_or(EXPECT_TIMEOUT));
         let deadline = Instant::now() + timeout;
-        let Err(refusal) = self.browsers.wait(element, condition, deadline).await else {
+        let Err(refusal) = self.browsers.expect(element, condition, deadline).await else {
             return Ok(());
         };
-        // Nothing is left in a frame that is gone.
-        if *state == State::Gone && refusal.code == "NO_FRAME" {
-            return Ok(());
-        }
         let wanted = match state {
             State::Visible => None,
             State::Gone => Some("is still on the page".to_owned()),
@@ -388,11 +393,11 @@ impl Runner<'_> {
     async fn value_message(&self, element: &Element) -> String {
         let state = self
             .browsers
-            .read(element, element.locator(), "state")
+            .read(element, element.locator(), PageRead::State)
             .await
             .unwrap_or_default();
-        match state["value"]["value"].as_str() {
-            Some(value) if state["truncated"] == true => {
+        match state.text.as_deref() {
+            Some(value) if state.truncated => {
                 format!("has the value `{}…`", self.goal.mask.apply_cut(value))
             }
             Some(value) => format!("has the value `{value}`"),
@@ -403,10 +408,14 @@ impl Runner<'_> {
     async fn expect_url(&mut self, line: usize, url: &Address, within: Option<Duration>) -> Step0 {
         let (condition, wanted) = match url {
             Address::Pattern(source) => (
-                json!({
-                    "kind":"url_match","matcher":{"kind":"regex","pattern":source},
-                    "waitUntil":"commit",
-                }),
+                Condition::UrlMatch {
+                    matcher: UrlMatcher::Regex {
+                        pattern: source.clone(),
+                        flags: String::new(),
+                    },
+                    wait_until: Load::Commit,
+                    compiled: Default::default(),
+                },
                 format!("/{source}/"),
             ),
             Address::Exact(url) => {
@@ -419,15 +428,11 @@ impl Runner<'_> {
                     )
                 })?;
                 let url = String::from(parsed);
-                (json!({"kind":"url","value":url}), url)
+                (Condition::Url { value: url.clone() }, url)
             }
         };
         let timeout = self.browser_timeout(within.unwrap_or(EXPECT_TIMEOUT));
-        let request = json!({"operation":"page_wait","condition":condition});
-        let met = match self.browsers.page() {
-            Ok(page) => self.browsers.send(&page, request, timeout).await,
-            Err(refusal) => Err(refusal),
-        };
+        let met = self.browsers.wait_page(condition, timeout).await;
         let Err(refusal) = met else {
             return Ok(());
         };
@@ -489,113 +494,33 @@ impl Runner<'_> {
         element: &Element,
     ) -> Result<String, Box<Failure>> {
         let timeout = self.browser_timeout(EXPECT_TIMEOUT);
-        let shown = self
-            .browsers
-            .wait(element, json!({"kind":"visible"}), Instant::now() + timeout)
-            .await;
-        if let Err(refusal) = shown {
-            let message = self.explain(element, &refusal.code, timeout).await;
-            return Err(self.failure(line, message));
-        }
-        let state = self
-            .browsers
-            .read(element, element.locator(), "state")
-            .await;
-        let read = match state {
-            Some(state) if state["value"]["value"].is_string() => state,
-            _ => {
-                let text = self.browsers.read(element, element.locator(), "text").await;
-                match text {
-                    Some(text) => {
-                        json!({"value":{"value":text["value"]},"truncated":text["truncated"]})
-                    }
-                    None => {
-                        return Err(self.failure(line, format!("Cannot read {element}")));
-                    }
-                }
+        match self.browsers.value(element, Instant::now() + timeout).await {
+            Ok(value) => Ok(value),
+            Err(refusal) => {
+                let message = match refusal.code.as_str() {
+                    "VALUE_TRUNCATED" => format!("{element} holds too much text to save"),
+                    "READ_FAILED" => format!("Cannot read {element}"),
+                    code => self.explain(element, code, timeout).await,
+                };
+                Err(self.failure(line, message))
             }
-        };
-        if read["truncated"] == true {
-            return Err(self.failure(line, format!("{element} holds too much text to save")));
         }
-        Ok(read["value"]["value"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned())
-    }
-
-    /// The page steps act on, or the failure that names what is missing.
-    fn current_page(&self, line: usize) -> Result<Page, Box<Failure>> {
-        self.browsers
-            .page()
-            .map_err(|refusal| self.failure(line, refused(&refusal.code).unwrap_or_default()))
     }
 
     /// Follows the page the current page opened.
     async fn popup(&mut self, line: usize, name: &str, within: Option<Duration>) -> Step0 {
-        let opener = self.current_page(line)?;
-        let known: Vec<Value> = self
-            .browsers
-            .pages()
-            .map(|page| page.reference["id"].clone())
-            .collect();
         let timeout = self.browser_timeout(within.unwrap_or(EXPECT_TIMEOUT));
-        let deadline = Instant::now() + timeout;
-        let opened = loop {
-            let listed = self
-                .browsers
-                .request(
-                    opener.connection,
-                    json!({"operation":"page_list"}),
-                    left(deadline).max(EVIDENCE_TIMEOUT),
-                )
-                .await;
-            let fresh: Vec<Value> = match listed {
-                Ok(listed) => listed["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|item| item["reference"].clone())
-                    .filter(|reference| !known.contains(&reference["id"]))
-                    .collect(),
-                Err(refusal) => {
-                    let message = refused(&refusal.code).unwrap_or_else(|| {
-                        format!("Cannot list the browser's pages ({})", refusal.code)
-                    });
-                    return Err(self.failure(line, message));
-                }
+        let opened=self.browsers.popup(Instant::now()+timeout).await.map_err(|refusal|{
+            let message=match refusal.code.as_str() {
+                "NO_POPUP"=>format!("The page opened no new page within {}",seconds(timeout)),
+                "AMBIGUOUS_POPUP"=>"The page opened multiple new pages. Follow each with `popup` right after the step that opens it".to_owned(),
+                code=>refused(code).unwrap_or_else(||format!("Cannot list the browser's pages ({code})")),
             };
-            match fresh.as_slice() {
-                [one] => break one.clone(),
-                [] if Instant::now() + RETRY_PAUSE * 4 < deadline => {
-                    tokio::time::sleep(RETRY_PAUSE * 4).await;
-                }
-                [] => {
-                    return Err(self.failure(
-                        line,
-                        format!("The page opened no new page within {}", seconds(timeout)),
-                    ));
-                }
-                more => {
-                    return Err(self.failure(
-                        line,
-                        format!(
-                            "The page opened {} new pages; follow each with `popup` right after the step that opens it",
-                            more.len()
-                        ),
-                    ));
-                }
-            }
-        };
+            self.failure(line,message)
+        })?;
         self.free_name(line, name).await?;
         self.browsers
-            .attach(
-                name,
-                Page {
-                    connection: opener.connection,
-                    reference: opened,
-                },
-            )
+            .attach(name, opened)
             .map_err(|error| self.failure(line, error))
     }
 
@@ -608,7 +533,6 @@ impl Runner<'_> {
         prompt: Option<&str>,
         within: Option<Duration>,
     ) -> Step0 {
-        let page = self.current_page(line)?;
         let pattern = match message {
             Some(Message::Pattern(source)) => Some(
                 regex::Regex::new(source).map_err(|error| self.failure(line, error.to_string()))?,
@@ -622,49 +546,31 @@ impl Runner<'_> {
         };
         let timeout = self.browser_timeout(within.unwrap_or(EXPECT_TIMEOUT));
         let deadline = Instant::now() + timeout;
-        let (reference, shown) = loop {
-            let pending = self
-                .browsers
-                .dialogs(page.connection, &page.reference)
-                .await;
-            let pending = pending.map_err(|refusal| {
-                let message = refused(&refusal.code).unwrap_or_else(|| {
-                    format!("Cannot read the page's dialogs ({})", refusal.code)
-                });
-                self.failure(line, message)
-            })?;
-            if let Some((reference, details)) = pending.first() {
-                let text = details["message"].as_str().unwrap_or_default().to_owned();
-                break (reference.clone(), text);
-            }
-            if Instant::now() + RETRY_PAUSE * 4 >= deadline {
-                return Err(self.failure(
-                    line,
-                    format!("The page showed no dialog within {}", seconds(timeout)),
-                ));
-            }
-            tokio::time::sleep(RETRY_PAUSE * 4).await;
-        };
-        if !fits(&shown) {
+        let dialog = self.browsers.dialog(deadline).await.map_err(|refusal| {
+            let message = match refusal.code.as_str() {
+                "NO_DIALOG" => format!("The page showed no dialog within {}", seconds(timeout)),
+                code => refused(code)
+                    .unwrap_or_else(|| format!("Cannot read the page's dialogs ({code})")),
+            };
+            self.failure(line, message)
+        })?;
+        let shown = &dialog.message;
+        if !fits(shown) {
             // Left open, so the page waits for its answer as it would for a person.
             return Err(self.failure(
                 line,
-                format!("The page's dialog says `{}`", self.shown(&shown)),
+                format!("The page's dialog says `{}`", self.shown(shown)),
             ));
         }
-        let mut response = json!({"kind":"dialog","accept":accept});
-        if let Some(text) = prompt {
-            response["promptText"] = json!(expand(text, &self.vars().await));
-        }
+        let prompt = match prompt {
+            Some(text) => Some(expand(text, &self.vars().await)),
+            None => None,
+        };
         let answered = self
             .browsers
-            .request(
-                page.connection,
-                json!({"operation":"callback_resolve","callback":reference,"response":response}),
-                self.browser_timeout(ACTION_TIMEOUT),
-            )
+            .answer(dialog, accept, prompt, self.browser_timeout(ACTION_TIMEOUT))
             .await;
-        answered.map(|_| ()).map_err(|refusal| {
+        answered.map_err(|refusal| {
             let message = refused(&refusal.code)
                 .unwrap_or_else(|| format!("Cannot answer the dialog ({})", refusal.code));
             self.failure(line, refusal.qualify(message))
@@ -673,7 +579,6 @@ impl Runner<'_> {
 
     /// Attaches files from the working directory to a file input.
     async fn upload(&mut self, line: usize, element: &Element, paths: &[String]) -> Step0 {
-        let page = self.current_page(line)?;
         let mut fixtures = Vec::new();
         for relative in paths {
             let path = self.run_path(line, relative)?;
@@ -699,43 +604,33 @@ impl Runner<'_> {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| relative.clone());
-            let registration = json!({
-                "operation":"fixture_register",
-                "fixture":{
-                    "name":name,"mimeType":mime_type(&name),
-                    "dataBase64":base64::engine::general_purpose::STANDARD.encode(&bytes),
-                    "provenance":"seed_asset",
-                    "cleared":{"by":"testrun goal","method":format!("file {relative} in the goal's working directory")},
+            let registration = Registration {
+                mime_type: mime_type(&name).to_owned(),
+                name,
+                data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                provenance: Provenance::SeedAsset,
+                cleared: Clearance {
+                    by: "testrun goal".to_owned(),
+                    method: format!("file {relative} in the goal's working directory"),
                 },
-            });
+            };
             let registered = self
                 .browsers
-                .request(
-                    page.connection,
-                    registration,
-                    self.browser_timeout(ACTION_TIMEOUT),
-                )
+                .register(registration, self.browser_timeout(ACTION_TIMEOUT))
                 .await
                 .map_err(|refusal| {
                     self.failure(
                         line,
-                        format!("Cannot attach `{relative}` ({})", refusal.code),
+                        refused(&refusal.code).unwrap_or_else(|| {
+                            format!("Cannot attach `{relative}` ({})", refusal.code)
+                        }),
                     )
                 })?;
-            fixtures.push(registered["fixture"]["reference"].clone());
+            fixtures.push(registered);
         }
         let timeout = self.browser_timeout(ACTION_TIMEOUT);
         let deadline = Instant::now() + timeout;
-        let attached = json!({
-            "operation":"page_wait","locator":element.locator_any(),"condition":{"kind":"attached"},
-        });
-        if let Err(refusal) = self.browsers.about(element, &attached, deadline).await {
-            let message = self.explain(element, &refusal.code, timeout).await;
-            return Err(self.failure(line, message));
-        }
-        let request =
-            json!({"operation":"page_upload","locator":element.locator_any(),"fixtures":fixtures});
-        let uploaded = self.browsers.about(element, &request, deadline).await;
+        let uploaded = self.browsers.upload(element, fixtures, deadline).await;
         let Err(refusal) = uploaded else {
             return Ok(());
         };
@@ -746,55 +641,37 @@ impl Runner<'_> {
     /// Clicks an element and keeps the file it downloads.
     async fn download(&mut self, line: usize, element: &Element, relative: &str) -> Step0 {
         let destination = self.run_path(line, relative)?;
-        let page = self.current_page(line)?;
-        let before: Vec<Value> = self
-            .browsers
-            .downloads(page.connection)
-            .await
-            .iter()
-            .map(|download| download["reference"]["id"].clone())
-            .collect();
-        self.act_on(line, element, json!({"kind":"click"})).await?;
         let timeout = self.browser_timeout(LOAD_TIMEOUT);
-        let deadline = Instant::now() + timeout;
-        let finished = loop {
-            let fresh: Vec<Value> = self
-                .browsers
-                .downloads(page.connection)
-                .await
-                .into_iter()
-                .filter(|download| !before.contains(&download["reference"]["id"]))
-                .collect();
-            let done = fresh.iter().find(|download| {
-                matches!(
-                    download["state"].as_str(),
-                    Some("complete" | "partial_or_failed" | "cancelled" | "canceled")
-                )
-            });
-            if let Some(done) = done {
-                break done.clone();
-            }
-            if Instant::now() + RETRY_PAUSE * 4 >= deadline {
-                let message = if fresh.is_empty() {
-                    format!(
+        let budget = self.browser_timeout(LOAD_TIMEOUT + ACTION_TIMEOUT);
+        let source = match self
+            .browsers
+            .download(element, Instant::now() + budget)
+            .await
+        {
+            Ok(path) => path,
+            Err(refusal) => {
+                let message = match refusal.code.as_str() {
+                    "NO_DOWNLOAD" => format!(
                         "Clicking {element} started no download within {}",
                         seconds(timeout)
-                    )
-                } else {
-                    format!(
+                    ),
+                    "DOWNLOAD_TIMEOUT" => format!(
                         "The download from {element} did not finish within {}",
                         seconds(timeout)
-                    )
+                    ),
+                    "AMBIGUOUS_DOWNLOAD" => format!(
+                        "Clicking {element} started several downloads. Choose a control that downloads a single file."
+                    ),
+                    code if refusal.uncertain || code.contains("DOWNLOAD") => {
+                        format!("The download from {element} failed ({code})")
+                    }
+                    code => {
+                        self.explain(element, code, timeout.min(ACTION_TIMEOUT))
+                            .await
+                    }
                 };
-                return Err(self.failure(line, message));
+                return Err(self.failure(line, refusal.qualify(message)));
             }
-            tokio::time::sleep(RETRY_PAUSE * 4).await;
-        };
-        let source = finished["artifact"]["path"].as_str();
-        let (Some(source), "complete") = (source, finished["state"].as_str().unwrap_or_default())
-        else {
-            let code = finished["code"].as_str().unwrap_or("DOWNLOAD_FAILED");
-            return Err(self.failure(line, format!("The download from {element} failed ({code})")));
         };
         if !self.markdown {
             let fail = |error| self.failure(line, format!("Cannot save `{relative}`: {error}"));
@@ -858,12 +735,12 @@ impl Runner<'_> {
         let mut message = format!("{element} matches {count} elements");
         for index in 0..count.min(LISTED_MATCHES) {
             let one = Element::pick(matches.clone(), index as u32);
-            let Some(read) = self.browsers.read(element, one, "aria").await else {
+            let Some(read) = self.browsers.read(element, one, PageRead::Aria).await else {
                 continue;
             };
-            let text = read["value"].as_str().unwrap_or_default();
+            let text = read.text.as_deref().unwrap_or_default();
             // Masked before it is cut, which could expose part of a secret.
-            let text = if read["truncated"] == true {
+            let text = if read.truncated {
                 self.goal.mask.apply_cut(text)
             } else {
                 self.goal.mask.apply(text)

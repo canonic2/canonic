@@ -155,9 +155,11 @@ impl Host {
                 // A compound call can already have attempted its own Up. We
                 // cannot safely replay that release or infer progress from logs.
                 held.uncertain = true;
-                held.cleanup_failed = true;
-                held.blocked_keys.extend(held.keys.keys().cloned());
-                held.blocked_buttons.extend(held.buttons.iter().copied());
+                held.cleanup.failed = true;
+                held.cleanup.blocked_keys.extend(held.keys.keys().cloned());
+                held.cleanup
+                    .blocked_buttons
+                    .extend(held.buttons.iter().copied());
                 let mut error = Error::from(error);
                 let cause = error.code;
                 error.code = "OUTCOME_UNKNOWN";

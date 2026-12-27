@@ -408,18 +408,7 @@ impl Owners {
                 return Ok(json!({"operation":operation}));
             }
         }
-        let session = {
-            let state = entry.state.lock().expect("Browser startup");
-            if state.closing {
-                return Err(Error::new("SESSION_CLOSING", "The browser is closing"));
-            }
-            state.session.clone().ok_or_else(|| {
-                Error::new(
-                    "BROWSER_PREPARING",
-                    "Browser dependencies are still preparing; inspect browser_status",
-                )
-            })?
-        };
+        let session = Self::active_session(&entry)?;
         if name == "browser_control_status" {
             return Ok(session.control_status());
         }
@@ -449,6 +438,39 @@ impl Owners {
             _ => Err(Error::invalid("Unknown browser operation")),
         }
     }
+    fn active_session(entry: &Entry) -> Result<Session> {
+        let state = entry.state.lock().expect("Browser startup");
+        if state.closing {
+            return Err(Error::new("SESSION_CLOSING", "The browser is closing"));
+        }
+        state.session.clone().ok_or_else(|| {
+            Error::new(
+                "BROWSER_PREPARING",
+                "Browser dependencies are still preparing; inspect browser_status",
+            )
+        })
+    }
+
+    /// Submit an already typed request through the same owned session and
+    /// admission checks as the external API.
+    pub fn submit(
+        &self,
+        id: &str,
+        connection: Uuid,
+        request: Request,
+        timeout: Duration,
+    ) -> Result<Uuid> {
+        let entry = self
+            .resolve(id, &Value::Null, Some(connection))?
+            .ok_or_else(|| Error::new("NOT_CONNECTED", "Browser is not connected"))?;
+        let session = Self::active_session(&entry)?;
+        let timeout_ms = u64::try_from(timeout.as_millis().max(1))
+            .map_err(|_| Error::invalid("Invalid timeout"))?;
+        session
+            .submit(Uuid::new_v4(), request, timeout_ms)
+            .map_err(lifecycle)
+    }
+
     /// The connection a request names. `None` is a status of a session with
     /// several browsers and nothing naming one.
     fn resolve(&self, id: &str, args: &Value, target: Option<Uuid>) -> Result<Option<Arc<Entry>>> {

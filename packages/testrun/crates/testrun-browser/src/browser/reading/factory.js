@@ -1,9 +1,10 @@
 // Keep the upstream tree/locator semantics; mask secure input values before rendering.
-(Constructor, generateTree, elementFor, renderTree, renderYaml, browserName, referenceEngine) => {
+(Constructor, generateTree, elementFor, renderTree, renderYaml, browserName, referenceEngine, referenceName) => {
   const injected = new Constructor(globalThis, {
     isUnderTest:false,sdkLanguage:'javascript',testIdAttributeName:'data-testid',
-    stableRafCount:2,browserName,customEngines:[{name:'testrun',source:referenceEngine}],isUtilityWorld:true,
+    stableRafCount:2,browserName,customEngines:[{name:referenceName,source:referenceEngine}],isUtilityWorld:true,
   });
+  injected.testrunReferences = injected._engines.get(referenceName);
   injected.testrunAriaSnapshot = element => {
     const tree = generateTree(element, {mode:'default'});
     const visit = node => {

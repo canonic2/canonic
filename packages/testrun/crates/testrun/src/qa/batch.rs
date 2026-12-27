@@ -15,39 +15,7 @@ use std::time::Instant;
 
 use crate::catalog::BATCH_TOOLS;
 
-/// Default batch deadline from admission; managed act batches use it.
-pub(crate) const BATCH_TIMEOUT_MS: u64 = 120_000;
-/// Most time one call may spend in requested delays and gestures, leaving the
-/// rest of the deadline for dispatch, settling and screenshots.
-const DURATION_BUDGET_MS: u64 = 90_000;
-
-/// A delay holds time between steps and sends nothing to the device.
-pub(crate) fn delay_step(name: &str) -> bool {
-    name == "delay"
-}
-
-/// Refuses a call whose delays and gesture durations exceed 90 s or `timeout_ms`,
-/// naming the step that crosses the limit.
-pub(crate) fn duration_budget<'a>(
-    steps: impl IntoIterator<Item = (&'a str, &'a Value)>,
-    timeout_ms: u64,
-) -> Result<()> {
-    let limit = DURATION_BUDGET_MS.min(timeout_ms);
-    let mut total = 0_u64;
-    for (index, (name, arguments)) in steps.into_iter().enumerate() {
-        if !matches!(name, "delay" | "swipe" | "long_press") {
-            continue;
-        }
-        total = total.saturating_add(arguments["durationMs"].as_u64().unwrap_or(0));
-        if total > limit {
-            return Err(Error::invalid(format!(
-                "Delays and gesture durations total {total} ms, over the {limit} ms limit for one call; continue in another call"
-            ))
-            .at_action(index, Some(name)));
-        }
-    }
-    Ok(())
-}
+pub(crate) use canonic_driver_kit::batch::{BATCH_TIMEOUT_MS, delay_step, duration_budget};
 
 /// Admits a batch step; Android sessions have no preview or recording steps.
 fn step_operation(name: &str, android: bool) -> Result<String> {
@@ -67,7 +35,7 @@ fn prepare(args: &Value, android: bool) -> Result<Vec<(String, Value)>> {
     let definitions = crate::catalog::internal_tools();
     let steps = args["steps"]
         .as_array()
-        .filter(|s| !s.is_empty() && s.len() <= 8)
+        .filter(|s| !s.is_empty() && s.len() <= canonic_driver_kit::batch::MAX_STEPS)
         .ok_or_else(|| Error::invalid("A batch requires 1..8 steps"))?;
     let id = field(args, "commandId")?;
     if id.len() > 96 {
