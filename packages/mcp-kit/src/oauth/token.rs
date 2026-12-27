@@ -165,7 +165,9 @@ impl AuthorizationServer {
             Ok(CodeTake::Taken(record)) => record,
             Ok(CodeTake::Reused(family)) => {
                 // A second redemption means the code leaked: end what it produced.
-                let _ = self.store.revoke_family(&family);
+                if self.store.revoke_family(&family).is_err() {
+                    return unavailable();
+                }
                 return invalid("The authorization code was already used");
             }
             Ok(CodeTake::Unknown) => return invalid("The authorization code is not valid"),
@@ -174,8 +176,12 @@ impl AuthorizationServer {
         let pkce = (43..=128).contains(&verifier.len())
             && wire::unreserved(verifier)
             && wire::challenge(verifier) == record.challenge;
+        let allowed = self.allowed_scopes(client);
         if record.client_id != client.id
             || (record.requires_private_key && !client.uses_private_key())
+            || record.resource != self.resource
+            || !client.redirects_to(redirect_uri)
+            || !record.scopes.iter().all(|scope| allowed.contains(scope))
             || record.redirect_uri != *redirect_uri
             || !pkce
         {
@@ -237,7 +243,9 @@ impl AuthorizationServer {
             return invalid();
         };
         let family = match self.store.get_family(family_id, now) {
-            Ok(Some(family)) if family.belongs_to(client) => family,
+            Ok(Some(family)) if family.belongs_to(client) && family.resource == self.resource => {
+                family
+            }
             Ok(_) => return invalid(),
             Err(_) => return unavailable(),
         };
@@ -249,16 +257,43 @@ impl AuthorizationServer {
         else {
             return invalid();
         };
+        let presented = wire::digest(token);
+        let proof = proof(family_secret);
+        if let Err(reason) = family.check_refresh(
+            generation,
+            &presented,
+            &proof,
+            now,
+            self.lifetimes.refresh_grace,
+        ) {
+            if matches!(reason, Rotated::Reused) && self.store.revoke_family(family_id).is_err() {
+                return unavailable();
+            }
+            return invalid();
+        }
+        // Stored consent can outlive a change to the client's scope policy.
+        let allowed = self.allowed_scopes(client);
         let scopes = match form.get("scope") {
             Some(scope) => {
                 let scopes = scope.split(' ').map(str::to_owned).collect::<Vec<_>>();
-                if !scopes.iter().all(|scope| family.scopes.contains(scope)) {
+                if !scopes
+                    .iter()
+                    .all(|scope| family.scopes.contains(scope) && allowed.contains(scope))
+                {
                     return wire::oauth_error(400, "invalid_scope", "Scopes may only narrow");
                 }
                 scopes
             }
-            None => family.scopes.clone(),
+            None => family
+                .scopes
+                .iter()
+                .filter(|scope| allowed.contains(scope))
+                .cloned()
+                .collect(),
         };
+        if scopes.is_empty() && !family.scopes.is_empty() {
+            return invalid();
+        }
         // The new token carries the presented family secret; it commits only
         // when the presented token checks out, so a forged secret never does.
         let Ok(issued) = self.issue(
@@ -275,8 +310,8 @@ impl AuthorizationServer {
             family_id: family_id.to_owned(),
             generation,
             expected: family.generation,
-            presented: wire::digest(token),
-            proof: proof(family_secret),
+            presented,
+            proof,
             refresh: issued.refresh_digest,
             refresh_expires_at: issued.refresh_expires_at,
             access: issued.access_record.clone(),
@@ -285,7 +320,9 @@ impl AuthorizationServer {
         match self.store.rotate(rotation, now) {
             Ok(Rotated::Rotated(_)) => tokens(&issued, &scopes, now),
             Ok(Rotated::Reused) => {
-                let _ = self.store.revoke_family(family_id);
+                if self.store.revoke_family(family_id).is_err() {
+                    return unavailable();
+                }
                 invalid()
             }
             Ok(Rotated::Unknown) => invalid(),

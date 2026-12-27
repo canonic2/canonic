@@ -1,12 +1,17 @@
-//! The storage contract for issued grants, and the in-memory store.
+//! The storage contract for issued grants, with volatile and opt-in durable stores.
 //!
 //! Records hold digests of every secret value, never the values themselves,
 //! so a copy of the store cannot be replayed. Each [`GrantStore`] operation is
-//! atomic; durable backends belong to the consumer.
+//! atomic. Enable `durable-grants` for single-server SQLite persistence.
+
+#[cfg(feature = "durable-grants")]
+pub(super) mod sqlite;
+#[cfg(feature = "durable-grants")]
+pub use sqlite::open_sqlite;
 
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
     time::{Duration, SystemTime},
 };
 
@@ -17,6 +22,10 @@ pub const MAX_MEMORY_CAPACITY: usize = 1_048_576;
 
 /// A SHA-256 digest of a secret value with its type prefix.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(
+    feature = "durable-grants",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Digest(pub [u8; 32]);
 
 impl Digest {
@@ -51,6 +60,11 @@ impl std::fmt::Debug for Digest {
 
 /// A validated authorization request awaiting sign-in and consent.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "durable-grants",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 pub struct PendingRecord {
     /// The non-secret reference that names it.
     pub reference: String,
@@ -78,6 +92,11 @@ pub struct PendingRecord {
 
 /// An authorization code.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "durable-grants",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 pub struct CodeRecord {
     /// The code's digest.
     pub digest: Digest,
@@ -105,6 +124,11 @@ pub struct CodeRecord {
 
 /// One sign-in's lineage of refresh tokens and its live access token.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "durable-grants",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 pub struct FamilyRecord {
     /// The random family ID, part of each refresh token.
     pub id: String,
@@ -137,8 +161,40 @@ pub struct FamilyRecord {
     pub access: Digest,
 }
 
+impl FamilyRecord {
+    // Check once before scope refusal and again under the store's rotation
+    // lock. Only a token with the family's proof can establish reuse.
+    pub(super) fn check_refresh(
+        &self,
+        generation: u64,
+        presented: &Digest,
+        proof: &Digest,
+        now: SystemTime,
+        grace: Duration,
+    ) -> Result<(), Rotated> {
+        let current = generation == self.generation && presented.matches(&self.refresh);
+        let retried = generation.checked_add(1) == Some(self.generation)
+            && self.previous.is_some_and(|(digest, replaced)| {
+                digest.matches(presented)
+                    && now.duration_since(replaced).unwrap_or_default() < grace
+            });
+        if current || retried {
+            Ok(())
+        } else if generation < self.generation && proof.matches(&self.proof) {
+            Err(Rotated::Reused)
+        } else {
+            Err(Rotated::Unknown)
+        }
+    }
+}
+
 /// An access token.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "durable-grants",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 pub struct AccessRecord {
     /// The token's digest.
     pub digest: Digest,
@@ -410,9 +466,13 @@ pub struct MemoryStore {
 
 #[derive(Default)]
 struct State {
-    pending: HashMap<String, PendingRecord>,
+    #[cfg(feature = "durable-grants")]
+    database: Option<sqlite::Database>,
+    pending: HashMap<String, (u64, PendingRecord)>,
+    // Distinguish a reused reference from its completed or replaced entry.
+    pending_sequence: u64,
     /// Pending references in insertion order, for evicting the oldest.
-    order: VecDeque<String>,
+    order: VecDeque<(u64, String)>,
     codes: HashMap<Digest, CodeRecord>,
     /// The code that creates each family, for revocation.
     family_codes: HashMap<String, Digest>,
@@ -433,6 +493,10 @@ struct State {
 /// A record named in the expiry index. Access tokens sort before families, so
 /// a token expiring with its family is purged, and counted, on its own first.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "durable-grants",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 enum Record {
     Pending(String),
     Code(Digest),
@@ -442,6 +506,10 @@ enum Record {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "durable-grants",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 enum AssertionPool {
     Identity,
     ConfiguredClient,
@@ -478,20 +546,49 @@ impl MemoryStore {
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, StoreError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| StoreError::Unavailable("grant store lock failed".into()))?;
+        #[cfg(feature = "durable-grants")]
+        if state
+            .database
+            .as_ref()
+            .is_some_and(sqlite::Database::failed)
+        {
+            return Err(sqlite::unavailable());
+        }
+        Ok(state)
+    }
+
+    // Hold the same lock from the first decision through the final commit.
+    // Even a capacity refusal can have purged expired records.
+    fn update<T>(
+        &self,
+        apply: impl FnOnce(&mut State) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut state = self.lock()?;
+        let result = apply(&mut state);
+        #[cfg(feature = "durable-grants")]
+        if let Some(mut database) = state.database.take() {
+            let saved = database.commit(&state);
+            state.database = Some(database);
+            saved?;
+        }
+        result
     }
 
     /// References in the eviction queue, live or completed.
     #[cfg(test)]
     pub(super) fn queued_references(&self) -> usize {
-        self.lock().order.len()
+        self.lock().expect("healthy store").order.len()
     }
 
     /// Records purges have visited, and entries in the expiry index.
     #[cfg(test)]
     pub(super) fn purge_work(&self) -> (usize, usize) {
-        let state = self.lock();
+        let state = self.lock().expect("healthy store");
         (state.visited, state.due.len())
     }
 }
@@ -503,6 +600,25 @@ impl Default for MemoryStore {
 }
 
 impl State {
+    fn index(&mut self, expiry: SystemTime, record: Record) {
+        self.changed(&record);
+        self.due.insert((expiry, record));
+    }
+
+    fn unindex(&mut self, expiry: SystemTime, record: Record) {
+        self.changed(&record);
+        self.due.remove(&(expiry, record));
+    }
+
+    fn changed(&mut self, record: &Record) {
+        #[cfg(not(feature = "durable-grants"))]
+        let _ = record;
+        #[cfg(feature = "durable-grants")]
+        if let Some(database) = &mut self.database {
+            database.changed(record);
+        }
+    }
+
     /// Removes up to `limit` due records in expiry order, visiting no others,
     /// and returns how many. A family that ends before its access token takes
     /// the token with it; that token is not expired, so it is not counted.
@@ -531,7 +647,7 @@ impl State {
                     self.drop_access(&digest);
                 }
                 Record::Assertion(pool, digest) => {
-                    self.assertions[pool as usize].remove(&digest);
+                    self.drop_assertion(pool, digest);
                 }
             }
         }
@@ -543,22 +659,23 @@ impl State {
 
     fn add_pending(&mut self, record: PendingRecord) {
         self.drop_pending(&record.reference);
-        self.due
-            .insert((record.expires_at, Record::Pending(record.reference.clone())));
-        self.pending.insert(record.reference.clone(), record);
+        let sequence = self.pending_sequence;
+        self.pending_sequence = sequence.wrapping_add(1);
+        self.order.push_back((sequence, record.reference.clone()));
+        self.index(record.expires_at, Record::Pending(record.reference.clone()));
+        self.pending
+            .insert(record.reference.clone(), (sequence, record));
     }
 
     fn drop_pending(&mut self, reference: &str) -> Option<PendingRecord> {
-        let record = self.pending.remove(reference)?;
-        self.due
-            .remove(&(record.expires_at, Record::Pending(reference.to_owned())));
+        let (_, record) = self.pending.remove(reference)?;
+        self.unindex(record.expires_at, Record::Pending(reference.to_owned()));
         Some(record)
     }
 
     fn add_code(&mut self, record: CodeRecord) {
         self.drop_code(&record.digest);
-        self.due
-            .insert((record.expires_at, Record::Code(record.digest)));
+        self.index(record.expires_at, Record::Code(record.digest));
         self.family_codes
             .insert(record.family_id.clone(), record.digest);
         self.codes.insert(record.digest, record);
@@ -566,7 +683,7 @@ impl State {
 
     fn drop_code(&mut self, digest: &Digest) -> Option<CodeRecord> {
         let record = self.codes.remove(digest)?;
-        self.due.remove(&(record.expires_at, Record::Code(*digest)));
+        self.unindex(record.expires_at, Record::Code(*digest));
         if self.family_codes.get(&record.family_id) == Some(digest) {
             self.family_codes.remove(&record.family_id);
         }
@@ -575,35 +692,38 @@ impl State {
 
     fn add_access(&mut self, record: AccessRecord) {
         self.drop_access(&record.digest);
-        self.due
-            .insert((record.expires_at, Record::Access(record.digest)));
+        self.index(record.expires_at, Record::Access(record.digest));
         self.access.insert(record.digest, record);
     }
 
     fn drop_access(&mut self, digest: &Digest) {
         if let Some(record) = self.access.remove(digest) {
-            self.due
-                .remove(&(record.expires_at, Record::Access(*digest)));
+            self.unindex(record.expires_at, Record::Access(*digest));
         }
+    }
+
+    fn add_single_family(&mut self, family: FamilyRecord) {
+        self.client_grants
+            .entry((family.client_id.clone(), family.subject.clone()))
+            .or_default()
+            .push_back(family.id.clone());
+        self.add_family(family);
     }
 
     fn add_family(&mut self, family: FamilyRecord) {
         // Only the index entry: the replaced family's token and grant list
         // entry belong to the caller.
         if let Some(old) = self.families.get(&family.id) {
-            self.due
-                .remove(&(family_expiry(old), Record::Family(family.id.clone())));
+            self.unindex(family_expiry(old), Record::Family(family.id.clone()));
         }
-        self.due
-            .insert((family_expiry(&family), Record::Family(family.id.clone())));
+        self.index(family_expiry(&family), Record::Family(family.id.clone()));
         self.families.insert(family.id.clone(), family);
     }
 
     /// Removes a family with its access token and grant list entry.
     fn drop_family(&mut self, id: &str) -> Option<FamilyRecord> {
         let family = self.families.remove(id)?;
-        self.due
-            .remove(&(family_expiry(&family), Record::Family(id.to_owned())));
+        self.unindex(family_expiry(&family), Record::Family(id.to_owned()));
         self.drop_access(&family.access);
         let key = (family.client_id.clone(), family.subject.clone());
         if let Some(grants) = self.client_grants.get_mut(&key) {
@@ -616,11 +736,15 @@ impl State {
     }
 
     fn add_assertion(&mut self, pool: AssertionPool, digest: Digest, expires_at: SystemTime) {
-        if let Some(old) = self.assertions[pool as usize].insert(digest, expires_at) {
-            self.due.remove(&(old, Record::Assertion(pool, digest)));
+        self.drop_assertion(pool, digest);
+        self.assertions[pool as usize].insert(digest, expires_at);
+        self.index(expires_at, Record::Assertion(pool, digest));
+    }
+
+    fn drop_assertion(&mut self, pool: AssertionPool, digest: Digest) {
+        if let Some(old) = self.assertions[pool as usize].remove(&digest) {
+            self.unindex(old, Record::Assertion(pool, digest));
         }
-        self.due
-            .insert((expires_at, Record::Assertion(pool, digest)));
     }
 
     fn assertion_live(&self, pool: AssertionPool, digest: &Digest, now: SystemTime) -> bool {
@@ -672,12 +796,8 @@ impl State {
                 return Err(StoreError::Full);
             }
         }
-        self.client_grants
-            .entry(key)
-            .or_default()
-            .push_back(family.id.clone());
         self.add_access(access);
-        self.add_family(family);
+        self.add_single_family(family);
         Ok(())
     }
 
@@ -690,24 +810,36 @@ impl State {
 
 impl GrantStore for MemoryStore {
     fn put_pending(&self, record: PendingRecord) -> Result<(), StoreError> {
-        let mut state = self.lock();
-        // Anyone can start one, so the oldest gives way rather than refusing.
-        while state.pending.len() >= self.capacity {
-            let Some(oldest) = state.order.pop_front() else {
-                break;
-            };
-            state.drop_pending(&oldest);
-        }
-        // Completed authorizations leave their references behind; drop them
-        // once they could outnumber the live ones, which keeps the queue
-        // within twice the capacity at constant amortized cost.
-        if state.order.len() >= 2 * self.capacity {
-            let State { order, pending, .. } = &mut *state;
-            order.retain(|reference| pending.contains_key(reference));
-        }
-        state.order.push_back(record.reference.clone());
-        state.add_pending(record);
-        Ok(())
+        self.update(|state| {
+            // Anyone can start one, so the oldest gives way rather than refusing.
+            while state.pending.len() >= self.capacity
+                && !state.pending.contains_key(&record.reference)
+            {
+                let Some((sequence, oldest)) = state.order.pop_front() else {
+                    break;
+                };
+                if state
+                    .pending
+                    .get(&oldest)
+                    .is_some_and(|(current, _)| *current == sequence)
+                {
+                    state.drop_pending(&oldest);
+                }
+            }
+            // Completed authorizations leave their references behind; drop them
+            // once they could outnumber the live ones, which keeps the queue
+            // within twice the capacity at constant amortized cost.
+            if state.order.len() >= 2 * self.capacity {
+                let State { order, pending, .. } = state;
+                order.retain(|(sequence, reference)| {
+                    pending
+                        .get(reference)
+                        .is_some_and(|(current, _)| current == sequence)
+                });
+            }
+            state.add_pending(record);
+            Ok(())
+        })
     }
 
     fn get_pending(
@@ -716,9 +848,10 @@ impl GrantStore for MemoryStore {
         now: SystemTime,
     ) -> Result<Option<PendingRecord>, StoreError> {
         Ok(self
-            .lock()
+            .lock()?
             .pending
             .get(reference)
+            .map(|(_, record)| record)
             .filter(|record| record.expires_at > now)
             .cloned())
     }
@@ -728,22 +861,24 @@ impl GrantStore for MemoryStore {
         reference: &str,
         now: SystemTime,
     ) -> Result<Option<PendingRecord>, StoreError> {
-        Ok(self
-            .lock()
-            .drop_pending(reference)
-            .filter(|record| record.expires_at > now))
+        self.update(|state| {
+            Ok(state
+                .drop_pending(reference)
+                .filter(|record| record.expires_at > now))
+        })
     }
 
     fn put_code(&self, record: CodeRecord) -> Result<(), StoreError> {
-        let mut state = self.lock();
-        if state.codes.len() >= self.capacity {
-            state.purge(SystemTime::now(), usize::MAX);
+        self.update(|state| {
             if state.codes.len() >= self.capacity {
-                return Err(StoreError::Full);
+                state.purge(SystemTime::now(), usize::MAX);
+                if state.codes.len() >= self.capacity {
+                    return Err(StoreError::Full);
+                }
             }
-        }
-        state.add_code(record);
-        Ok(())
+            state.add_code(record);
+            Ok(())
+        })
     }
 
     fn take_code(
@@ -753,19 +888,22 @@ impl GrantStore for MemoryStore {
         authenticated_with_private_key: bool,
         now: SystemTime,
     ) -> Result<CodeTake, StoreError> {
-        let mut state = self.lock();
-        let Some(record) = state.codes.get_mut(digest).filter(|record| {
-            record.expires_at > now
-                && record.client_id == client_id
-                && (!record.requires_private_key || authenticated_with_private_key)
-        }) else {
-            return Ok(CodeTake::Unknown);
-        };
-        if record.consumed {
-            return Ok(CodeTake::Reused(record.family_id.clone()));
-        }
-        record.consumed = true;
-        Ok(CodeTake::Taken(record.clone()))
+        self.update(|state| {
+            let Some(record) = state.codes.get_mut(digest).filter(|record| {
+                record.expires_at > now
+                    && record.client_id == client_id
+                    && (!record.requires_private_key || authenticated_with_private_key)
+            }) else {
+                return Ok(CodeTake::Unknown);
+            };
+            if record.consumed {
+                return Ok(CodeTake::Reused(record.family_id.clone()));
+            }
+            record.consumed = true;
+            let taken = record.clone();
+            state.changed(&Record::Code(*digest));
+            Ok(CodeTake::Taken(taken))
+        })
     }
 
     fn create_family(
@@ -774,29 +912,30 @@ impl GrantStore for MemoryStore {
         family: FamilyRecord,
         access: AccessRecord,
     ) -> Result<bool, StoreError> {
-        let mut state = self.lock();
-        if state.families.len() >= self.capacity {
-            state.purge(SystemTime::now(), usize::MAX);
+        self.update(|state| {
             if state.families.len() >= self.capacity {
-                return Err(StoreError::Full);
+                state.purge(SystemTime::now(), usize::MAX);
+                if state.families.len() >= self.capacity {
+                    return Err(StoreError::Full);
+                }
             }
-        }
-        // `revoke_family` removes the family's codes, so a replay that came
-        // first leaves nothing here to create from.
-        let produced = state
-            .codes
-            .get(code)
-            .is_some_and(|record| record.consumed && record.family_id == family.id);
-        if !produced {
-            return Ok(false);
-        }
-        state.add_access(access);
-        state.add_family(family);
-        Ok(true)
+            // `revoke_family` removes the family's codes, so a replay that came
+            // first leaves nothing here to create from.
+            let produced = state
+                .codes
+                .get(code)
+                .is_some_and(|record| record.consumed && record.family_id == family.id);
+            if !produced {
+                return Ok(false);
+            }
+            state.add_access(access);
+            state.add_family(family);
+            Ok(true)
+        })
     }
 
     fn get_family(&self, id: &str, now: SystemTime) -> Result<Option<FamilyRecord>, StoreError> {
-        Ok(self.lock().live_family(id, now).cloned())
+        Ok(self.lock()?.live_family(id, now).cloned())
     }
 
     fn create_client_grant(
@@ -805,13 +944,12 @@ impl GrantStore for MemoryStore {
         access: AccessRecord,
         limit: usize,
     ) -> Result<(), StoreError> {
-        self.lock()
-            .single_grant(self.capacity, family, access, limit)
+        self.update(|state| state.single_grant(self.capacity, family, access, limit))
     }
 
     fn assertion_redeemed(&self, digest: &Digest, now: SystemTime) -> Result<bool, StoreError> {
         Ok(self
-            .lock()
+            .lock()?
             .assertion_live(AssertionPool::Identity, digest, now))
     }
 
@@ -821,24 +959,25 @@ impl GrantStore for MemoryStore {
         pool: ClientAssertionPool,
         now: SystemTime,
     ) -> Result<bool, StoreError> {
-        let mut state = self.lock();
-        let client_pools = [
-            AssertionPool::ConfiguredClient,
-            AssertionPool::DocumentClient,
-        ];
-        if client_pools
-            .into_iter()
-            .any(|pool| state.assertion_live(pool, &assertion.digest, now))
-        {
-            return Ok(false);
-        }
-        let pool = match pool {
-            ClientAssertionPool::Configured => AssertionPool::ConfiguredClient,
-            ClientAssertionPool::Document => AssertionPool::DocumentClient,
-        };
-        state.reserve_assertion_room(pool, now, self.capacity)?;
-        state.add_assertion(pool, assertion.digest, assertion.expires_at);
-        Ok(true)
+        self.update(|state| {
+            let client_pools = [
+                AssertionPool::ConfiguredClient,
+                AssertionPool::DocumentClient,
+            ];
+            if client_pools
+                .into_iter()
+                .any(|pool| state.assertion_live(pool, &assertion.digest, now))
+            {
+                return Ok(false);
+            }
+            let pool = match pool {
+                ClientAssertionPool::Configured => AssertionPool::ConfiguredClient,
+                ClientAssertionPool::Document => AssertionPool::DocumentClient,
+            };
+            state.reserve_assertion_room(pool, now, self.capacity)?;
+            state.add_assertion(pool, assertion.digest, assertion.expires_at);
+            Ok(true)
+        })
     }
 
     fn create_assertion_grant(
@@ -849,65 +988,51 @@ impl GrantStore for MemoryStore {
         limit: usize,
         now: SystemTime,
     ) -> Result<bool, StoreError> {
-        let mut state = self.lock();
-        let pool = AssertionPool::Identity;
-        if state.assertion_live(pool, &assertion.digest, now) {
-            return Ok(false);
-        }
-        state.reserve_assertion_room(pool, now, self.capacity)?;
-        state.single_grant(self.capacity, family, access, limit)?;
-        state.add_assertion(pool, assertion.digest, assertion.expires_at);
-        Ok(true)
+        self.update(|state| {
+            let pool = AssertionPool::Identity;
+            if state.assertion_live(pool, &assertion.digest, now) {
+                return Ok(false);
+            }
+            state.reserve_assertion_room(pool, now, self.capacity)?;
+            state.single_grant(self.capacity, family, access, limit)?;
+            state.add_assertion(pool, assertion.digest, assertion.expires_at);
+            Ok(true)
+        })
     }
 
     fn rotate(&self, rotation: Rotation, now: SystemTime) -> Result<Rotated, StoreError> {
-        let mut state = self.lock();
-        let Some(family) = state.live_family(&rotation.family_id, now) else {
-            return Ok(Rotated::Unknown);
-        };
-        // Compare and swap: tokens prepared from an older snapshot never commit.
-        if family.generation != rotation.expected {
-            return Ok(Rotated::Stale);
-        }
-        // The presented generation comes from the client; never overflow on it.
-        let Some(next) = family.generation.checked_add(1) else {
-            return Ok(Rotated::Unknown);
-        };
-        let current =
-            rotation.generation == family.generation && rotation.presented.matches(&family.refresh);
-        let retried = rotation.generation.checked_add(1) == Some(family.generation)
-            && family.previous.is_some_and(|(digest, replaced)| {
-                digest.matches(&rotation.presented)
-                    && now.duration_since(replaced).unwrap_or_default() < rotation.grace
-            });
-        if !current && !retried {
-            // Only a token that once belonged to the family proves reuse; a
-            // forged one naming the family and an old generation changes nothing.
-            let reused =
-                rotation.generation < family.generation && rotation.proof.matches(&family.proof);
-            return Ok(if reused {
-                Rotated::Reused
-            } else {
-                Rotated::Unknown
-            });
-        }
-        let (old_access, old_expiry) = (family.access, family_expiry(family));
-        state.drop_access(&old_access);
-        let family = state
-            .families
-            .get_mut(&rotation.family_id)
-            .expect("the family was found above");
-        family.previous = Some((family.refresh, now));
-        family.generation = next;
-        family.refresh = rotation.refresh;
-        family.refresh_expires_at = rotation.refresh_expires_at;
-        family.access = rotation.access.digest;
-        let family = family.clone();
-        let id = Record::Family(family.id.clone());
-        state.due.remove(&(old_expiry, id.clone()));
-        state.due.insert((family_expiry(&family), id));
-        state.add_access(rotation.access);
-        Ok(Rotated::Rotated(Box::new(family)))
+        self.update(|state| {
+            let Some(family) = state.live_family(&rotation.family_id, now) else {
+                return Ok(Rotated::Unknown);
+            };
+            // Compare and swap: tokens prepared from an older snapshot never commit.
+            if family.generation != rotation.expected {
+                return Ok(Rotated::Stale);
+            }
+            // The presented generation comes from the client; never overflow on it.
+            let Some(next) = family.generation.checked_add(1) else {
+                return Ok(Rotated::Unknown);
+            };
+            if let Err(outcome) = family.check_refresh(
+                rotation.generation,
+                &rotation.presented,
+                &rotation.proof,
+                now,
+                rotation.grace,
+            ) {
+                return Ok(outcome);
+            }
+            let mut family = family.clone();
+            state.drop_access(&family.access);
+            family.previous = Some((family.refresh, now));
+            family.generation = next;
+            family.refresh = rotation.refresh;
+            family.refresh_expires_at = rotation.refresh_expires_at;
+            family.access = rotation.access.digest;
+            state.add_family(family.clone());
+            state.add_access(rotation.access);
+            Ok(Rotated::Rotated(Box::new(family)))
+        })
     }
 
     fn lookup_access(
@@ -915,7 +1040,7 @@ impl GrantStore for MemoryStore {
         digest: &Digest,
         now: SystemTime,
     ) -> Result<Option<(AccessRecord, FamilyRecord)>, StoreError> {
-        let state = self.lock();
+        let state = self.lock()?;
         let Some(access) = state
             .access
             .get(digest)
@@ -929,16 +1054,17 @@ impl GrantStore for MemoryStore {
     }
 
     fn revoke_family(&self, id: &str) -> Result<(), StoreError> {
-        let mut state = self.lock();
-        // A family holds one access token and is produced by at most one code.
-        state.drop_family(id);
-        if let Some(code) = state.family_codes.get(id).copied() {
-            state.drop_code(&code);
-        }
-        Ok(())
+        self.update(|state| {
+            // A family holds one access token and is produced by at most one code.
+            state.drop_family(id);
+            if let Some(code) = state.family_codes.get(id).copied() {
+                state.drop_code(&code);
+            }
+            Ok(())
+        })
     }
 
     fn purge_expired(&self, now: SystemTime, limit: usize) -> Result<usize, StoreError> {
-        Ok(self.lock().purge(now, limit))
+        self.update(|state| Ok(state.purge(now, limit)))
     }
 }

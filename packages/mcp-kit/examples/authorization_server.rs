@@ -5,7 +5,8 @@
 //! `http://127.0.0.1:8080/.well-known/oauth-protected-resource/mcp`, sign in at
 //! `/oauth/sign-in` and call `acme_reports` with the token they receive. The
 //! sign-in page approves anyone who presses the button: a real server
-//! authenticates the user there first.
+//! authenticates the user there first. Enable `durable-grants` and pass a
+//! private directory as the sole argument to retain grants across restarts.
 use canonic_mcp_kit::{
     Catalog, Client, Content, ModernOptions, RpcError, ServerInfo, Tool, ToolResult,
     http::{
@@ -91,6 +92,21 @@ fn page(body: &str) -> Response {
     }
 }
 
+fn grants() -> Result<Arc<dyn canonic_mcp_kit::oauth::GrantStore>, Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next()) {
+        (None, None) => Ok(Arc::new(MemoryStore::new())),
+        #[cfg(feature = "durable-grants")]
+        (Some(root), None) => Ok(Arc::new(canonic_mcp_kit::oauth::open_sqlite(
+            std::path::Path::new(&root),
+            4096,
+        )?)),
+        _ => {
+            Err("Supply one private directory with durable-grants enabled, or no arguments.".into())
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog = Catalog::new(vec![Tool::new(
         "acme_reports",
@@ -116,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = Arc::new(AuthorizationServer::new(
         issuer,
         &resource,
-        Arc::new(MemoryStore::new()),
+        grants()?,
         Arc::new(ConsentPage),
     )?);
 

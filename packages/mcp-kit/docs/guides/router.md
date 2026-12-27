@@ -36,7 +36,7 @@ let router = ToolRouter::new(ServerInfo::new("acme", "1"), [status])?;
 ```
 
 Pass `router.catalog()` and the router as the handler to the same driver.
-Capture services in the closure. The driver passes the request context,
+The driver passes the request context,
 including cancellation and any verified HTTP grant, separately. The client
 supplies only the input object. Use `deny_unknown_fields` to reject unknown
 keys and check permissions before performing effects.
@@ -91,6 +91,41 @@ The public input is closed to extra keys. Root defaults and examples are
 removed. The internal operation still receives the original names and the
 server's constants after a second validation. For sensitive values and
 caller-specific services, capture a dependency in the closure instead.
+
+## Share a service across typed tools
+
+Register a service once when several routes need the same connection pool,
+cache or monitor. With the `Lookup` and `Status` types above, replace the
+status route with the following.
+
+```rust,ignore
+use canonic_mcp_kit::router::Services;
+
+struct Monitor(&'static [&'static str]);
+let mut services = Services::default();
+services.register(Monitor(&["acme-api", "acme-mail"]))?;
+let status = services.typed(
+    "status",
+    "Check a service.",
+    |input: Lookup, context, monitor: &Monitor| {
+        context.check().map_err(|_| "Request cancelled")?;
+        Ok(Status { running: monitor.0.contains(&input.service.as_str()) })
+    },
+)?;
+let router = ToolRouter::new(ServerInfo::new("acme", "1"), [status])?;
+```
+
+The third parameter selects the registered Rust type. The service needs
+`Send + Sync + 'static` and requires no schema or serialization. A missing
+type returns `ServiceError::Missing` while building the route. Registering
+the same type twice returns `ServiceError::Duplicate` and keeps the first
+instance. Use separate newtypes for two instances or group dependencies
+in a struct. Routes retain their instances when the registry goes away.
+
+Only the input object appears in the argument schema. A client cannot
+choose a service. Check the request context for caller-specific authority
+on every call. For a single closure you can still capture state directly
+with `Route::typed`.
 
 ## Support hosts that only call tools
 

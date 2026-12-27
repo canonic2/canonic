@@ -13,7 +13,11 @@ use std::{collections::HashMap, sync::Arc};
 
 mod arguments;
 mod bridge;
+#[cfg(feature = "typed-tools")]
+mod services;
 pub use arguments::Argument;
+#[cfg(feature = "typed-tools")]
+pub use services::{ServiceError, Services};
 
 type Callback = Box<dyn Fn(ToolCall, &Context) -> Outcome + Send + Sync>;
 
@@ -42,8 +46,8 @@ pub fn namespace(
         .collect()
 }
 
-/// One tool and the operation implementing it. Capture server-owned services
-/// in the callback. Only the declared arguments are supplied by the client.
+/// One tool and the operation implementing it. Only the declared arguments
+/// are supplied by the client.
 #[must_use]
 pub struct Route {
     tool: Tool,

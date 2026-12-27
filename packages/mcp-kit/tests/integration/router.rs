@@ -327,6 +327,54 @@ mod typed {
     }
 
     #[test]
+    fn services_resolve_only_at_registration_and_are_shared_outside_the_schema()
+    -> Result<(), Box<dyn Error>> {
+        use canonic_mcp_kit::router::{ServiceError, Services};
+
+        struct Counter(AtomicUsize);
+        let mut services = Services::default();
+        let handler = |input: Input, _: &canonic_mcp_kit::stdio::Context, count: &Counter| {
+            let n = count.0.fetch_add(1, Ordering::Relaxed);
+            Ok(Output {
+                name: format!("{}-{n}", input.key),
+            })
+        };
+        assert!(matches!(
+            services.typed("read", "Read an item.", handler),
+            Err(ServiceError::Missing(_))
+        ));
+        services.register(Counter(AtomicUsize::new(1)))?;
+        assert!(matches!(
+            services.register(Counter(AtomicUsize::new(42))),
+            Err(ServiceError::Duplicate(_))
+        ));
+        let routes = [
+            services.typed("read", "Read an item.", handler)?,
+            services.typed("peek", "Peek at an item.", handler)?,
+        ];
+        drop(services);
+        let server = host(routes)?;
+        let page = exchange(&server, "tools/list", json!({}))?;
+        let schema = &page["result"]["tools"][0]["inputSchema"];
+        assert_eq!(schema["required"], json!(["lookupKey"]));
+        assert_eq!(
+            schema["properties"].as_object().map(serde_json::Map::len),
+            Some(1)
+        );
+        let spoof = call(&server, "read", json!({"lookupKey":"x", "count":99}))?;
+        assert_eq!(spoof["result"]["isError"], true);
+        for (name, expected) in [("read", "x-1"), ("peek", "x-2")] {
+            let reply = call(&server, name, json!({"lookupKey":"x"}))?;
+            assert_eq!(
+                reply["result"]["structuredContent"]["serviceName"],
+                expected
+            );
+        }
+        server.finish(WAIT)?;
+        Ok(())
+    }
+
+    #[test]
     fn catalog_and_driver_still_enforce_generated_contracts() -> Result<(), Box<dyn Error>> {
         #[derive(Serialize, JsonSchema)]
         struct Inconsistent {

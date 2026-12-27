@@ -72,7 +72,8 @@
 | Mount HTTP in Tokio or use an async callback | `http::tower::{McpService, Server, Body, AsyncHandler}` with `tower` |
 | Share subscription changes across servers | `subscription::{Bus, MemoryBus, Registration, Delivery}` |
 | Publish modern changes | `SubscriptionOptions`, `Change`, `Handler::connected`, `ChangeSender`, `SendChangeError`; independent runtimes use `Session::publish`, stream expiry and graceful completion |
-| Register tools and handlers | `router::Route`, `router::ToolRouter`, `Route::typed` with `typed-tools` enabled. See [registration](../guides/router.md) |
+| Register tools and handlers | `router::Route`, `router::ToolRouter`, `Route::typed` and `router::Services` with `typed-tools` enabled. See [registration](../guides/router.md) |
+| Retain issued grants | `oauth::open_sqlite` with `durable-grants` enabled. See [storage](../guides/authorization-server.md#storage) |
 | Select, search and load visible tools | `Catalog::select`, `tool::Visibility::set_enabled`, `Catalog::with_visibility`, `Catalog::view`, `tool::ToolView`, `Session::receive_with_grant` |
 | Adapt a prompt or a fixed resource | `router::Route::prompt`, `router::Route::resource` |
 | Match a resource URI | `resource::ResourceRouter`, `resource::ResourceMatch`, `resource::RouteError` |
