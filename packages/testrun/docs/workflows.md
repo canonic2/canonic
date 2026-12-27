@@ -225,6 +225,27 @@ steps:
 | Both | `on` with `name`, `goto` with `url`, `read` or `expect` with `element`, `fill` with `element` and `value`, `press` with `keys`, `screenshot` with `name` and `close` |
 | [Terminal](cli-targets.md#test-a-terminal-program) | `open` with `argv` and optional `cols` and `rows`, `type`, `paste` or `expect` with `text`, `press` with `keys`, `click` with `text` and optional `nth`, `resize` with `cols` and `rows`, `read`, `wait_exit` with `code` and `close` |
 
+Use [terminal evidence](cli-targets.md#capture-terminal-evidence) to save a
+PNG and inspectable grid with a goal. A terminal screenshot takes the active
+terminal's screen. Add `output: true` in `with` to render the most recently
+completed command or script instead. Order those steps explicitly when
+using parallel jobs.
+
+```yaml
+version: 1
+permissions: [run, terminal]
+steps:
+  - id: start
+    terminal: open
+    with: {argv: [acme, ui], cols: 100, rows: 36}
+  - id: ready
+    terminal: expect
+    with: {text: Projects}
+  - id: capture
+    terminal: screenshot
+    with: {name: projects}
+```
+
 ## Failures, reviews and evidence
 
 Each timed action has one `timeout_ms` budget for the entire step,

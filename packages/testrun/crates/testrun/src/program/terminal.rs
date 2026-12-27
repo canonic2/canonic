@@ -6,6 +6,7 @@
 //! (cursor position, device attributes, colors, version, mode reports and
 //! size), so they never stall waiting for a terminal that is not there.
 
+use super::capture::{Frame, Profile};
 use super::{Exit, Shared, transcript::Source};
 use crate::error::{Error, Result};
 use crate::isolation::Prepared;
@@ -16,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Scrollback rows the emulator keeps.
-const SCROLLBACK: usize = 1000;
+pub(super) const SCROLLBACK: usize = 1000;
 
 /// A screen dimension for the emulator. Callers accept only 2 through 1000.
 fn dimension(value: u16) -> NonZeroU16 {
@@ -25,6 +26,7 @@ fn dimension(value: u16) -> NonZeroU16 {
 
 /// A running terminal session.
 pub(crate) struct Terminal {
+    profile: Profile,
     parser: Arc<Mutex<vt100::Parser>>,
     writer: Writer,
     master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
@@ -121,6 +123,7 @@ impl Terminal {
         cols: u16,
         rows: u16,
         shared: Arc<Shared>,
+        profile: Profile,
     ) -> Result<Self> {
         let system = portable_pty::native_pty_system();
         let pair = system
@@ -138,7 +141,10 @@ impl Terminal {
             command.env(name, value);
         }
         command.cwd(&prepared.cwd);
-        shared.lock().transcript.start_recording(cols, rows);
+        shared
+            .lock()
+            .transcript
+            .start_recording(cols, rows, profile);
         let started = Instant::now();
         let mut child = pair
             .slave
@@ -171,7 +177,7 @@ impl Terminal {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("testrun-terminal-reader".into())
-                .spawn(move || read_loop(reader, &parser, &writer, &shared, eof_tx))
+                .spawn(move || read_loop(reader, &parser, &writer, &shared, eof_tx, profile))
                 .map_err(|error| pty_error("start the terminal reader", error))?;
         }
         let (done_tx, done) = tokio::sync::watch::channel(false);
@@ -208,6 +214,7 @@ impl Terminal {
                 .map_err(|error| pty_error("watch the terminal program", error))?;
         }
         Ok(Self {
+            profile,
             parser,
             writer,
             master: Mutex::new(pair.master),
@@ -282,10 +289,15 @@ impl Terminal {
                     format!("Cannot resize the terminal: {error}"),
                 )
             })?;
-        self.lock_parser()
-            .screen_mut()
-            .set_size(dimension(rows), dimension(cols));
-        self.shared.lock().transcript.resized(cols, rows);
+        {
+            // Use the same ordering as the PTY reader. Do not interleave a
+            // resize with recording the bytes parsed at the previous size.
+            let mut state = self.shared.lock();
+            self.lock_parser()
+                .screen_mut()
+                .set_size(dimension(rows), dimension(cols));
+            state.transcript.resized(cols, rows);
+        }
         self.shared.notify();
         Ok(json!({"cols":cols,"rows":rows}))
     }
@@ -372,9 +384,17 @@ impl Terminal {
     }
 
     /// The typed screen observation.
-    pub(crate) fn screen(&self) -> Value {
+    pub(crate) fn screen(&self, capture: bool) -> Result<(Value, Option<Frame>)> {
         let parser = self.lock_parser();
-        describe(parser.screen())
+        let screen = parser.screen();
+        let frame = capture
+            .then(|| Frame::snapshot(screen, self.profile, "emulated"))
+            .transpose()?;
+        Ok((describe(screen), frame))
+    }
+
+    pub(crate) fn frame(&self) -> Result<Frame> {
+        Frame::snapshot(self.lock_parser().screen(), self.profile, "emulated")
     }
 
     pub(crate) async fn stop(&self) {
@@ -470,6 +490,7 @@ fn read_loop(
     writer: &Writer,
     shared: &Shared,
     eof: std::sync::mpsc::Sender<()>,
+    profile: Profile,
 ) {
     let mut buffer = vec![0u8; 16 * 1024];
     let mut scanner = Scanner::default();
@@ -481,7 +502,8 @@ fn read_loop(
         let bytes = &buffer[..read];
         let mut replies = Vec::new();
         {
-            // Never hold the parser while taking the shared state lock.
+            // Acquire shared state before the parser, as in resize.
+            let mut state = shared.lock();
             let mut parser = parser
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -489,18 +511,21 @@ fn read_loop(
             for (end, query) in scanner.scan(bytes) {
                 parser.process(&bytes[start..end]);
                 start = end;
-                if let Some(reply) = answer(&query, parser.screen()) {
+                if let Some(reply) = answer(&query, parser.screen(), &profile) {
                     replies.push(reply);
                 }
             }
             parser.process(&bytes[start..]);
+            drop(parser);
+            state.transcript.push(Source::Terminal, bytes);
+            state.last_output = Instant::now();
         }
         if !replies.is_empty() {
             // Queued so the reader keeps draining output while input is
             // blocked; see `Writer`.
             writer.send(Input::Bytes(replies.concat()));
         }
-        shared.output(Source::Terminal, bytes);
+        shared.notify();
     }
     let _ = eof.send(());
 }
@@ -630,7 +655,7 @@ fn csi(buffer: &[u8], final_byte: u8) -> Option<Query> {
     clippy::too_many_lines,
     reason = "one flat match arm per supported terminal query reads best as a single table"
 )]
-pub(crate) fn answer(query: &Query, screen: &vt100::Screen) -> Option<Vec<u8>> {
+fn answer(query: &Query, screen: &vt100::Screen, profile: &Profile) -> Option<Vec<u8>> {
     let (rows, cols) = screen.size();
     let reply = match query {
         Query::Csi {
@@ -697,11 +722,8 @@ pub(crate) fn answer(query: &Query, screen: &vt100::Screen) -> Option<Vec<u8>> {
             intermediate: None,
             final_byte: b't',
         } if params == "14" => {
-            format!(
-                "\x1b[4;{};{}t",
-                u32::from(rows.get()) * 16,
-                u32::from(cols.get()) * 8
-            )
+            let (width, height) = profile.pixel_size(cols.get(), rows.get());
+            format!("\x1b[4;{height};{width}t")
         }
         Query::Csi {
             private: Some(b'?'),
@@ -726,12 +748,15 @@ pub(crate) fn answer(query: &Query, screen: &vt100::Screen) -> Option<Vec<u8>> {
         }
         Query::Osc { body, st } => {
             let terminator = if *st { "\x1b\\" } else { "\x07" };
-            let color = match body.as_str() {
-                "10;?" => "10;rgb:cccc/cccc/cccc",
-                "11;?" => "11;rgb:0000/0000/0000",
-                "12;?" => "12;rgb:cccc/cccc/cccc",
+            let [r, g, b] = match body.as_str() {
+                "10;?" | "12;?" => profile.foreground,
+                "11;?" => profile.background,
                 _ => return None,
             };
+            let color = format!(
+                "{};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}",
+                &body[..2]
+            );
             format!("\x1b]{color}{terminator}")
         }
         Query::Csi { .. } => return None,
@@ -742,6 +767,10 @@ pub(crate) fn answer(query: &Query, screen: &vt100::Screen) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn answer(query: &Query, screen: &vt100::Screen) -> Option<Vec<u8>> {
+        super::answer(query, screen, &Profile::default())
+    }
 
     #[test]
     fn scanner_finds_queries_across_chunks() {
@@ -877,6 +906,7 @@ mod tests {
             80,
             24,
             super::super::Shared::new(),
+            Profile::default(),
         )
         .unwrap();
         let shows = async |text: &str, seconds: u64| {
@@ -957,6 +987,7 @@ mod tests {
                 80,
                 24,
                 shared.clone(),
+                Profile::default(),
             )
             .unwrap(),
         );

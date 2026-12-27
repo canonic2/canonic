@@ -283,6 +283,83 @@ effect first.
 Failed terminal goals keep an asciinema recording of the session with the
 evidence.
 
+## Capture terminal evidence
+
+On an existing terminal or command, run
+`testrun --target TARGET_ID observe --screenshot`. Through MCP use
+`observe` with `{"targetId":"terminal:…","screenshot":true}`. Wait for the
+text you expect before taking the picture. The reply keeps the observation
+and adds `screenshot.path` for a PNG and `screenshot.framePath` for a
+version 1 JSON frame. Agents also receive an image attachment. Large
+attachments use a smaller preview. Both original files stay in Testrun's
+private data directory after disconnect. A new capture removes terminal
+artifacts older than seven days. Copy evidence you need to keep.
+`missingGlyphs` counts symbols the bundled fonts could not draw. The
+frame retains the original Unicode text.
+
+In Markdown goals, give the screenshot a name. Use `on terminal` if you
+also have a page open.
+
+```text
+terminal --size 100x36 acme ui
+wait text Projects
+screenshot projects
+press Down
+wait text Selected
+screenshot selection
+```
+
+With `--report-dir`, look for `selection.png` and `selection.frame.json` in
+the goal's evidence folder. A failed screen check or terminal interaction
+also tries to save `failure.png` and its frame before teardown. Pair a
+`review screenshot=selection` block with a named screenshot to link both
+files from the report. Program pictures are unavailable in goals with
+secrets or custom redactions. Those goals also omit terminal recordings.
+A goal skips pictures that show the host home path, including run folders
+under that path. Look in the transcript for a skipped failure capture.
+Use non-sensitive fixtures. Images, recordings
+and cell text can reveal any visible data.
+
+The frame records where its contents came from.
+
+| Source | What the image shows |
+| --- | --- |
+| `emulated` | The live pseudo-terminal's visible grid, including styled blank cells and the cursor |
+| `synthetic` | An 80 × 24 console drawing of piped command output. It uses up to the last 16 KiB of stdout followed by the last 16 KiB of stderr, skipping a partial first line when possible. `truncated` indicates clipped output or scrollback. |
+| `replayed` | The visible grid reconstructed from a local asciinema v2 recording |
+
+To capture command output in a goal, put `screenshot NAME` after `run` with
+no active browser or device. The command still runs with pipes and can
+produce different output when connected to a terminal. An MCP server under
+test has no terminal screen.
+
+To inspect a recording at 1.5 seconds, run
+`testrun snapshot render terminal-1.cast --at-ms 1500`. Omit `--at-ms` to
+render its end. A program that has exited may already have cleared its
+alternate screen. Playback uses only recorded output and resize events,
+never launches the program, and accepts files up to 32 MiB.
+
+### Configure the grid
+
+Testrun renders with bundled DejaVu Sans Mono, using DejaVu Sans for
+missing symbols. Complex scripts and unsupported characters can differ
+from your desktop terminal. To match a terminal's geometry and defaults,
+set `cli.terminal` in the project or its local overlay.
+
+```yaml
+terminal:
+  cell_width: 8
+  cell_height: 16
+  font_size: 13
+  foreground: [204, 204, 204]
+  background: [0, 0, 0]
+```
+
+Dimensions are pixels. You can also set `palette` to an array of 16 RGB
+triples. The emulator answers foreground, background and pixel size queries
+using this profile. Captures support up to 65,536 cells, 8,192 pixels per
+axis and 12 million pixels in total. Resize a larger terminal first.
+
 ## Test an MCP server
 
 An `mcp` step starts the server and keeps one MCP session for the rest of the
@@ -864,7 +941,7 @@ they hold, such as `[macos]`, `[!windows]`, `[exec:git]`, `[env:CI]`,
 | `dialog [MESSAGE] accept [TEXT]\|dismiss [within DURATION]` | Answer the page's JavaScript dialog |
 | `upload FIELD file\|files PATH…`, `download ELEMENT to PATH` | Attach files to a file input, or keep a downloaded file |
 | `save ELEMENT\|url as NAME` | Keep a value for later steps as `${NAME}` |
-| `screenshot NAME` | Keep a picture of the page or app |
+| `screenshot NAME` | Keep a picture of a page, app, terminal or command output |
 
 `ELEMENT` is `[KIND] NAME [in KIND NAME]… [in frame NAME] [nth N]`, described in
 [Name an element](#name-an-element).

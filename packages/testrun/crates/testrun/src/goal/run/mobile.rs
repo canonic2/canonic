@@ -253,7 +253,7 @@ impl Runner<'_> {
                 format!("Cannot take the screenshot: {}", refusal.message),
             )
         })?;
-        self.keep_screenshot(line, name, png)
+        self.keep_screenshot(line, name, png, None)
     }
 
     pub(super) async fn open_link(&mut self, line: usize, url: &str) -> Step0 {
@@ -317,6 +317,7 @@ impl Runner<'_> {
             self.evidence.screenshots.push(Screenshot {
                 name: crate::goal::page::FAILURE_SCREENSHOT.to_owned(),
                 png,
+                frame: None,
             });
         }
     }

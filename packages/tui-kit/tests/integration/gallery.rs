@@ -1088,7 +1088,8 @@ fn export_writes_every_component_as_styled_frames_without_a_terminal() {
         );
     }
     let dialog = std::fs::read_to_string(dir.path().join("dialog.json")).unwrap();
-    assert!(dialog.starts_with(r#"{"component":"dialog","columns":60,"rows":12,"#));
+    assert!(dialog.starts_with(r#"{"component":"dialog","columns":60,"rows":12,"version":1,"#));
+    assert!(dialog.contains(r#""wide":["#));
     // Truecolor by default, whatever the exporting terminal supports.
     assert!(dialog.contains(r##""fg":"#"##));
     // The prompt's field shows the terminal cursor.

@@ -124,6 +124,7 @@ pub(crate) fn branch(name: &str) -> Option<Value> {
                 "targetId":target(),
                 "cursor":{"type":"string","description":"nextCursor of an earlier observation; omit for the newest output"},
                 "limit":limit(super::transcript::READ_MAX),
+                "screenshot":{"type":"boolean","description":"Also save a PNG and terminal frame. Emulated for terminals, synthetic for pipe commands."},
             }),
             &["targetId"],
         ),
@@ -263,7 +264,7 @@ pub(crate) fn extend(tools: &mut [Value]) {
                 "; program targets type, press, paste, resize, signal, click or send MCP calls"
             }
             "observe" => {
-                "; program targets return new output after cursor, the terminal screen or MCP state"
+                "; program targets return output, terminal screen or MCP state. Set screenshot:true on terminal or command targets for an image"
             }
             "status" => "; program targets report exit, violations and isolation",
             "wait" => {

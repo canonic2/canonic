@@ -4,10 +4,10 @@
 //! Each component gets `<component>.json`:
 //!
 //! ```json
-//! {"component":"dialog","columns":100,"rows":32,
+//! {"component":"dialog","columns":100,"rows":32,"version":1,
 //!  "styles":[{"fg":null,"bg":null,"m":""},{"fg":"#5fd7d7","bg":null,"m":"b"}],
 //!  "scenarios":[{"id":"main","light":false,"cursor":[12,4],
-//!                "lines":[[["rename branch",1],[" ── ",0]]]}]}
+//!                "lines":[[["rename branch",1],[" ── ",0]]],"wide":[]}]}
 //! ```
 //!
 //! A line is a list of `[text, style]` runs, with trailing unstyled blanks
@@ -15,7 +15,8 @@
 //! `ansi-<0..15>` for a palette color the viewer's terminal scheme decides.
 //! Modifier letters: `b` bold, `d` dim, `i` italic, `u` underline,
 //! `r` reversed, `s` crossed out, `h` hidden, `k` blinking. `cursor` is present
-//! only when the scenario shows the terminal cursor.
+//! only when the scenario shows the terminal cursor. The row-major positions
+//! in `wide` each start a two-cell character.
 
 pub(super) mod presets;
 
@@ -86,20 +87,21 @@ fn component_json(
             write!(frame, ",\"cursor\":[{},{}]", at.x, at.y)?;
         }
         frame.push_str(",\"lines\":[");
-        write_lines(backend.buffer(), &mut styles, &mut frame)?;
-        frame.push_str("]}");
+        let wide = write_lines(backend.buffer(), &mut styles, &mut frame)?;
+        write!(frame, "],\"wide\":[{}]}}", wide.join(","))?;
         frames.push(frame);
     }
     Ok(format!(
-        "{{\"component\":{},\"columns\":{columns},\"rows\":{rows},\"styles\":[{}],\"scenarios\":[\n{}\n]}}\n",
+        "{{\"component\":{},\"columns\":{columns},\"rows\":{rows},\"version\":1,\"styles\":[{}],\"scenarios\":[\n{}\n]}}\n",
         quote(scenarios::name(component)),
         styles.json(),
         frames.join(",\n")
     ))
 }
 
-fn write_lines(buffer: &Buffer, styles: &mut Styles, out: &mut String) -> Result<()> {
+fn write_lines(buffer: &Buffer, styles: &mut Styles, out: &mut String) -> Result<Vec<String>> {
     let area = buffer.area;
+    let mut wide = Vec::new();
     for y in area.top()..area.bottom() {
         let mut runs: Vec<(usize, String)> = Vec::new();
         let mut x = area.left();
@@ -112,7 +114,13 @@ fn write_lines(buffer: &Buffer, styles: &mut Styles, out: &mut String) -> Result
                 _ => runs.push((style, symbol.to_owned())),
             }
             // A wide grapheme covers the cell after it.
-            x = x.saturating_add(u16::try_from(symbol.width().max(1)).unwrap_or(1));
+            let width = u16::try_from(symbol.width().max(1)).unwrap_or(1);
+            if width == 2 {
+                let index =
+                    u32::from(y - area.top()) * u32::from(area.width) + u32::from(x - area.left());
+                wide.push(index.to_string());
+            }
+            x = x.saturating_add(width);
         }
         if let Some((style, text)) = runs.last_mut()
             && styles.blank_is_invisible(*style)
@@ -134,7 +142,7 @@ fn write_lines(buffer: &Buffer, styles: &mut Styles, out: &mut String) -> Result
         }
         out.push(']');
     }
-    Ok(())
+    Ok(wide)
 }
 
 /// Distinct cell styles of one component file, indexed in first-use order.

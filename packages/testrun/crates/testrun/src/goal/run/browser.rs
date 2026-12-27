@@ -33,6 +33,7 @@ const RETRY_PAUSE: Duration = Duration::from_millis(50);
 pub(crate) struct Screenshot {
     pub(crate) name: String,
     pub(crate) png: Vec<u8>,
+    pub(crate) frame: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Screenshot {
@@ -457,11 +458,17 @@ impl Runner<'_> {
                 .unwrap_or_else(|| format!("Cannot take the screenshot ({})", refusal.code));
             self.failure(line, message)
         })?;
-        self.keep_screenshot(line, name, png)
+        self.keep_screenshot(line, name, png, None)
     }
 
     /// Keeps a screenshot the goal named.
-    pub(super) fn keep_screenshot(&mut self, line: usize, name: &str, png: Vec<u8>) -> Step0 {
+    pub(super) fn keep_screenshot(
+        &mut self,
+        line: usize,
+        name: &str,
+        png: Vec<u8>,
+        frame: Option<Vec<u8>>,
+    ) -> Step0 {
         // Names that differ only in case are one file on many disks.
         let taken = |shot: &Screenshot| shot.name.eq_ignore_ascii_case(name);
         if self.evidence.screenshots.iter().any(taken) {
@@ -470,6 +477,7 @@ impl Runner<'_> {
         self.evidence.screenshots.push(Screenshot {
             name: name.to_owned(),
             png,
+            frame,
         });
         Ok(())
     }
@@ -893,6 +901,7 @@ impl Runner<'_> {
             self.evidence.screenshots.push(Screenshot {
                 name: FAILURE_SCREENSHOT.to_owned(),
                 png,
+                frame: None,
             });
         }
     }

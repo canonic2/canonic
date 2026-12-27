@@ -54,6 +54,9 @@ const RECORDING_LIMIT: usize = 4 * 1024 * 1024;
 /// A terminal session as asciinema v2 events, kept as failure evidence.
 #[derive(Debug)]
 struct Recording {
+    profile: super::capture::Profile,
+    // A PTY read can end within a UTF-8 scalar.
+    pending: Vec<u8>,
     started: std::time::Instant,
     cols: u16,
     rows: u16,
@@ -74,6 +77,8 @@ pub(crate) struct Transcript {
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     pub(crate) truncated: bool,
+    /// When the assertion buffers are full, keep the latest bytes separately.
+    pub(crate) pipe_overflow: [Vec<u8>; 2],
     recording: Option<Recording>,
 }
 
@@ -88,6 +93,7 @@ impl Default for Transcript {
             stderr: Vec::new(),
             truncated: false,
             recording: None,
+            pipe_overflow: Default::default(),
         }
     }
 }
@@ -118,12 +124,38 @@ impl Transcript {
             let room = STREAM_LIMIT.saturating_sub(stream.len());
             if room < bytes.len() {
                 self.truncated = true;
+                if source != Source::Terminal {
+                    // One extra byte distinguishes a cut line from a complete one.
+                    const LEN: usize = super::capture::PIPE_BYTES + 1;
+                    let tail = &mut self.pipe_overflow[usize::from(source == Source::Stderr)];
+                    if tail.is_empty() {
+                        tail.extend_from_slice(&stream[stream.len().saturating_sub(LEN)..]);
+                    }
+                    let fresh = &bytes[bytes.len().saturating_sub(LEN)..];
+                    tail.drain(..(tail.len() + fresh.len()).saturating_sub(LEN));
+                    tail.extend_from_slice(fresh);
+                }
             }
             stream.extend_from_slice(&bytes[..room.min(bytes.len())]);
         }
         let text = String::from_utf8_lossy(bytes).into_owned();
-        if source == Source::Terminal {
-            self.record("o", text.clone());
+        if source == Source::Terminal
+            && let Some(recording) = &mut self.recording
+        {
+            let mut data = std::mem::take(&mut recording.pending);
+            data.extend_from_slice(bytes);
+            if let Some(tail) = data
+                .utf8_chunks()
+                .last()
+                .filter(|chunk| !chunk.invalid().is_empty())
+                && std::str::from_utf8(tail.invalid()).is_err_and(|e| e.error_len().is_none())
+            {
+                recording.pending.extend_from_slice(tail.invalid());
+                data.truncate(data.len() - recording.pending.len());
+            }
+            if !data.is_empty() {
+                self.record("o", String::from_utf8_lossy(&data).into_owned());
+            }
         }
         self.retained += text.len();
         let start = self.next;
@@ -140,8 +172,15 @@ impl Transcript {
         }
     }
     /// Starts recording terminal output at `cols` x `rows`.
-    pub(crate) fn start_recording(&mut self, cols: u16, rows: u16) {
+    pub(crate) fn start_recording(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        profile: super::capture::Profile,
+    ) {
         self.recording = Some(Recording {
+            profile,
+            pending: Vec::new(),
             started: std::time::Instant::now(),
             cols,
             rows,
@@ -158,7 +197,7 @@ impl Transcript {
         let Some(recording) = &mut self.recording else {
             return;
         };
-        if recording.size + data.len() > RECORDING_LIMIT {
+        if recording.truncated || recording.size + data.len() > RECORDING_LIMIT {
             recording.truncated = true;
             return;
         }
@@ -171,8 +210,10 @@ impl Transcript {
     pub(crate) fn cast(&self) -> Option<String> {
         let recording = self.recording.as_ref()?;
         let mut header = json!({"version":2,"width":recording.cols,"height":recording.rows,"env":{"TERM":"xterm-256color"}});
-        if recording.truncated {
-            header["title"] = json!(format!("Truncated after {} MiB", RECORDING_LIMIT >> 20));
+        header["testrun_profile"] = json!(recording.profile);
+        if recording.truncated || !recording.pending.is_empty() {
+            header["testrun_truncated"] = json!(true);
+            header["title"] = json!("Incomplete terminal recording");
         }
         let mut text = header.to_string();
         for (time, code, data) in &recording.events {
@@ -326,6 +367,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn terminal_capture_keeps_final_errors_after_the_stream_limit() {
+        let mut transcript = Transcript::default();
+        transcript.stderr.resize(STREAM_LIMIT, b'x');
+        transcript.push(Source::Stderr, b"\nfinal ");
+        transcript.push(Source::Stderr, b"error");
+        assert!(transcript.truncated);
+        assert!(transcript.pipe_overflow[1].ends_with(b"\nfinal error"));
+        assert_eq!(
+            transcript.pipe_overflow[1].len(),
+            super::super::capture::PIPE_BYTES + 1
+        );
+    }
+
+    #[test]
+    fn terminal_capture_records_split_unicode() {
+        let mut transcript = Transcript::default();
+        transcript.start_recording(80, 24, Default::default());
+        for chunk in "✓界".as_bytes().chunks(2) {
+            transcript.push(Source::Terminal, chunk);
+        }
+        let cast = transcript.cast().unwrap();
+        assert!(cast.contains('✓') && cast.contains('界') && !cast.contains('�'));
+    }
+
+    #[test]
     fn reads_incrementally_with_cursors() {
         let mut transcript = Transcript::default();
         transcript.push(Source::Stdout, b"hello ");
@@ -434,7 +500,7 @@ mod tests {
     fn records_terminal_sessions_as_casts() {
         let mut transcript = Transcript::default();
         assert_eq!(transcript.cast(), None);
-        transcript.start_recording(80, 24);
+        transcript.start_recording(80, 24, Default::default());
         transcript.push(Source::Terminal, b"hi\r\n");
         transcript.resized(100, 30);
         let cast = transcript.cast().unwrap();

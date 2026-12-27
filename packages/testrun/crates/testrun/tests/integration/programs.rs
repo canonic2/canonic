@@ -231,6 +231,192 @@ fn assert_mixed_suite(report: &Value) {
 }
 
 fn assert_mixed_suite_through_mcp(root: &Path, data: &Path) {
+    let reply = mcp_tool(
+        root,
+        data,
+        "suite_run",
+        json!({"root":root,"args":{"version":"1.0.0"}}),
+    );
+    assert_mixed_suite(&reply["structuredContent"]["data"]);
+}
+
+#[test]
+fn terminal_capture_cli_and_mcp_share_a_live_grid() {
+    let dir = project();
+    let root = dir.path();
+    std::fs::write(
+        root.join("testrun.yml"),
+        CONFIG.replace(
+            "    cli:",
+            "    cli:\n      terminal: {cell_width: 9, cell_height: 19}",
+        ),
+    )
+    .unwrap();
+    let temp = tempfile::Builder::new()
+        .prefix("tr-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let data = temp.path().join("state");
+    let call = |args: &[&str]| {
+        let output = testrun(root, &data, args, false);
+        assert!(output.status.success(), "{output:?}");
+        json(&output)
+    };
+    let connection = call(&[
+        "--json",
+        "connect",
+        "--kind",
+        "terminal",
+        "--program",
+        "acme",
+        "--",
+        "--version",
+    ]);
+    let id = connection["targetId"].as_str().unwrap();
+    call(&[
+        "--json",
+        "--target",
+        id,
+        "wait",
+        r#"{"exit":0}"#,
+        "--timeout-ms",
+        "20000",
+    ]);
+    let plain = call(&["--json", "--target", id, "observe"]);
+    assert!(plain.get("screenshot").is_none());
+    let captured = call(&["--json", "--target", id, "observe", "--screenshot"]);
+    assert_eq!(plain["screen"], captured["screen"]);
+    let reply = mcp_tool(
+        root,
+        &data,
+        "observe",
+        json!({"targetId":id,"screenshot":true}),
+    );
+    call(&["--json", "--target", id, "disconnect"]);
+    let mcp = &reply["structuredContent"]["data"];
+    assert_eq!(mcp["screen"], plain["screen"]);
+    assert!(reply["content"].as_array().unwrap().iter().any(|item| {
+        item["type"] == "image"
+            && item["mimeType"] == "image/png"
+            && item["data"]
+                .as_str()
+                .is_some_and(|data| data.starts_with("iVBOR"))
+    }));
+    let mut images = Vec::new();
+    for shot in [&captured["screenshot"], &mcp["screenshot"]] {
+        assert_eq!(shot["source"], "emulated");
+        let frame: Value =
+            serde_json::from_slice(&std::fs::read(shot["framePath"].as_str().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(frame["version"], 1);
+        let text: String = frame["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cell| cell["text"].as_str().unwrap())
+            .collect();
+        assert!(text.contains("acme") && text.contains("1.0.0"), "{text}");
+        let bytes = std::fs::read(shot["path"].as_str().unwrap()).unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(shot["width"], image.width());
+        assert_eq!(shot["height"], image.height());
+        assert_eq!(
+            u64::from(image.width()),
+            frame["cols"].as_u64().unwrap() * 9
+        );
+        assert_eq!(
+            u64::from(image.height()),
+            frame["rows"].as_u64().unwrap() * 19
+        );
+        images.push(bytes);
+    }
+    assert_eq!(images[0], images[1]);
+}
+
+#[test]
+fn terminal_capture_replays_the_failure_png_from_the_report() {
+    let dir = tempfile::Builder::new()
+        .prefix("tr-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = dir.path();
+    let data = root.join("state");
+    std::fs::create_dir(root.join("goals")).unwrap();
+    std::fs::write(
+        root.join("goals/mark.md"),
+        "```goal\nterminal --size 40x10 /bin/echo '✓ saved'\nwait exit 0\nscreen contains Missing\n```\n",
+    )
+    .unwrap();
+    let run = testrun(
+        root,
+        &data,
+        &[
+            "--json",
+            "suite",
+            "run",
+            "--no-keep-failed",
+            "--report-dir",
+            "report",
+        ],
+        false,
+    );
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    let evidence = root.join("report/evidence/goals_mark.md");
+    let cast = evidence.join("terminal-1.cast");
+    let replay = testrun(
+        root,
+        &data,
+        &["--json", "snapshot", "render", cast.to_str().unwrap()],
+        false,
+    );
+    assert!(replay.status.success(), "{replay:?}");
+    let shot = json(&replay);
+    assert_eq!(shot["source"], "replayed");
+    assert_eq!(shot["missingGlyphs"], 0);
+    let frame: Value =
+        serde_json::from_slice(&std::fs::read(shot["framePath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(frame["cells"][0]["text"], "✓");
+    let expected = std::fs::read(evidence.join("failure.png")).unwrap();
+    assert!(expected == std::fs::read(shot["path"].as_str().unwrap()).unwrap());
+}
+
+#[test]
+fn terminal_capture_never_saves_masked_programs() {
+    let dir = tempfile::Builder::new()
+        .prefix("tr-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("goals")).unwrap();
+    std::fs::write(root.join("goals/private.md"),"---\nsecrets: [token]\n---\n\n```goal\nterminal /bin/echo Ready\nwait text Ready\nscreen contains Missing\n```\n").unwrap();
+    let output = Command::new(binary())
+        .current_dir(root)
+        .env("TESTRUN_DATA_ROOT", root.join("state"))
+        .env("TESTRUN_SECRET_TOKEN", "redacted-value")
+        .args([
+            "--json",
+            "suite",
+            "run",
+            "--no-keep-failed",
+            "--report-dir",
+            "report",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let evidence = root.join("report/evidence/goals_private.md");
+    let transcript = std::fs::read_to_string(evidence.join("transcript.txt")).unwrap();
+    assert!(
+        transcript.contains("Terminal screenshot skipped"),
+        "{transcript}"
+    );
+    for file in ["failure.png", "failure.frame.json", "terminal-1.cast"] {
+        assert!(!evidence.join(file).exists());
+    }
+}
+
+fn mcp_tool(root: &Path, data: &Path, name: &str, arguments: Value) -> Value {
     let mut server = Command::new(binary())
         .current_dir(root)
         .env("TESTRUN_DATA_ROOT", data)
@@ -244,7 +430,7 @@ fn assert_mixed_suite_through_mcp(root: &Path, data: &Path) {
     let requests = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"acme-test","version":"1"}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suite_run","arguments":{"root":root,"args":{"version":"1.0.0"}}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
     ];
     {
         use std::io::Write as _;
@@ -265,13 +451,12 @@ fn assert_mixed_suite_through_mcp(root: &Path, data: &Path) {
         let Some(answer) = answer else {
             let mut stderr = String::new();
             std::io::Read::read_to_string(&mut server.stderr.take().unwrap(), &mut stderr).unwrap();
-            panic!("suite_run did not answer: {stderr}");
+            panic!("{name} did not answer: {stderr}");
         };
-        let result = &answer["result"]["structuredContent"]["data"];
+        let _ = server.wait();
         assert_ne!(answer["result"]["isError"], true, "{answer:#}");
-        assert_mixed_suite(result);
+        answer["result"].clone()
     }
-    let _ = server.wait();
 }
 
 /// Goals given as absolute paths match the known-failures baseline and are

@@ -37,6 +37,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     BROWSER_DOWNLOAD_CHOICE,
     PROGRAM_CONNECT_RESULT,
     PROGRAM_WAIT_RESULT,
+    PROGRAM_SCREENSHOT,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     BROWSER_MACOS_ARM64,
     #[cfg(windows)]
@@ -89,6 +90,7 @@ pub(super) fn is_browser_host_capability(capability: &str) -> bool {
 pub(crate) const PROGRAM_TARGETS: &str = "program_targets_v1";
 pub(crate) const PROGRAM_CONNECT_RESULT: &str = "program_connect_result_v1";
 pub(crate) const PROGRAM_WAIT_RESULT: &str = "program_wait_result_v1";
+pub(crate) const PROGRAM_SCREENSHOT: &str = "program_screenshot_v1";
 pub(crate) const BROWSER_DOWNLOAD_CHOICE: &str = "browser_download_choice_v1";
 
 /// The structured error a frame carries.
