@@ -20,6 +20,7 @@ pub(crate) const TYPES: &[&str] = &[
     "agent.input_resolved",
     "agent.interrupted",
     "agent.report",
+    "agent.message",
     "agent.stalled",
     "agent.unknown",
     "task.step_changed",
@@ -99,7 +100,8 @@ pub(crate) struct Request {
 
 impl Request {
     /// Validates a request. A wait with neither states nor events waits for
-    /// every state; a watch without events shows every milestone.
+    /// every state; a watch without events shows every milestone except
+    /// messages.
     pub(crate) fn new(
         mode: Mode,
         execution: &str,
@@ -192,7 +194,15 @@ impl Request {
         words
     }
 
-    /// Whether `milestone` is shown by a watch or ends a wait.
+    /// Whether to ask the terminal's owner for the agent's messages, which it
+    /// otherwise leaves out.
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn messages(&self) -> bool {
+        self.events.contains(&super::milestones::MESSAGE)
+    }
+
+    /// Whether `milestone`, one the owner sent, is shown by a watch or ends a
+    /// wait.
     #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn selects(&self, milestone: &Value) -> bool {
         let typed = milestone["type"].as_str().unwrap_or_default();
@@ -567,6 +577,7 @@ mod tests {
             None,
         )
         .unwrap();
+        assert!(!watch.messages() && wait(&["done"], &["agent.message"]).messages());
         assert!(watch.selects(&progress) && !watch.selects(&asked));
         assert!(!watch.ends(&asked) && !watch.ends(&settled));
         assert!(watch.ends(&done) && watch.ends(&exited));

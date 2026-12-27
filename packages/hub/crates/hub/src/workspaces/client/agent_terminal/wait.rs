@@ -45,6 +45,7 @@ pub(crate) fn follow(
     let mut position: Option<(String, u64)> = None;
     let mut snapshot: Option<Value> = None;
     let mut closed_at: Option<Instant> = None;
+    let mut dropped = 0;
     // Polls back off while nothing changes and reset on any milestone.
     let mut pause = POLL / 2;
     loop {
@@ -52,7 +53,7 @@ pub(crate) fn follow(
             return Err(Error::new("request_cancelled", "the follow was cancelled"));
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        let asked = asked(position.as_ref(), &request.since)?;
+        let asked = asked(position.as_ref(), request)?;
         // The owner gets at least a short answer window, even at the deadline.
         let window = left.max(Duration::from_millis(50));
         let observed = match observe(root, &request.execution, &asked, window) {
@@ -93,12 +94,12 @@ pub(crate) fn follow(
                     handle(&wait::started(request.since.text().or(start.as_deref())));
                 }
             }
-            if observed["dropped"]
-                .as_u64()
-                .is_some_and(|dropped| dropped > 0)
-            {
+            // While a follower catches up, each reply repeats the messages
+            // lost further on.
+            let before = std::mem::replace(&mut dropped, observed["dropped"].as_u64().unwrap_or(0));
+            if dropped > before {
                 handle(
-                    &json!({"type": "watch.dropped", "total": observed["dropped"], "counts": {}, "reason": "journal_retention"}),
+                    &json!({"type": "watch.dropped", "total": dropped - before, "counts": {}, "reason": "journal_retention"}),
                 );
             }
             for milestone in observed["milestones"].as_array().into_iter().flatten() {
@@ -151,9 +152,10 @@ pub(crate) fn follow(
     }
 }
 
-/// The owner request for milestones after `position`, or from `since` first.
-fn asked(position: Option<&(String, u64)>, since: &Since) -> Result<Value> {
-    Ok(match (position, since) {
+/// The owner request for milestones after `position`, or from the request's
+/// `since` first.
+fn asked(position: Option<&(String, u64)>, request: &Request) -> Result<Value> {
+    let mut asked = match (position, &request.since) {
         (Some((epoch, seq)), _) => json!({"since": seq, "epoch": epoch}),
         (None, Since::Now) => json!({"since": null}),
         (None, Since::Id(id)) => json!({"since_id": id}),
@@ -163,7 +165,11 @@ fn asked(position: Option<&(String, u64)>, since: &Since) -> Result<Value> {
             })?;
             json!({"since": seq, "epoch": epoch})
         }
-    })
+    };
+    if request.messages() {
+        asked["messages"] = json!(true);
+    }
+    Ok(asked)
 }
 
 /// The snapshot once the owner has gone: the terminal ended and no milestone
@@ -305,6 +311,8 @@ pub(crate) fn watch(
 ) -> Result<u8> {
     debug_assert_eq!(request.mode, Mode::Watch);
     let mut budget = Budget::new(Instant::now());
+    // Kept apart, so an agent that writes a lot never hides a report.
+    let mut messages = Budget::new(Instant::now());
     // Whether the latest settled turn failed, whatever the filter shows.
     let mut failed = false;
     let end = follow(
@@ -325,6 +333,11 @@ pub(crate) fn watch(
             if !request.selects(milestone) {
                 return;
             }
+            let budget = if milestone["type"] == milestones::MESSAGE {
+                &mut messages
+            } else {
+                &mut budget
+            };
             if budget.admit(milestone, now) {
                 if let Some(dropped) = budget.dropped(now, true) {
                     line(&dropped);
@@ -336,8 +349,10 @@ pub(crate) fn watch(
         },
         cancelled,
     )?;
-    if let Some(dropped) = budget.dropped(Instant::now(), true) {
-        line(&dropped);
+    for budget in [&mut budget, &mut messages] {
+        if let Some(dropped) = budget.dropped(Instant::now(), true) {
+            line(&dropped);
+        }
     }
     let (reason, code) = match &end.milestone {
         // An agent whose last turn failed did not end normally, even when
@@ -365,6 +380,7 @@ pub(crate) fn watch(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::super::{Listener, relay_feed, socket_path};
     use super::*;
     use crate::execution::graph::{Execution, ExecutionPhase, Instance, InstancePhase};
     use crate::execution::process::{
@@ -373,6 +389,7 @@ pub(crate) mod tests {
         },
         plan,
     };
+    use crate::features::agents::milestones::{Event, Journal, MESSAGE, Source};
     use crate::features::configuration::graph::TargetKind;
     use crate::workspaces::{
         engine::{Engine, lock},
@@ -603,6 +620,71 @@ pub(crate) mod tests {
             .unwrap();
         let root_path = store.root.clone();
         (temp, root_path, execution_id, workspace_id)
+    }
+
+    #[test]
+    fn a_watch_that_catches_up_reports_a_loss_once_and_never_hides_a_report() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let (execution, epoch) = ("e".repeat(32), "a".repeat(32));
+        let mut journal = Journal::new(epoch.clone(), &execution, "workspace", "claude");
+        // Several replies of notes come before the messages that were lost.
+        for _ in 0..300 {
+            let note = json!({"text": "x".repeat(500)});
+            journal.push(Event::new("task.note_added", Source::Task, note));
+        }
+        for _ in 0..600 {
+            let message = json!({"text": "Working."});
+            journal.push(Event::new(MESSAGE, Source::Transcript, message));
+        }
+        for kind in ["progress", "done"] {
+            let report = json!({"kind": kind});
+            journal.push(Event::new("agent.report", Source::Report, report));
+        }
+        let socket = socket_path(temp.path(), &execution).unwrap();
+        std::fs::create_dir(socket.parent().unwrap()).unwrap();
+        let _owner = relay_feed::serve(
+            relay_feed::Feed::new(temp.path(), "workspace", "claude", None, journal),
+            Listener::bind(socket).unwrap(),
+            None,
+        )
+        .unwrap();
+        let request = Request::new(
+            Mode::Watch,
+            &execution,
+            &[],
+            &[MESSAGE.to_owned(), "agent.report".to_owned()],
+            Some(&format!("{epoch}.0")),
+            Some(10_000),
+        )
+        .unwrap();
+        let mut lines = Vec::new();
+        let code = watch(
+            temp.path(),
+            &request,
+            true,
+            |line| lines.push(line.clone()),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(code, 0, "{lines:?}");
+        let lost: Vec<_> = lines
+            .iter()
+            .filter(|line| line["reason"] == "journal_retention")
+            .map(|line| &line["total"])
+            .collect();
+        assert_eq!(lost, [88]);
+        // The messages use up their own output limit, not the reports'.
+        let folded: u64 = lines
+            .iter()
+            .filter_map(|line| line["counts"][MESSAGE].as_u64())
+            .sum();
+        assert!(folded > 0, "{lines:?}");
+        let reports: Vec<_> = lines
+            .iter()
+            .filter(|line| line["type"] == "agent.report")
+            .map(|line| &line["kind"])
+            .collect();
+        assert_eq!(reports, ["progress", "done"]);
     }
 
     #[test]

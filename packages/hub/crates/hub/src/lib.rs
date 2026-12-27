@@ -490,7 +490,7 @@ fn milestone_text(milestone: &Value) -> String {
         "agent.unknown" => text("reason"),
         "task.step_changed" => format!("{} {}", text("title"), text("status")),
         "task.check_changed" => format!("{} {}", text("text"), text("state")),
-        "task.note_added" => text("text"),
+        "agent.message" | "task.note_added" => text("text"),
         "agent.exited" => format!("exit status {}", milestone["exit_status"]),
         "watch.dropped" => format!("{} milestones collapsed", milestone["total"]),
         "watch.started" => format!("(continue with --since {})", text("cursor")),

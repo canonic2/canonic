@@ -98,7 +98,7 @@ fn an_interrupt_ends_the_turn_and_leaves_the_session_ready() {
     assert_eq!(keys, [b"\x1b".to_vec()]);
     let state = terminal.state();
     assert_eq!(
-        state.journal.page(0)["milestones"][0]["type"],
+        state.journal.page(0, false)["milestones"][0]["type"],
         "agent.interrupted"
     );
     assert!(!state.delivering && terminal.input_ready(&state, Instant::now()) == Some(Ok(())));
@@ -378,7 +378,7 @@ fn a_prompt_that_was_answered_or_dismissed_is_not_pending_afterwards() {
         draw(&terminal, &dialog(0));
         settle(&terminal);
         thread::scope(|scope| {
-            scope.spawn(|| super::super::track(root, &terminal, None));
+            scope.spawn(|| super::super::track(root, &terminal, None, None));
             assert!(terminal.poll(SETTLE, |state| state.journal.pending().is_some()));
             let (result, _) = with_agent(
                 &terminal,

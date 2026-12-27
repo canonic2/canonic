@@ -1087,6 +1087,7 @@ It works from any process of the same user.
 | `agent.stalled` | A running agent's terminal has sent no output for `silent_seconds` |
 | `agent.turn_settled` | A turn ended: `outcome` is `completed`, `failed`, `interrupted` or `unknown` |
 | `agent.report` | The watched agent sent a verified `agent_report` (`kind`, `text`) |
+| `agent.message` | The agent wrote `text` in its conversation. Only for Claude Code terminals, and only when you [ask for it](#read-what-the-agent-writes) |
 | `task.step_changed`, `task.check_changed`, `task.note_added` | The workspace task changed (notes added by another Hub agent execution in the same workspace are omitted) |
 | `agent.unknown` | Hub can't tell what the agent is doing (`reason`), for example while someone is attached |
 | `agent.exited` | The terminal or `agent_run` turn ended (`exit_status`) |
@@ -1094,7 +1095,8 @@ It works from any process of the same user.
 Each milestone is one JSON object with `type`, a stable `id`, `occurred_at`
 (Unix seconds), `workspace_id`, `execution`, `agent_kind`, `source` and a
 `cursor`. `source` says where Hub learned it, most trusted first: `report`,
-`task`, `relay` (an `agent_run` turn's own protocol) and `terminal` (Claude
+`task`, `relay` (an `agent_run` turn's own protocol), `transcript` (the
+conversation Claude Code saves) and `terminal` (Claude
 Code screens and Codex `OSC 7501` status reports). An `agent_run` turn's
 request for input is answered in the client that started it, so following it
 gives no attach command. Older Codex releases that do not emit `OSC 7501`, and other
@@ -1170,6 +1172,39 @@ hub agent watch EXECUTION --json --since CURSOR
 `--since` also accepts a milestone `id`. Without `--since`, the feed starts
 now, with any prompt that is still open shown first.
 
+### Read what the agent writes
+
+Between tool calls, an agent often writes a sentence about what it found or
+will do next. To follow that text from a Claude Code terminal, name
+`agent.message` with the other milestones you want:
+
+```sh
+hub agent watch EXECUTION --json --events agent.message,agent.needs_input,agent.report
+```
+
+```text
+{"type":"agent.message","id":"agent.message:5b…","text":"The parser drops the last line. I'll add a test first.","source":"transcript","cursor":"9c….14",…}
+```
+
+Each block of text is one milestone, sent once the agent has finished writing
+it. Its thinking, tool calls, tool results and subagents are left out. A resumed
+conversation starts with its next message.
+
+A watch limits messages separately from other milestones. When it catches up
+on many at once, it folds the rest into a `watch.dropped` line, and reports and
+prompts still come through.
+
+Hub reads this text from the conversation Claude Code saves on your computer.
+It leaves out what Claude Code saves while someone is attached. A block the
+agent finishes after they detach is sent, even if it answers something they
+typed. For a terminal an MCP client started, messages stay off after they
+detach until they [resume capture](#from-an-mcp-client).
+
+After `/clear` or a switch to another conversation inside the terminal, Hub
+sends no more messages. A terminal started by an older Hub sends none; start
+the agent again to follow its text. Other agents and `agent_run` turns send
+none either; follow their reports instead.
+
 ### Wait for one moment
 
 ```sh
@@ -1205,10 +1240,10 @@ progress notification. Cancelling the call only ends the wait.
 | 124 | Timed out |
 
 Every error exits 1, including an invalid or stale `--since`, so 2 always
-means the agent needs attention. Task text in a milestone is cut to 1000
-characters; read the task for the rest. A terminal started by an older Hub
-refuses with `agent_capability`; restart the agent with this version to
-follow it.
+means the agent needs attention. Task text and messages in a milestone are cut
+to 1000 characters; read the task or the terminal for the rest. A terminal
+started by an older Hub refuses with `agent_capability`; restart the agent with
+this version to follow it.
 
 ## Stop an agent
 

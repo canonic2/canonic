@@ -180,6 +180,15 @@ Claude Code continues a conversation only from the folder it belongs to. Call
 `claude::session::folders` first: it returns the folders recorded for that
 conversation in the user's profile, or none when nothing was saved.
 
+To follow what the agent writes in that conversation, find its file with
+`claude::session::file` and pass it to `claude::transcript::Messages`, on Unix
+with `control` enabled. `from_start` returns every message and `from_end` only
+new ones. Each `read` returns the text blocks added since the last one, with an
+ID that stays the same across reads. One call reads a limited part of a long
+file, so keep calling to catch up. Prompts, thinking, tool calls and
+subagents are left out. Claude Code creates the file at the first prompt, so
+`file` returns `None` until then.
+
 For an observed Claude Code or Codex terminal, feed the observed portion of
 your retained byte buffer to `terminal::stream::Tracker::observe`. Pass its
 absolute start offset and the length before the latest append. Drain transitions

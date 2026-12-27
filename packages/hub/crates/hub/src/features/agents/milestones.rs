@@ -14,20 +14,23 @@ use std::{
     time::Duration,
 };
 
-/// Milestones a journal keeps. A watcher further behind learns how many it
-/// missed instead of receiving them.
+/// Text the agent wrote. Followers get it only when they ask for it.
+pub(crate) const MESSAGE: &str = "agent.message";
+/// Messages a journal keeps, and other milestones it keeps. A watcher further
+/// behind learns how many it missed instead of receiving them.
 const RETAINED: usize = 512;
 /// Serialized milestone bytes in one observation, well inside a terminal
 /// frame. At least one milestone is always returned.
 const PAGE_BYTES: usize = 32 * 1024;
-/// Characters of task text in a milestone. JSON escaping can grow each to
-/// six bytes, so one milestone always fits a frame; the task has the rest.
-const TASK_TEXT_CHARS: usize = 1000;
+/// Characters of task or message text in a milestone. JSON escaping can grow
+/// each to six bytes, so one milestone always fits a frame; the task or the
+/// conversation has the rest.
+const TEXT_CHARS: usize = 1000;
 
-/// `text` cut to `TASK_TEXT_CHARS` characters, marked when cut.
+/// `text` cut to `TEXT_CHARS` characters, marked when cut.
 pub(crate) fn clip(text: &str) -> String {
     let mut chars = text.chars();
-    let mut clipped: String = chars.by_ref().take(TASK_TEXT_CHARS).collect();
+    let mut clipped: String = chars.by_ref().take(TEXT_CHARS).collect();
     if chars.next().is_some() {
         clipped.push('…');
     }
@@ -44,6 +47,8 @@ pub(crate) enum Source {
     /// The protocol an `agent_run` turn speaks with Hub.
     #[cfg(target_os = "macos")]
     Relay,
+    /// The session file an interactive agent saves.
+    Transcript,
     /// Hub's reading of an interactive terminal screen.
     Terminal,
 }
@@ -55,6 +60,7 @@ impl Source {
             Self::Task => "task",
             #[cfg(target_os = "macos")]
             Self::Relay => "relay",
+            Self::Transcript => "transcript",
             Self::Terminal => "terminal",
         }
     }
@@ -98,12 +104,43 @@ pub(crate) fn parse_cursor(text: &str) -> Option<(&str, u64)> {
     Some((epoch, seq.parse().ok()?))
 }
 
+/// The newest `RETAINED` milestones of one feed, oldest first.
+#[derive(Debug, Default)]
+struct Retained {
+    entries: VecDeque<(u64, Value)>,
+    /// How many are no longer kept, and the sequence number of the last one.
+    evicted: u64,
+    last_evicted: u64,
+}
+
+impl Retained {
+    fn push(&mut self, seq: u64, milestone: Value) {
+        self.entries.push_back((seq, milestone));
+        if self.entries.len() > RETAINED
+            && let Some((seq, _)) = self.entries.pop_front()
+        {
+            self.evicted += 1;
+            self.last_evicted = seq;
+        }
+    }
+
+    /// How many a watcher at `since` missed. The two feeds share one
+    /// sequence, so this can count some it had already seen, never fewer than
+    /// it missed.
+    fn missed(&self, since: u64) -> u64 {
+        self.evicted.min(self.last_evicted.saturating_sub(since))
+    }
+}
+
 /// One execution's milestones in order, bounded.
 #[derive(Debug, Default)]
 pub(crate) struct Journal {
     epoch: String,
     envelope: Map<String, Value>,
-    entries: VecDeque<(u64, Value)>,
+    /// Kept apart, so an agent that writes a lot can't push out a prompt or a
+    /// report. Both share one sequence.
+    milestones: Retained,
+    messages: Retained,
     /// The sequence number of the newest milestone; 0 before the first.
     end: u64,
     /// The unresolved `agent.needs_input`, if any, replayed to a watcher that
@@ -125,8 +162,9 @@ impl Journal {
     }
 
     /// Adds this journal's position and the milestones a follower's `request`
-    /// asks for to `observation`. A follow from now also gets a pending
-    /// prompt while the agent is `live` to answer it.
+    /// asks for to `observation`, with messages only when it asks for them. A
+    /// follow from now also gets a pending prompt while the agent is `live`
+    /// to answer it.
     #[cfg(target_os = "macos")]
     pub(crate) fn answer(
         &self,
@@ -156,7 +194,8 @@ impl Journal {
         } else {
             return Ok(());
         };
-        if let (Value::Object(observation), Value::Object(page)) = (observation, self.page(since)) {
+        let page = self.page(since, request["messages"] == true);
+        if let (Value::Object(observation), Value::Object(page)) = (observation, page) {
             observation.extend(page);
         }
         Ok(())
@@ -184,10 +223,12 @@ impl Journal {
             "agent.input_resolved" | "agent.turn_settled" | "agent.exited" => self.pending = None,
             _ => {}
         }
-        self.entries.push_back((self.end, milestone));
-        if self.entries.len() > RETAINED {
-            self.entries.pop_front();
-        }
+        let feed = if kind == MESSAGE {
+            &mut self.messages
+        } else {
+            &mut self.milestones
+        };
+        feed.push(self.end, milestone);
     }
 
     /// The envelope every milestone shares, then its own fields.
@@ -213,24 +254,37 @@ impl Journal {
 
     /// The sequence number of the retained milestone `id`.
     pub(crate) fn position(&self, id: &str) -> Option<u64> {
-        self.entries
-            .iter()
+        [&self.milestones, &self.messages]
+            .into_iter()
+            .flat_map(|feed| &feed.entries)
             .find(|(_, milestone)| milestone["id"] == id)
             .map(|(seq, _)| *seq)
     }
 
-    /// The milestones after `since`, as many as fit one page: `milestones`,
-    /// `next` (the position after the last one returned), `end` and
-    /// `dropped`, the count no longer retained.
-    pub(crate) fn page(&self, since: u64) -> Value {
-        let first = self.entries.front().map_or(self.end + 1, |(seq, _)| *seq);
-        let dropped = first.saturating_sub(since.saturating_add(1));
+    /// The milestones after `since`, as many as fit one page, with the
+    /// agent's messages when `messages` asks for them: `milestones`, `next`
+    /// (the position to continue from), `end` and `dropped`, the count no
+    /// longer retained.
+    pub(crate) fn page(&self, since: u64, messages: bool) -> Value {
+        let feeds = [Some(&self.milestones), messages.then_some(&self.messages)];
+        let dropped: u64 = feeds.iter().flatten().map(|feed| feed.missed(since)).sum();
+        let mut entries: Vec<_> = feeds
+            .into_iter()
+            .flatten()
+            .flat_map(|feed| &feed.entries)
+            .filter(|(seq, _)| *seq > since)
+            .collect();
+        entries.sort_unstable_by_key(|(seq, _)| *seq);
         let mut milestones = Vec::new();
         let mut bytes = 0;
-        let mut next = since.max(first.saturating_sub(1)).min(self.end);
-        for (seq, milestone) in self.entries.iter().filter(|(seq, _)| *seq > since) {
+        let mut last = since;
+        // Once everything asked for is returned, the position is the end, past
+        // any messages left out.
+        let mut next = self.end;
+        for (seq, milestone) in entries {
             let size = milestone.to_string().len();
             if !milestones.is_empty() && bytes + size > PAGE_BYTES {
+                next = last;
                 break;
             }
             bytes += size;
@@ -239,7 +293,7 @@ impl Journal {
                 item["resolved"] = json!(true);
             }
             milestones.push(item);
-            next = *seq;
+            last = *seq;
         }
         json!({
             "milestones": milestones,
@@ -446,7 +500,7 @@ mod tests {
         let mut report = Event::new("agent.report", Source::Report, json!({"kind":"done"}));
         report.key = Some("m1".into());
         journal.push(report);
-        let page = journal.page(0);
+        let page = journal.page(0, false);
         let [asked, reported] = page["milestones"].as_array().unwrap().as_slice() else {
             panic!("{page}")
         };
@@ -478,7 +532,7 @@ mod tests {
             json!({}),
         ));
         assert!(journal.pending().is_none());
-        assert_eq!(journal.page(0)["milestones"][0]["resolved"], true);
+        assert_eq!(journal.page(0, false)["milestones"][0]["resolved"], true);
     }
 
     #[test]
@@ -491,21 +545,65 @@ mod tests {
                 json!({"reason":"x".repeat(200)}),
             ));
         }
-        let page = journal.page(0);
+        let page = journal.page(0, false);
         assert_eq!(page["dropped"], 10);
         assert_eq!(page["milestones"][0]["cursor"], format!("{EPOCH}.11"));
         // A page fits a terminal frame; the rest follows from `next`.
         let returned = page["milestones"].as_array().unwrap().len();
         assert!(returned < RETAINED, "{returned}");
-        let next = journal.page(page["next"].as_u64().unwrap());
+        let next = journal.page(page["next"].as_u64().unwrap(), false);
         assert_eq!(next["dropped"], 0);
         assert_eq!(
             next["milestones"][0]["cursor"],
             format!("{EPOCH}.{}", 11 + returned)
         );
-        let caught_up = journal.page(journal.end());
+        let caught_up = journal.page(journal.end(), false);
         assert_eq!(caught_up["milestones"], json!([]));
         assert_eq!(caught_up["next"], journal.end());
+    }
+
+    #[test]
+    fn messages_are_left_out_unless_asked_for_and_never_evict_a_milestone() {
+        let mut journal = journal();
+        let settled = || {
+            Event::new(
+                "agent.turn_settled",
+                Source::Terminal,
+                json!({"outcome":"completed"}),
+            )
+        };
+        journal.push(settled());
+        for index in 0..RETAINED + 10 {
+            journal.push(Event {
+                key: Some(format!("{index}.0")),
+                ..Event::new(MESSAGE, Source::Transcript, json!({"text":"Working."}))
+            });
+        }
+        journal.push(settled());
+        let count = |page: &Value| page["milestones"].as_array().unwrap().len();
+        let quiet = journal.page(0, false);
+        assert_eq!((count(&quiet), &quiet["dropped"]), (2, &json!(0)));
+        // Messages left out still count as passed, so nothing seems pending.
+        let skipped = journal.page(1, false);
+        assert_eq!(skipped["next"], skipped["end"]);
+
+        let mut page = journal.page(0, true);
+        assert_eq!(page["dropped"], 10);
+        let mut seen = Vec::new();
+        loop {
+            seen.extend(page["milestones"].as_array().unwrap().clone());
+            if page["next"] == page["end"] {
+                break;
+            }
+            page = journal.page(page["next"].as_u64().unwrap(), true);
+            assert_eq!(page["dropped"], 0);
+        }
+        assert_eq!(seen.len(), RETAINED + 2);
+        assert_eq!(seen[0]["cursor"], format!("{EPOCH}.1"));
+        assert_eq!(seen[1]["id"], "agent.message:10.0");
+        assert_eq!(seen[1]["source"], "transcript");
+        assert_eq!(seen[RETAINED + 1]["type"], "agent.turn_settled");
+        assert_eq!(journal.position("agent.message:10.0"), Some(12));
     }
 
     #[test]
@@ -607,7 +705,7 @@ mod tests {
         for event in watch.changes(&document, EXECUTION) {
             journal.push(event);
         }
-        let page = journal.page(0);
+        let page = journal.page(0, false);
         assert!(
             page["milestones"][0]["text"]
                 .as_str()

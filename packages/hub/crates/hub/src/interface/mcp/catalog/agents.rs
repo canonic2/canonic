@@ -182,7 +182,7 @@ fn schema(tool: &str, field: &str) -> Value {
             "description":"Longest wait in milliseconds. A timeout returns outcome timeout with the current state, not an error."}),
         "events" => json!({"type":"array","uniqueItems":true,
             "items":{"enum":crate::features::agents::wait::TYPES},
-            "description":"Milestone types that also end the wait."}),
+            "description":"Milestone types that also end the wait. agent.message is text a Claude Code terminal's agent wrote."}),
         "since" => json!({"type":"string","minLength":1,"maxLength":256,
             "description":"Count milestones after this cursor or milestone ID, such as a previous result's cursor; by default, from now, with a still-pending needs-input first."}),
         "cursor" => crate::features::agents::api::TERMINAL_PAGE_LIMITS.properties()[field].take(),

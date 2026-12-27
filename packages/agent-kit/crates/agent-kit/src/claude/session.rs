@@ -74,6 +74,23 @@ pub fn launched(command: &[String]) -> Option<&str> {
 /// # Errors
 /// Returns an error when the profile's session folders can't be read.
 pub fn folders(profile: &UserConfigDir, id: &str) -> io::Result<Vec<PathBuf>> {
+    let mut folders = Vec::new();
+    for path in files(profile, id)? {
+        folders.extend(folder(File::open(path)?));
+    }
+    Ok(folders)
+}
+
+/// The file that holds the profile's conversation `id`, or `None` before
+/// Claude Code saves its first turn.
+///
+/// # Errors
+/// Returns an error when the profile's session folders can't be read.
+pub fn file(profile: &UserConfigDir, id: &str) -> io::Result<Option<PathBuf>> {
+    Ok(files(profile, id)?.into_iter().next())
+}
+
+fn files(profile: &UserConfigDir, id: &str) -> io::Result<Vec<PathBuf>> {
     if !is_id(id) {
         return Ok(Vec::new());
     }
@@ -82,17 +99,15 @@ pub fn folders(profile: &UserConfigDir, id: &str) -> io::Result<Vec<PathBuf>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut folders = Vec::new();
+    let mut files = Vec::new();
     for project in projects {
         let path = project?.path().join(format!("{id}.jsonl"));
         // A folder can also hold plain files and other conversations.
-        if path.is_file()
-            && let Some(folder) = folder(File::open(path)?)
-        {
-            folders.push(folder);
+        if path.is_file() {
+            files.push(path);
         }
     }
-    Ok(folders)
+    Ok(files)
 }
 
 /// The first working folder a session file records.
@@ -136,6 +151,7 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         fs::write(temp.path().join("projects/notes.txt"), "").unwrap();
         assert_eq!(folders(&profile, ID).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(super::file(&profile, ID).unwrap(), None);
         let file = project.join(format!("{ID}.jsonl"));
         // Entries without a folder can come first.
         let saved = [
@@ -152,5 +168,6 @@ mod tests {
         // A file that records no folder proves nothing.
         fs::write(&file, &saved[0]).unwrap();
         assert_eq!(folders(&profile, ID).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(super::file(&profile, ID).unwrap(), Some(file));
     }
 }
