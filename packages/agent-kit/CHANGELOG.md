@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.0
+
+- Added `terminal::Rendered` (with `Rendered::from_rows`), `terminal::Layout`, `TerminalScreen::layout`, and `TerminalScreen::shown` to judge Claude Code terminals from the full rendered screen rather than only the latest output chunk. Idle auto-mode turns without redrawn mode lines, permission prompts above blinking tool calls, auto-mode prompts after rejected input, and drafts or shell commands in the input box are now recognized reliably, and turns are reported as ended only when a summary or interrupt notice follows agent text.
+- Added `terminal::stream::Tracker::input_sent` so open dialogs must settle again after caller input.
+- Added `claude::session::file` to locate a profile's saved conversation file and `claude::transcript::Messages` (`from_start`, `from_end`, and bounded `read`, on Unix with `control`) to follow assistant text blocks incrementally with stable IDs while skipping prompts, thinking, tool calls, and subagents.
+- **Breaking:** replaced `runtime::Input.question` and `Input::screen_with_question` with `Input.rendered`, and updated `terminal::stream::Tracker::observe` to accept a closure returning the rendered screen (`Option<Rendered>`).
+- **Breaking:** requires MCP Kit 0.38. The `Request`, `Requests`, and `Response` types in `relay` come from MCP Kit, so applications that also depend on it directly must use 0.38.
+- Interactive prompts use TUI Kit 0.8, bringing unified terminal styling and choice row layout across themes and color modes.
+
 ## 0.17.0
 
 - Setup with `opencode` selected works in projects configured for OpenCode 2. It writes the server directly under `mcp`, which both versions read, and keeps the existing `mcp.servers` map. If that map already defines a server with the same name, setup stops with `Error::Conflict` because OpenCode 2 would use that definition instead. Remove or rename it, then run setup again.
