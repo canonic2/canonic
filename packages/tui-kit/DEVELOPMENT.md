@@ -13,6 +13,24 @@ component selector; it is an alias in `.cargo/config.toml` for
 `cargo run --quiet --locked --features gallery --bin tui-gallery --`, so gallery
 options follow it.
 
+## Rendered regression fixtures
+
+The gallery test `rendered_profiles_match_gallery` compares the component output
+against the JSON in `tests/fixtures/rendered/`. It runs in the all-features test
+job. For intentional changes, regenerate from this directory and review the
+affected scenarios and color profiles before committing the files.
+
+```sh
+cargo gallery --export-presets tests/fixtures/rendered
+cargo nextest run --locked --all-features --lib rendered_profiles_match_gallery
+```
+
+Each file records a component, a runnable scenario, the height in rows and the
+mapping from `columns/theme/colors/symbols` to a grid index and a palette index.
+Grids use the same styled runs as `--export`. Wide positions are zero-based
+row-major offsets. Equal grids and palettes share indices within each file.
+Terminal-default ink and paper stay unspecified until display.
+
 ## Fast iteration
 
 From this package directory:

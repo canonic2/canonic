@@ -5,13 +5,13 @@ expression: "screen(&mut gallery, 100, 42)"
 Canonic TUI · Component gallery
 
 acme · 20:03
-▌ edit settings.ts
-▌    │ @@ -18,2 +18,2 @@
-▌    │ −   json,
-▌    │ +   json, 'X-Timezone': user.time
-▌    │ ↩ zone,
-▌    │     tz,
-▌      → ✓ applied · +6 −2 · 2 h⋯ · 0.9s
+› edit settings.ts
+›    │ @@ -18,2 +18,2 @@
+›    │ −   json,
+›    │ +   json, 'X-Timezone': user.time
+›    │ ↩ zone,
+›    │     tz,
+›      → ✓ applied · +6 −2 · 2 h⋯ · 0.9s
 
 
 

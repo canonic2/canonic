@@ -16,10 +16,10 @@ Edit 2 files in src/digest/
 │ @@ -17,3 +17,4 @@
 │   17   headers: {
 │   18 −   json,
- 1 Allow once  this edit
- 2 Allow for this session  edits in src/digest/
- 3 Deny  acme is told no
- 4 Skip  acme goes on without it
+  1 Allow once                  this edit
+  2 Allow for this session      edits in src/digest/
+  3 Deny                        acme is told no
+  4 Skip                        acme goes on without it
 ───────────────────────────────────────────────────────────────── nothing chosen
 
 message ────────────────────────────────────────────────────────────────────────

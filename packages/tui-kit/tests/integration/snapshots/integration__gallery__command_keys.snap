@@ -7,7 +7,7 @@ Canonic TUI · Component gallery
 keys ──────────────────────────────────────────────────────────────────────────────────────────── 31
 filter type a command or a key
 everywhere
-  ctrl+g    go to sessions
+› ctrl+g    go to sessions
   ctrl+p    commands
   F1        keys
 chat

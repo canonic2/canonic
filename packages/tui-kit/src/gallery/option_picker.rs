@@ -1,5 +1,7 @@
 //! Composes rich picker fixtures with host-owned placement, focus and an editor draft.
 
+mod review;
+
 use crate::{
     editor::{Editor, EditorView},
     event::{Event, KeyCode, KeyEventKind},
@@ -14,9 +16,26 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-const NAMES: [&str; 16] = [
-    "default", "details", "disabled", "danger", "filter", "no-match", "scrolled", "multi",
-    "groups", "loading", "narrow", "done", "empty", "error", "maximum", "minimum",
+const NAMES: [&str; 19] = [
+    "default",
+    "details",
+    "disabled",
+    "danger",
+    "filter",
+    "no-match",
+    "scrolled",
+    "multi",
+    "groups",
+    "loading",
+    "narrow",
+    "done",
+    "empty",
+    "error",
+    "maximum",
+    "minimum",
+    "review-change",
+    "color-fallbacks",
+    "styles",
 ];
 
 pub(super) struct PickerDemo {
@@ -63,6 +82,9 @@ impl PickerDemo {
                     self.note.clear();
                     self.focus = Focus::new(vec![0, 1])
                         .unwrap_or_else(|| unreachable!("fixture IDs are distinct"));
+                    return true;
+                }
+                KeyCode::F(5 | 6) | KeyCode::Tab | KeyCode::BackTab if self.scenario >= 16 => {
                     return true;
                 }
                 KeyCode::F(6) => {
@@ -119,7 +141,11 @@ impl PickerDemo {
             }
             Intent::Selected(id) => {
                 self.note = format!("Selected {id} · fixture only; no settings changed");
-                self.result = Some(format!("github server -> {id}"));
+                self.result = Some(if self.scenario >= 16 {
+                    format!("Preview only · {id}")
+                } else {
+                    format!("github server -> {id}")
+                });
             }
             Intent::Confirmed(ids) => {
                 self.note = format!("Confirmed [{}] · fixture only", ids.join(", "));
@@ -139,6 +165,10 @@ impl PickerDemo {
         true
     }
     pub(super) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, p: Presentation) {
+        if self.scenario >= 16 {
+            review::render(self, frame, area, p);
+            return;
+        }
         let hints_y = area.bottom().saturating_sub(2).max(area.y);
         let dock_h = area.height.saturating_sub(2).min(5);
         let dock_y = hints_y.saturating_sub(dock_h).max(area.y);
@@ -296,6 +326,9 @@ fn branches() -> Vec<Choice> {
         .collect()
 }
 fn fixture(scenario: usize) -> ChoicePicker {
+    if scenario >= 16 {
+        return review::choices();
+    }
     let mut choices = if matches!(scenario, 4..=6) {
         branches()
     } else {

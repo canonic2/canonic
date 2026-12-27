@@ -17,6 +17,8 @@
 //! `r` reversed, `s` crossed out, `h` hidden, `k` blinking. `cursor` is present
 //! only when the scenario shows the terminal cursor.
 
+pub(super) mod presets;
+
 use super::{Component, Gallery, scenarios};
 use crate::theme::{Presentation, Theme};
 use anyhow::{Context, Result};

@@ -5,17 +5,17 @@ expression: "screen(&mut g, 100, 28)"
 Canonic TUI · Component gallery
 
 files ---------------------------- src/digest/settings.ts ------------------------ M +3 -1 | 2 hunks
-v src/                   4 changed       13 +       'X-Timezone': user.timezone,
-| v digest/              3 changed   13  14       },
-| |   settings.ts          M +6 -2   14  15     }
-| |   schedule.ts          M +3 -1   15  16   }
-| |   timezone.ts            A +41   16  17
-| |   render.tsx                   @@ -18,3 +19,4 @@ nextSend
-| > profile/             1 changed   18  19   export function nextSend(user: User) {
-| > billing/                         19     -   return atHour(s.hour, 0)
-> test/                  1 changed       20 +   const tz = user.timezone ?? 'UTC'
-  package.json             M +1 -1       21 +   return atHour(s.hour, offsetFor(tz))
-  README.md                          20  22   }
+ v src/                  4 changed       13 +       'X-Timezone': user.timezone,
+ | v digest/             3 changed   13  14       },
+ | |   settings.ts         M +6 -2   14  15     }
+>| |   schedule.ts         M +3 -1   15  16   }
+ | |   timezone.ts           A +41   16  17
+ | |   render.tsx                  @@ -18,3 +19,4 @@ nextSend
+ | > profile/            1 changed   18  19   export function nextSend(user: User) {
+ | > billing/                        19     -   return atHour(s.hour, 0)
+ > test/                 1 changed       20 +   const tz = user.timezone ?? 'UTC'
+   package.json            M +1 -1       21 +   return atHour(s.hour, offsetFor(tz))
+   README.md                         20  22   }
 
 
 

@@ -27,6 +27,13 @@ pub enum Symbols {
 }
 
 impl Symbols {
+    pub(crate) const fn cursor(self) -> &'static str {
+        match self {
+            Self::Unicode => "›",
+            Self::Ascii => ">",
+        }
+    }
+
     /// Recall rules remain distinct from draft rules even without color.
     #[must_use]
     pub const fn recall_rule(self) -> char {

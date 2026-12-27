@@ -124,6 +124,9 @@ impl Editor {
         self.offset = self
             .offset
             .min(rows.len().saturating_sub(self.height.max(1)));
+        if view.chrome && focused {
+            frame.buffer_mut().set_style(inner, p.field());
+        }
         let selection = self.selection();
         let references = file_references(self.text(), view.highlight_file_references);
         let lines: Vec<_> = rows
@@ -197,7 +200,7 @@ impl Editor {
             return;
         }
         let p = view.presentation;
-        let rule_style = if focused { p.accent() } else { p.muted() };
+        let rule_style = p.message_line();
         let title_style = if focused { p.focus() } else { p.muted() };
         let above = if self.height == 0 {
             format!("{} lines", self.text().split('\n').count())

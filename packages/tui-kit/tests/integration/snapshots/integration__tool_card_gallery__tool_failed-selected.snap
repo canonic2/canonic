@@ -5,12 +5,12 @@ expression: "screen(&mut gallery, 100, 42)"
 Canonic TUI · Component gallery
 
 acme · 20:03
-▌ run      npm test -- digest                                                                     3s
-▌          → ✕ exit 1 · 2 of 14 failed
-▌        │ ✕ weekly digest › uses the user timezone
-▌        │   expected Europe/Lisbon, got UTC
-▌        │ ✕ daily digest › falls back to UTC
-▌          ⋯ 39 more lines · o shows all
+› run      npm test -- digest                                                                     3s
+›          → ✕ exit 1 · 2 of 14 failed
+›        │ ✕ weekly digest › uses the user timezone
+›        │   expected Europe/Lisbon, got UTC
+›        │ ✕ daily digest › falls back to UTC
+›          ⋯ 39 more lines · o shows all
 
 
 

@@ -235,10 +235,11 @@ Loading/error/empty sources cannot confirm. The compatibility `Picker`/`Action`
 API retains its original-index semantics and remains the catalog's implementation.
 
 Focused enabled labels use bold terminal-default text without inherited dim
-styling. The row band leaves both outer cells at terminal-default background;
-unselected keys stay muted. Number keys are centered in three cells, followed by
-one space outside the number block before aligned labels. Details start two cells after the longest visible
-label and disappear if the full gap/minimum detail width cannot fit. Contiguous
+styling. The highlight spans the row. A leading `›` (ASCII `>`) shows focus,
+independently of the mark or shortcut and the optional current-value star.
+Multiple choice uses ◉ and ○ with Unicode color profiles, and bracketed
+marks in ASCII or no-color mode. Details align after the label column with
+at least two cells of separation when space permits. Contiguous
 shortcut sets with two or more keys use a range; disabled gaps remain spelled out.
 The host activity row uses warning color for `! needs you` and muted shortcut hints.
 `ChoicePicker::height(width, view)` lets hosts place the compact view accurately.
@@ -285,6 +286,15 @@ and `--colors` apply as usual; `--colors auto` exports as truecolor so the files
 don't depend on the terminal that wrote them. Repeating an export writes
 identical files. `--export` can't be combined with `--list`, `--inline` or
 `--component`.
+
+Use `--component picker --scenario review-change` to compare an edit decision
+across profiles. Try `color-fallbacks` for a patch or `styles` for text treatments.
+These fixtures simulate a choice with no file writes.
+
+To export the representative screens across four widths, two themes, four color
+modes and both symbol sets, run `cargo gallery --export-presets /tmp/tui-presets`.
+This separate export includes the terminal cursor and double-width positions.
+The presets supply their own dimensions and color settings.
 
 ## Composer workflows
 

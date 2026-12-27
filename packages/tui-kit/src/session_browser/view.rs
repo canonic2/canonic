@@ -37,7 +37,7 @@ fn rule(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, p: Presentat
                     area.width.saturating_sub(count(right.width() + 1)),
                     p.symbols,
                 ),
-                p.accent(),
+                p.heading(),
             ),
             right: Line::styled(
                 elide(right, area.width.saturating_sub(10), p.symbols),
@@ -48,7 +48,7 @@ fn rule(frame: &mut Frame<'_>, area: Rect, left: &str, right: &str, p: Presentat
             } else {
                 '─'
             },
-            style: p.accent(),
+            style: p.message_line(),
         },
         area,
     );
@@ -198,8 +198,8 @@ impl SessionBrowser {
         } else {
             " "
         };
-        let prefix = if selected && p.symbols == Symbols::Ascii {
-            format!(">{marker}")
+        let prefix = if selected {
+            format!("{}{marker}", p.symbols.cursor())
         } else {
             format!(" {marker}")
         };
@@ -232,7 +232,7 @@ impl SessionBrowser {
                     "{prefix}{}",
                     " ".repeat(3_usize.saturating_sub(prefix.width()))
                 ),
-                style,
+                if selected { p.cursor() } else { style },
             ),
             cell(
                 title,

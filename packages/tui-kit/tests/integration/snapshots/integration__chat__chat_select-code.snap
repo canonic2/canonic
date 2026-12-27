@@ -8,10 +8,10 @@ Canonic TUI · Component gallery
   · drop the old offset table: zone names are enough
   · add a test for each call
 
-▌  ts · src/profile/api.ts · 168 ───────────────────────────────
-▌ headers: {
-▌   'X-Timezone': user.timezone, // the digest calls skip this
-▌ },
+›  ts · src/profile/api.ts · 168 ───────────────────────────────
+› headers: {
+›   'X-Timezone': user.timezone, // the digest calls skip this
+› },
 
   call           timezone  tests
   ─────────────  ────────  ─────

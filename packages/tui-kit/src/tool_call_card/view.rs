@@ -891,12 +891,10 @@ fn render(frame: &mut Frame<'_>, area: Rect, theme: Presentation, rows: &[Row], 
                         .info
                         .map_or(theme.base(), |c| theme.base().fg(c)),
                     Role::Command => theme.base().add_modifier(Modifier::BOLD),
-                    Role::Success | Role::Add => theme
-                        .tokens()
-                        .success
-                        .map_or(theme.base(), |c| theme.base().fg(c)),
+                    Role::Success => theme.success(),
+                    Role::Add => theme.diff_line(true),
                     Role::Error => theme.error().add_modifier(Modifier::BOLD),
-                    Role::Delete => theme.error(),
+                    Role::Delete => theme.diff_line(false),
                     Role::Warning => theme.warning(),
                     Role::Accent => theme.accent(),
                 };
@@ -919,10 +917,7 @@ fn render(frame: &mut Frame<'_>, area: Rect, theme: Presentation, rows: &[Row], 
                 )
             }));
             if selected && theme.colors != ColorMode::NoColor {
-                spans.insert(
-                    0,
-                    Span::styled(glyph(theme.symbols, "▌", "|"), theme.accent()),
-                );
+                spans.insert(0, crate::ui::cursor(theme, true));
             }
             let line = Line::from(spans);
             if selected && matches!(theme.colors, ColorMode::TrueColor | ColorMode::Ansi256) {

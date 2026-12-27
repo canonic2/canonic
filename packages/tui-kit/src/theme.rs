@@ -5,7 +5,7 @@ pub mod tokens;
 use ratatui::style::{Color, Modifier, Style};
 pub use tokens::{ColorMode, Colors, Symbols};
 
-/// Background polarity for RGB tokens; ANSI modes follow the terminal palette.
+/// Background polarity for RGB and indexed tokens. ANSI 16 uses the host palette.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     /// Dark palette.
@@ -65,12 +65,16 @@ impl Presentation {
     #[must_use]
     pub fn diff_line(self, added: bool) -> Style {
         let color = match (self.colors, self.theme, added) {
-            (ColorMode::TrueColor, Theme::Dark, true) => Some(Color::Rgb(22, 51, 31)),
-            (ColorMode::TrueColor, Theme::Dark, false) => Some(Color::Rgb(59, 27, 33)),
-            (ColorMode::TrueColor, Theme::Light, true) => Some(Color::Rgb(223, 239, 222)),
-            (ColorMode::TrueColor, Theme::Light, false) => Some(Color::Rgb(246, 223, 223)),
-            (ColorMode::Ansi256, _, true) => Some(Color::Indexed(22)),
-            (ColorMode::Ansi256, _, false) => Some(Color::Indexed(52)),
+            (ColorMode::TrueColor, Theme::Dark, true) => Some(Color::Rgb(22, 54, 39)),
+            (ColorMode::TrueColor, Theme::Dark, false) => Some(Color::Rgb(64, 31, 44)),
+            (ColorMode::TrueColor, Theme::Light, true) => Some(Color::Rgb(223, 245, 230)),
+            (ColorMode::TrueColor, Theme::Light, false) => Some(Color::Rgb(255, 230, 235)),
+            (ColorMode::Ansi256, theme, true) => {
+                Some(Color::Indexed(if theme == Theme::Light { 194 } else { 22 }))
+            }
+            (ColorMode::Ansi256, theme, false) => {
+                Some(Color::Indexed(if theme == Theme::Light { 224 } else { 52 }))
+            }
             _ => None,
         };
         color.map_or_else(
@@ -88,12 +92,16 @@ impl Presentation {
     #[must_use]
     pub fn diff_word(self, added: bool) -> Style {
         let color = match (self.colors, self.theme, added) {
-            (ColorMode::TrueColor, Theme::Dark, true) => Some(Color::Rgb(44, 85, 53)),
-            (ColorMode::TrueColor, Theme::Dark, false) => Some(Color::Rgb(103, 48, 57)),
-            (ColorMode::TrueColor, Theme::Light, true) => Some(Color::Rgb(189, 224, 185)),
-            (ColorMode::TrueColor, Theme::Light, false) => Some(Color::Rgb(235, 180, 182)),
-            (ColorMode::Ansi256, _, true) => Some(Color::Indexed(28)),
-            (ColorMode::Ansi256, _, false) => Some(Color::Indexed(88)),
+            (ColorMode::TrueColor, Theme::Dark, true) => Some(Color::Rgb(36, 96, 66)),
+            (ColorMode::TrueColor, Theme::Dark, false) => Some(Color::Rgb(125, 50, 70)),
+            (ColorMode::TrueColor, Theme::Light, true) => Some(Color::Rgb(165, 225, 186)),
+            (ColorMode::TrueColor, Theme::Light, false) => Some(Color::Rgb(255, 178, 194)),
+            (ColorMode::Ansi256, theme, true) => {
+                Some(Color::Indexed(if theme == Theme::Light { 157 } else { 28 }))
+            }
+            (ColorMode::Ansi256, theme, false) => {
+                Some(Color::Indexed(if theme == Theme::Light { 217 } else { 88 }))
+            }
             _ => None,
         };
         color.map_or_else(
@@ -101,13 +109,24 @@ impl Presentation {
                 self.base()
                     .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             },
-            |c| self.base().bg(c).add_modifier(Modifier::BOLD),
+            |c| {
+                let style = self.base().bg(c).add_modifier(Modifier::BOLD);
+                if self.colors == ColorMode::Ansi256 && self.theme == Theme::Dark {
+                    style.fg(Color::Indexed(231))
+                } else {
+                    style
+                }
+            },
         )
     }
     /// Solid draft rule, distinct from its brighter label.
     #[must_use]
     pub fn message_line(self) -> Style {
-        Self::foreground(self.tokens().line).add_modifier(Modifier::DIM)
+        if matches!(self.colors, ColorMode::Ansi16 | ColorMode::NoColor) {
+            self.muted()
+        } else {
+            Self::foreground(self.tokens().line)
+        }
     }
     /// `line-info` (#495F81 / indexed 60) for recalled content.
     #[must_use]
@@ -122,43 +141,57 @@ impl Presentation {
     /// Resolve the semantic palette for this profile.
     #[must_use]
     pub fn tokens(self) -> Colors {
+        let dark = self.theme == Theme::Dark;
+        // Supporting text, unavailable, focus, path, success, warning, error,
+        // rule, surface and selection. Body ink and paper belong to the host.
         let roles = match self.colors {
-            ColorMode::NoColor => [None; 8],
+            ColorMode::NoColor => [None; 10],
             ColorMode::Ansi16 => [
+                None,
                 Some(Color::DarkGray),
                 Some(Color::Cyan),
+                Some(Color::Blue),
                 Some(Color::Green),
                 Some(Color::Yellow),
                 Some(Color::Red),
-                Some(Color::Blue),
+                None,
                 None,
                 None,
             ],
             ColorMode::Ansi256 => {
-                [245, 80, 114, 179, 210, 111, 235, 23].map(|n| Some(Color::Indexed(n)))
+                let indices = if dark {
+                    [250, 247, 86, 111, 120, 222, 210, 240, 235, 23]
+                } else {
+                    [239, 240, 23, 25, 22, 94, 88, 249, 254, 158]
+                };
+                indices.map(|n| Some(Color::Indexed(n)))
             }
             ColorMode::TrueColor => {
-                let rgb = if self.theme == Theme::Dark {
+                let rgb: [u32; 10] = if dark {
                     [
-                        0x0085_878c_u32,
-                        0x005c_cfd6,
-                        0x0086_c77f,
-                        0x00eb_c56b,
-                        0x00ec_7b82,
-                        0x0082_aeef,
-                        0x001c_1f24,
-                        0x0016_3236,
+                        0x00a5_b2c2,
+                        0x0091_a1b4,
+                        0x006f_e4d0,
+                        0x0090_bdff,
+                        0x0094_dfa6,
+                        0x00ff_cc80,
+                        0x00ff_999d,
+                        0x0043_5366,
+                        0x001a_2330,
+                        0x0016_443f,
                     ]
                 } else {
                     [
-                        0x006b_6e73_u32,
-                        0x0012_7c83,
-                        0x002e_7d32,
-                        0x008a_6100,
-                        0x00b3_261e,
-                        0x0025_57b8,
-                        0x00ee_eeea,
-                        0x00d5_eef0,
+                        0x0049_5b70,
+                        0x0053_6477,
+                        0x0000_6554,
+                        0x001b_51a2,
+                        0x0011_6337,
+                        0x0083_4600,
+                        0x00a4_2341,
+                        0x00a7_b6c5,
+                        0x00e8_edf3,
+                        0x00c3_efe5,
                     ]
                 };
                 rgb.map(|n| {
@@ -170,37 +203,22 @@ impl Presentation {
         Colors {
             foreground: None,
             background: None,
-            dim: if self.colors == ColorMode::Ansi16 {
-                None
-            } else {
-                roles[0]
-            },
-            faded: match self.colors {
-                ColorMode::NoColor => None,
-                ColorMode::Ansi16 => Some(Color::DarkGray),
-                ColorMode::Ansi256 => Some(Color::Indexed(240)),
-                ColorMode::TrueColor if self.theme == Theme::Dark => Some(Color::Rgb(94, 96, 100)),
-                ColorMode::TrueColor => Some(Color::Rgb(154, 156, 159)),
-            },
-            accent: roles[1],
-            line: match self.colors {
-                ColorMode::TrueColor => Some(Color::Rgb(46, 116, 121)),
-                ColorMode::Ansi256 => Some(Color::Indexed(30)),
-                ColorMode::Ansi16 => Some(Color::Cyan),
-                ColorMode::NoColor => None,
-            },
+            dim: roles[0],
+            faded: roles[1],
+            accent: roles[2],
+            info: roles[3],
+            success: roles[4],
+            warning: roles[5],
+            error: roles[6],
+            line: roles[7],
             line_info: match self.colors {
                 ColorMode::TrueColor => Some(Color::Rgb(73, 95, 129)),
                 ColorMode::Ansi256 => Some(Color::Indexed(60)),
                 ColorMode::Ansi16 => Some(Color::Blue),
                 ColorMode::NoColor => None,
             },
-            success: roles[2],
-            warning: roles[3],
-            error: roles[4],
-            info: roles[5],
-            surface: roles[6],
-            selection: roles[7],
+            surface: roles[8],
+            selection: roles[9],
         }
     }
     fn foreground(color: Option<Color>) -> Style {
@@ -231,8 +249,8 @@ impl Presentation {
             Self::foreground(self.tokens().faded)
         }
     }
-    /// Unavailable controls use faded styling; hosts retain a textual disabled
-    /// marker so availability remains explicit without color.
+    /// Unavailable controls use faded styling; retain a reason or an
+    /// explicit marker when presenting their availability without color.
     #[must_use]
     pub fn disabled(self) -> Style {
         if self.colors == ColorMode::Ansi16 {
@@ -249,7 +267,8 @@ impl Presentation {
     /// Container heading, without the reverse emphasis reserved for focused fields.
     #[must_use]
     pub fn heading(self) -> Style {
-        self.accent()
+        self.base()
+            .fg(Color::Reset)
             .add_modifier(Modifier::BOLD)
             .remove_modifier(Modifier::DIM | Modifier::REVERSED)
     }
@@ -285,6 +304,62 @@ impl Presentation {
             || self.base().add_modifier(Modifier::REVERSED),
             |color| self.base().bg(color),
         )
+    }
+
+    pub(crate) fn boxed_marks(self) -> bool {
+        self.colors == ColorMode::NoColor || self.symbols == Symbols::Ascii
+    }
+
+    pub(crate) fn mark(self, checked: bool, disabled: bool) -> &'static str {
+        match (self.boxed_marks(), checked, disabled) {
+            (true, _, true) => "[-]",
+            (true, true, _) => "[x]",
+            (true, false, _) => "[ ]",
+            (false, true, _) => "◉",
+            (false, false, _) => "○",
+        }
+    }
+
+    /// A row cursor is separate from a check mark, digit or expansion glyph.
+    pub(crate) fn cursor(self) -> Style {
+        if self.colors == ColorMode::TrueColor {
+            self.accent()
+                .add_modifier(Modifier::BOLD)
+                .remove_modifier(Modifier::DIM)
+        } else {
+            self.base()
+                .fg(Color::Reset)
+                .add_modifier(Modifier::BOLD)
+                .remove_modifier(Modifier::DIM)
+        }
+    }
+
+    pub(crate) fn detail(self, selected: bool) -> Style {
+        if !selected {
+            self.muted()
+        } else if self.colors != ColorMode::TrueColor {
+            self.base().fg(Color::Reset).remove_modifier(Modifier::DIM)
+        } else {
+            self.muted().remove_modifier(Modifier::DIM)
+        }
+    }
+
+    pub(crate) fn success(self) -> Style {
+        Self::foreground(self.tokens().success)
+    }
+
+    /// Input and panel paper. Limited terminals keep the host's background.
+    pub(crate) fn field(self) -> Style {
+        let ink = match (self.colors, self.theme) {
+            (ColorMode::TrueColor, Theme::Dark) => Color::Rgb(228, 234, 241),
+            (ColorMode::TrueColor, Theme::Light) => Color::Rgb(32, 41, 51),
+            (ColorMode::Ansi256, Theme::Dark) => Color::Indexed(255),
+            (ColorMode::Ansi256, Theme::Light) => Color::Indexed(235),
+            _ => return self.base(),
+        };
+        self.tokens()
+            .surface
+            .map_or_else(Style::default, |c| self.base().fg(ink).bg(c))
     }
 
     /// Selected list row, with reverse fallback when tint is unavailable.

@@ -470,12 +470,18 @@ fn source_row(
 ) -> u16 {
     let row = &v.rows()[index];
     let narrow = area.width < 50;
-    let numbers = !v.loaded.is_diff || v.whole || !narrow;
+    let numbers = !v.loaded.is_diff || v.whole || area.width >= 28;
     let selected = v.selection().is_some_and(|r| r.contains(&index));
     let band = if index == v.cursor && v.focused {
         p.selection()
     } else {
         p.base()
+    };
+    let (paper, sign) = match row.kind {
+        Kind::Added => (p.diff_line(true), p.success()),
+        Kind::Removed => (p.diff_line(false), p.error()),
+        Kind::Header => (p.base(), p.info()),
+        _ => (p.base(), p.muted()),
     };
     let gutter = gutter(v, row, narrow, numbers, selected, p);
     let gutter = text::elide(&gutter, area.width.saturating_sub(1), p.symbols);
@@ -523,11 +529,11 @@ fn source_row(
             )
         };
         f.render_widget(
-            Paragraph::new(gutter_text).style(band.patch(p.muted())),
+            Paragraph::new(gutter_text).style(paper.patch(band).patch(sign)),
             Rect::new(area.x, y, cells, 1),
         );
         f.render_widget(
-            Paragraph::new(Line::from(line)).style(band),
+            Paragraph::new(Line::from(line)).style(paper.patch(band)),
             Rect::new(area.x + cells, y, width, 1),
         );
         v.visible.push((index, part + skip));
@@ -601,7 +607,9 @@ fn gutter(
     if matches!(row.kind, Kind::Header | Kind::Meta) {
         String::new()
     } else if numbers {
-        if v.loaded.is_diff && !v.whole {
+        if v.loaded.is_diff && !v.whole && narrow {
+            format!("{bar}{} {sign} ", number(row.new.or(row.old)))
+        } else if v.loaded.is_diff && !v.whole {
             format!("{bar}{} {} {sign} ", number(row.old), number(row.new))
         } else {
             format!("{bar}{} {sign} ", number(row.new))
@@ -643,7 +651,7 @@ fn visual_parts(v: &Inspector, index: usize) -> usize {
         v,
         row,
         v.width < 50,
-        !v.loaded.is_diff || v.whole || v.width >= 50,
+        !v.loaded.is_diff || v.whole || v.width >= 28,
         false,
         p,
     );

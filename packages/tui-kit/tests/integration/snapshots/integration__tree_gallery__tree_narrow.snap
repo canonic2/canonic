@@ -5,17 +5,17 @@ expression: "screen(&mut g, 100, 28)"
 Canonic TUI · Component gallery
 
 files ──────────────────────────────────
-▾ src/                         4 changed
-│ ▾ digest/                    3 changed
-│ │   settings.ts                M +6 -2
-│ │   schedule.ts                M +3 -1
-│ │   timezone.ts                  A +41
-│ │   render.tsx
-│ ▸ profile/                   1 changed
-│ ▸ billing/
-▸ test/                        1 changed
-  package.json                   M +1 -1
-  README.md
+ ▾ src/                        4 changed
+ │ ▾ digest/                   3 changed
+ │ │   settings.ts               M +6 -2
+›│ │   schedule.ts               M +3 -1
+ │ │   timezone.ts                 A +41
+ │ │   render.tsx
+ │ ▸ profile/                  1 changed
+ │ ▸ billing/
+ ▸ test/                       1 changed
+   package.json                  M +1 -1
+   README.md
 
 
 

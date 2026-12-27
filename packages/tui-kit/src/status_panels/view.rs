@@ -262,8 +262,9 @@ fn render_projection(
             break;
         }
         let row = &projection.row;
-        let ink = if panels.mode == Mode::Status && Some(&row.target) == panels.cursor.as_ref() {
-            p.selection()
+        let active = panels.mode == Mode::Status && Some(&row.target) == panels.cursor.as_ref();
+        let ink = if active {
+            p.selection().add_modifier(Modifier::BOLD)
         } else {
             style(p, row.tone)
         };
@@ -274,10 +275,18 @@ fn render_projection(
             frame.render_widget(
                 Rule {
                     left: Line::from(elide(&row.text, area.width.saturating_sub(8), p.symbols))
-                        .style(ink),
+                        .style(if active || row.tone != Severity::Info {
+                            ink
+                        } else {
+                            p.heading()
+                        }),
                     right: Line::from(elide(summary, area.width / 2, p.symbols)).style(ink),
                     glyph: p.symbols.rule(),
-                    style: p.message_line(),
+                    style: if active {
+                        p.selection()
+                    } else {
+                        p.message_line()
+                    },
                 },
                 Rect::new(area.x, y, area.width, 1),
             );

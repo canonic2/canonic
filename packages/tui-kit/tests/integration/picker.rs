@@ -171,7 +171,7 @@ fn filtered_multiple_choice_marks_with_space_and_continues_with_enter() {
 fn multi_marks_and_disabled_rows_remain_explicit_in_every_profile() {
     for (colors, symbols, mark) in [
         (ColorMode::TrueColor, Symbols::Unicode, "◉"),
-        (ColorMode::Ansi16, Symbols::Unicode, "[x]"),
+        (ColorMode::Ansi16, Symbols::Unicode, "◉"),
         (ColorMode::NoColor, Symbols::Unicode, "[x]"),
         (ColorMode::TrueColor, Symbols::Ascii, "[x]"),
     ] {
@@ -199,7 +199,32 @@ fn multi_marks_and_disabled_rows_remain_explicit_in_every_profile() {
             .unwrap();
         let output = super::components::dump(terminal.backend().buffer());
         assert!(output.contains(mark), "{output}");
-        assert!(output.contains("[-]"), "{output}");
+        assert!(
+            output.contains(if mark == "◉" { "○" } else { "[-]" }),
+            "{output}"
+        );
+        assert!(output.contains("unavailable"), "{output}");
+        let beta = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "B")
+            .unwrap();
+        if colors == ColorMode::TrueColor {
+            assert_eq!(
+                Some(beta.fg),
+                (Presentation {
+                    colors,
+                    symbols,
+                    ..Presentation::default()
+                })
+                .tokens()
+                .faded
+            );
+        } else if colors == ColorMode::Ansi16 {
+            assert!(beta.modifier.contains(Modifier::DIM));
+        }
         assert!(!output.contains("F3 inspect"));
     }
 }
@@ -396,22 +421,20 @@ fn compact_rendering_keeps_height_and_label_columns_without_side_borders() {
         .unwrap();
     assert_eq!(used.height, 5);
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[(5, 1)].symbol(), "A");
-    assert_eq!(buffer[(5, 3)].symbol(), "G");
-    assert_eq!(buffer[(0, 3)].bg, Color::Reset);
-    assert!(!buffer[(0, 3)].modifier.contains(Modifier::REVERSED));
-    assert_eq!(Some(buffer[(2, 3)].bg), presentation.tokens().selection);
-    assert!(buffer[(1, 3)].modifier.contains(Modifier::REVERSED));
+    assert_eq!(buffer[(4, 1)].symbol(), "A");
+    assert_eq!(buffer[(4, 3)].symbol(), "G");
+    assert_eq!(buffer[(0, 3)].symbol(), "›");
+    for x in 0..64 {
+        assert_eq!(Some(buffer[(x, 3)].bg), presentation.tokens().selection);
+        assert!(!buffer[(x, 3)].modifier.contains(Modifier::REVERSED));
+    }
     for row in 1..=3 {
         assert_eq!(buffer[(1, row)].symbol(), " ");
         assert_eq!(buffer[(2, row)].symbol(), row.to_string());
         assert_eq!(buffer[(3, row)].symbol(), " ");
-        assert_eq!(buffer[(4, row)].symbol(), " ");
         assert!(!buffer[(4, row)].modifier.contains(Modifier::REVERSED));
     }
-    assert_eq!(buffer[(63, 3)].bg, Color::Reset);
-    assert!(!buffer[(63, 3)].modifier.contains(Modifier::REVERSED));
-    assert!(buffer[(5, 3)].modifier.contains(Modifier::BOLD));
+    assert!(buffer[(4, 3)].modifier.contains(Modifier::BOLD));
     assert!(!terminal.backend().cursor_visible());
     insta::assert_snapshot!("option_picker", super::components::dump(buffer));
     let mut filtered = picker(Filter::On, SelectionMode::Single);
@@ -489,7 +512,7 @@ fn selected_label_overrides_dim_underlay_and_details_keep_two_cells_of_space() {
             },
             ..PickerView::default()
         };
-        let mut t = Terminal::new(TestBackend::new(25, 8)).unwrap();
+        let mut t = Terminal::new(TestBackend::new(23, 8)).unwrap();
         t.draw(|f| {
             f.render_widget(
                 Block::default()
@@ -500,25 +523,36 @@ fn selected_label_overrides_dim_underlay_and_details_keep_two_cells_of_space() {
         })
         .unwrap();
         let b = t.backend().buffer();
-        let label = &b[(5, 3)];
+        let label = &b[(4, 3)];
         assert_eq!(label.fg, Color::Reset);
         assert!(label.modifier.contains(Modifier::BOLD));
         assert!(!label.modifier.contains(Modifier::DIM));
-        assert_eq!(b[(0, 3)].bg, Color::Reset);
-        assert!(!b[(0, 3)].modifier.contains(Modifier::REVERSED));
+        let tint = view.presentation.tokens().selection;
+        assert_eq!(b[(0, 3)].bg, tint.unwrap_or(Color::Reset));
+        assert_eq!(
+            b[(0, 3)].modifier.contains(Modifier::REVERSED),
+            tint.is_none()
+        );
         assert!(b[(0, 0)].modifier.contains(Modifier::BOLD));
+        assert_eq!(b[(9, 3)].symbol(), " ");
         assert_eq!(b[(10, 3)].symbol(), " ");
-        assert_eq!(b[(11, 3)].symbol(), " ");
-        assert_eq!(b[(12, 3)].symbol(), "m");
+        assert_eq!(b[(11, 3)].symbol(), "m");
         // The highlighted row's detail keeps full contrast over the selection
         // tint; other rows' details stay secondary.
-        let detail = &b[(12, 3)];
-        assert_eq!(detail.fg, Color::Reset);
+        let detail = &b[(11, 3)];
+        assert_eq!(
+            detail.fg,
+            if colors == ColorMode::TrueColor {
+                view.presentation.tokens().dim.unwrap()
+            } else {
+                Color::Reset
+            }
+        );
         assert!(!detail.modifier.contains(Modifier::DIM));
-        let other = &b[(12, 2)];
+        let other = &b[(11, 2)];
         assert_eq!(other.symbol(), "m");
         assert!(other.fg != Color::Reset || other.modifier.contains(Modifier::DIM));
-        t = Terminal::new(TestBackend::new(24, 8)).unwrap();
+        t = Terminal::new(TestBackend::new(22, 8)).unwrap();
         t.draw(|f| {
             p.render(f, f.area(), view, true);
         })

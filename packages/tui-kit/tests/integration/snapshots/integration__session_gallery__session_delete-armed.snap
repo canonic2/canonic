@@ -11,7 +11,7 @@ recent
  ● Search reindex              acme-api #281       3 files changed             needs you      now
    Stuck retries               acme-worker #88     run grep 409 logs/worker.l⋯ working        3m
  └ try backoff                 acme-worker #88     3 files changed                            1h
-   Webhook docs                acme-worker #88     3 files changed                            2h
+›  Webhook docs                acme-worker #88     3 files changed                            2h
    Cache spike┌ delete session ───────────────────────────────────────────────────── ┐        5h
 older         │Delete 'Webhook docs' in acme-worker?                                 │
    Invoice exp│38 messages and 1 fork. This can't be undone.                         │        Tue

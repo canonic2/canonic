@@ -6,9 +6,9 @@ Canonic TUI · Component gallery
 
 files ──────────────────────────────────────────────────────────────────── orbit-api · host supplied
 sch
-▾ src/                                                                                     4 changed
-│ ▾ digest/                                                                                3 changed
-│ │   schedule.ts                                                                            M +3 -1
+ ▾ src/                                                                                    4 changed
+ │ ▾ digest/                                                                               3 changed
+›│ │   schedule.ts                                                                           M +3 -1
 
 
 

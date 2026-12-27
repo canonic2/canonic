@@ -68,11 +68,11 @@ impl ChatDemo {
             .composer_mut()
             .set_repository_label("orbit-api#276 ~chat");
         demo.chat.set_welcome(Welcome {
-            title: "canonic".into(),
-            context: "acme · orbit-api · actions on".into(),
+            title: "What would you like to work on?".into(),
+            context: "New session · orbit-api · actions on".into(),
             recent: vec![
-                "Recent · digest headers · 20:03".into(),
-                "Recent · webhook retries · yesterday".into(),
+                "Digest headers  ·  20:03".into(),
+                "Webhook retries ·  yesterday".into(),
             ],
             suggestions: vec![
                 "send the timezone on both digest calls".into(),
@@ -152,6 +152,12 @@ impl ChatDemo {
             5 | 32 | 34 | 35 | 36 => self.long_history(),
             6 => self.actions_off(),
             7 => self.pane(),
+            8 => self.replace(vec![
+                markdown("**Both digest calls still use UTC.** The server stores a time zone, but the app never sends it.\n\n1. Send `X-Timezone` on both calls.\n2. Test each call in local time."),
+                code(),
+                tool("read", "read", "src/profile/api.ts", "line 168", ""),
+                tool("settings", "read", "src/digest/settings.ts", "checked", ""),
+            ], End::Done("38s · No changes".into())),
             10 => self.replace(vec![markdown("Both digest calls now send X-Timezone, the same header profile sync uses. An unknown zone falls back to UTC, as before.")], End::Done("34s".into())),
             11 => self.delivery(),
             13 => { self.replace(vec![markdown("Checking how profile sync sends it first."), tool("read", "read", "src/profile/api.ts", "", ""), tool("run", "run", "npm test -- digest", "running · 4s", "")], End::Live); self.chat.composer_mut().set_working(true); self.chat.set_status("running npm test · 22s · esc stops"); }
