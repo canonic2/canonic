@@ -57,7 +57,7 @@ See the [example source](examples/skills.rs), or follow the
 ## Highlights
 
 - [Register a typed tool](docs/guides/router.md) with the `typed-tools`
-  feature to derive argument and result schemas from Rust models.
+  feature to derive argument and result schemas and inject server-owned services.
 - **Tools and content:** validated argument/result schemas, resources, templates,
   prompts, skills and optional MCP Apps.
 - **User interaction:** confirmation, structured input and URL consent, with
@@ -71,7 +71,8 @@ See the [example source](examples/skills.rs), or follow the
 - **Transport choice:** shared stdio and HTTP drivers, or an I/O-free core for
   your own transport and scheduler.
 - **HTTP access control:** bearer-token validation hooks and an optional embedded
-  authorization server. Without authentication, bind loopback.
+  authorization server with optional [SQLite grant storage](docs/guides/authorization-server.md#storage).
+  Without authentication, bind loopback.
 
 ## Resources and skills
 

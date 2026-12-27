@@ -38,6 +38,8 @@ pub use client::{
 };
 pub use client_assertion::JWT_CLIENT_ASSERTION_TYPE;
 pub use documents::{ClientDocuments, DocumentError};
+#[cfg(feature = "durable-grants")]
+pub use store::open_sqlite;
 pub use store::{
     AccessRecord, AssertionRecord, CapacityError, ClientAssertionPool, CodeRecord, CodeTake,
     Digest, FamilyRecord, GrantStore, MemoryStore, PendingRecord, Rotated, Rotation, StoreError,

@@ -7,6 +7,8 @@ use crate::http::{RequestHead, ResourceOptions};
 mod access;
 pub(super) mod assertions;
 pub(super) mod client_assertions;
+#[cfg(feature = "durable-grants")]
+mod durable;
 use std::{
     collections::HashMap,
     sync::{Barrier, Mutex},

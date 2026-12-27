@@ -1,7 +1,7 @@
 //! A typed tool with an injected service and no handwritten JSON Schema.
 use canonic_mcp_kit::{
     Annotations, ModernOptions, ServerInfo,
-    router::{Route, ToolRouter},
+    router::{Services, ToolRouter},
     stdio::{self, Options},
 };
 use schemars::JsonSchema;
@@ -19,22 +19,26 @@ struct Status {
     running: bool,
 }
 
+struct Monitor(&'static [&'static str]);
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let services = ["acme-api", "acme-mail"];
-    let status = Route::typed(
-        "status",
-        "Check whether an Acme service is running.",
-        move |lookup: Lookup, context| {
-            context.check().map_err(|_| "Request cancelled")?;
-            Ok(Status {
-                running: services.contains(&lookup.service.as_str()),
-            })
-        },
-    )
-    .with_annotations(Annotations {
-        read_only_hint: Some(true),
-        ..Annotations::default()
-    });
+    let mut services = Services::default();
+    services.register(Monitor(&["acme-api", "acme-mail"]))?;
+    let status = services
+        .typed(
+            "status",
+            "Check whether an Acme service is running.",
+            |lookup: Lookup, context, monitor: &Monitor| {
+                context.check().map_err(|_| "Request cancelled")?;
+                Ok(Status {
+                    running: monitor.0.contains(&lookup.service.as_str()),
+                })
+            },
+        )?
+        .with_annotations(Annotations {
+            read_only_hint: Some(true),
+            ..Annotations::default()
+        });
     let info = ServerInfo::new("acme", "1");
     let router = Arc::new(ToolRouter::new(info.clone(), [status])?);
     let mut options = Options::default();

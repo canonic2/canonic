@@ -393,9 +393,59 @@ answers `200` for unknown tokens.
 
 ## Storage
 
-`MemoryStore` keeps records in memory, up to 4,096 of each kind by default;
-restarting the process signs everyone out. For durable storage, implement
-`GrantStore` over your database. Every method is one atomic operation, and the
+`MemoryStore` keeps up to 4,096 records of each kind by default. Restarting
+the process signs everyone out. To keep grants across restarts on one server,
+enable `durable-grants`. It includes `authorization-server` and bundled SQLite.
+
+### Keep grants in SQLite
+
+Provision a private directory for one issuer on a local disk. On Unix the
+server account must own it and only that account may have access (mode
+`0700`). On other systems restrict the directory with the host's access
+controls. Keep the directory and its parents stable and trusted. Replace
+the memory store in the [issuer example](../../examples/authorization_server.rs)
+with the following store.
+
+```rust,ignore
+use canonic_mcp_kit::oauth::{GrantStore, open_sqlite};
+use std::{path::Path, sync::Arc};
+
+let store: Arc<dyn GrantStore> = Arc::new(open_sqlite(Path::new("grants"), 4096)?);
+let server = Arc::new(AuthorizationServer::new(issuer, &resource, store, Arc::new(ConsentPage))?);
+```
+
+Open the store once. Share it across requests and drop every owner before
+reopening it. One exclusive connection holds `grants.sqlite3` and commits
+each change synchronously. A restart restores pending sign-ins, used codes,
+token generations, grants and assertion replay protection. Your application
+still owns registered clients, sign-in and consent. The database contains
+account and client metadata. Protect it and its backups accordingly.
+
+Keep the entire directory together, including SQLite's journal. The `grants.ready` marker distinguishes
+an interrupted first setup from a missing or empty database after setup.
+Do not remove the marker to bypass a startup error.
+
+Reusing the store preserves existing access tokens until expiry or
+revocation. Enforce immediate policy changes at resource admission.
+Code exchange checks the current client, redirect, resource and scopes.
+Refresh can issue only scopes that are still allowed and were originally
+approved. If all previously granted scopes are disabled, require a new
+sign-in.
+
+The capacity is 1 through 1,048,576 per pool. Both built-in stores evict the
+oldest pending sign-in when full. Other pools reject new records when all
+entries are live. Reopening with too little capacity returns `StoreError::Full`.
+If the database is busy, unreadable or incompatible, opening fails. If a
+commit fails, stop serving, correct the storage problem and reopen the same
+database. To detect this state, retain a clone of the store's `Arc` and
+check `store.get_family("health", SystemTime::now())`. A successful read
+can return `None`. An unavailable store returns an error. Never fall back
+to an older copy or retry an uncertain grant.
+
+### Supply a different backend
+
+For several server processes, implement `GrantStore` over a shared
+database. Every method is one atomic operation, and the
 records contain hashes, never usable secrets, so a copied database cannot be
 replayed. The library answers the client as soon as a method returns, so
 return success only after the change survives a restart. This matters most
@@ -418,10 +468,10 @@ clients and enterprise identity assertions independent replay capacity. Check
 both client pools for a live digest before recording it in the supplied pool.
 The default returns an unavailable error to preserve replay protection.
 
-The library removes expired records during token requests. A full
-`MemoryStore` drops the oldest pending sign-in, because anyone can start one,
-and otherwise refuses with `503` when the applicable pool contains only live
-records and has reached capacity.
+The library removes expired records during token requests. A storage
+failure during token issuance or replay revocation returns `503`.
+Authorization completion redirects with `temporarily_unavailable` when
+the store refuses the code.
 
 ## Endpoints and errors
 
