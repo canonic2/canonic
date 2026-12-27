@@ -182,17 +182,25 @@ conversation in the user's profile, or none when nothing was saved.
 
 For an observed Claude Code or Codex terminal, feed the observed portion of
 your retained byte buffer to `terminal::stream::Tracker::observe`. Pass its
-absolute start offset and the length before the latest append. Drain transitions
+absolute start offset, the length before the latest append and a closure that
+returns the rendered screen. Drain transitions
 with `collect` to catch short turns between polls. Pause capture during private
-input, reset the tracker and exclude earlier bytes when capture resumes.
+input. When capture resumes, reset the tracker, exclude earlier bytes and start
+from an empty screen.
 An attention screen tells you when to ask the operator for help.
 
+Claude Code redraws only what changed, so run its output through a terminal
+emulator and build a `terminal::Rendered` screen from the emulator's cells with
+`Rendered::from_rows`. `TerminalScreen::shown` judges that screen together with
+the latest output, and `TerminalScreen::layout` returns the open dialog or the
+input box that ends it. Without a rendered screen, only the latest output
+counts, and the end of a turn can stay unrecognized.
+
 `TerminalScreen::question` reads a Claude Code question, its options and the
-highlighted one from the visible screen as plain text. Render the terminal
-first: a redraw can carry only the part that changed. Check the highlighted
+highlighted one from the text of that screen. Check the highlighted
 option again after each arrow key and before you submit. It returns `None` for
-permission prompts and other agents. `Provider::interrupt_key` gives the key
-that ends a running turn, for the agents whose screen can confirm it.
+permission prompts and other agents. `Provider::interrupt_key`
+gives the key that ends a running turn, for the agents whose screen can confirm it.
 
 ## Choose optional features
 
@@ -221,9 +229,11 @@ supervisor, implement `runtime::Transport`. Start `runtime::Frames` on
 the private output, use `runtime::send` for initialization and responses,
 and call `runtime::drive` for each poll. Close the stream before joining
 the reader. Use `runtime::Input` over a terminal tracker to share the
-same screen and input checks. If you render the screen, set `question` when
-`TerminalScreen::question` can read one there. `Input::shown` reads a screen
-that is still changing.
+same screen and input checks. Render the terminal's output and pass the screen
+that `Rendered::from_rows` builds as `rendered`: Claude Code redraws only what
+changed, so without it an idle terminal can stay unrecognized. `Input::shown`
+reads a screen that is still changing. After you type into the terminal
+yourself, call `Tracker::input_sent`, so an open dialog has to settle again.
 
 For lower-level control, the `relay` feature alone exposes the protocol.
 

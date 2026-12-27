@@ -1,5 +1,11 @@
-use super::{super::Lifetime, *};
-use crate::{execution::process::terminal::read_frame, features::agents::milestones::Journal};
+use super::{
+    super::{Lifetime, Position, collect_screens},
+    *,
+};
+use crate::{
+    execution::process::terminal::read_frame,
+    features::agents::milestones::{Journal, ScreenWatch},
+};
 use std::{net::Shutdown, os::unix::net::UnixStream, path::PathBuf, sync::Mutex};
 
 use canonic_agent_kit::terminal::Choice;
@@ -35,7 +41,7 @@ fn draw(terminal: &Terminal, screen: &str) {
 }
 
 fn settle(terminal: &Terminal) {
-    terminal.state().changed = Instant::now().checked_sub(QUIET);
+    terminal.state().settle();
 }
 
 fn dialog(highlighted: usize) -> String {
@@ -453,6 +459,112 @@ fn a_question_stays_recognized_after_a_redraw_of_its_highlight_alone() {
         terminal.input_ready(&state, Instant::now()),
         Some(Err(NotReady::Screen(TerminalBusy::Prompt)))
     );
+}
+
+#[test]
+fn a_turn_end_that_redraws_only_changed_cells_reads_as_idle() {
+    let temp = tempfile::tempdir().unwrap();
+    let (terminal, _stream) = terminal("claude", temp.path().into());
+    let shows = |update: &str| {
+        draw(&terminal, update);
+        settle(&terminal);
+        let now = terminal.observation(&json!({}), Instant::now()).unwrap();
+        (now["screen"].clone(), now["reason"].clone())
+    };
+    // Claude Code 2.1.358 draws the mode line once and leaves it in place.
+    let rule = "─".repeat(80);
+    let input = format!(
+        "\x1b[2J\x1b[H\r\n{rule}❯ \r\n{rule}  ⏵⏵ auto mode on (shift+tab to cycle)\x1b[3;3H"
+    );
+    assert_eq!(shows(&input), (json!("idle"), Value::Null));
+    assert_eq!(
+        shows("\x1b[H\r✽ Elucidating…\r\x1b[2B❯ \x1b[3;3H"),
+        (json!("working"), Value::Null)
+    );
+    // The spinner leaves while an answer arrives, before the turn has ended.
+    let unrecognized = (json!("unknown"), json!("unrecognized_screen"));
+    assert_eq!(shows("\x1b[H\r⏺ Acme\x1b[K"), unrecognized);
+    let finished = "\x1b[H\r✻ Baked for 7s · done 2:28 PM\r\x1b[2B❯ \x1b[24;1H\x1b[3;3H";
+    assert_eq!(shows(finished), (json!("idle"), Value::Null));
+    // A suggested next message is faint. A message would continue a draft,
+    // wherever its cursor is.
+    assert_eq!(
+        shows("\x1b[H\r\x1b[2B❯ \x1b[7mr\x1b[0;2mun the tests\x1b[0m\x1b[3;3H"),
+        (json!("idle"), Value::Null)
+    );
+    assert_eq!(
+        shows("\x1b[H\r\x1b[2B❯ run the tests\x1b[3;3H"),
+        unrecognized
+    );
+}
+
+#[test]
+fn work_between_two_observations_is_kept_and_quoted_controls_are_not_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let (terminal, _stream) = terminal("claude", temp.path().into());
+    let mut watch = ScreenWatch::default();
+    let mut kinds = |updates: &[&str]| {
+        for update in updates {
+            draw(&terminal, update);
+        }
+        settle(&terminal);
+        let screens = collect_screens(&terminal, &mut terminal.state(), Instant::now());
+        screens
+            .into_iter()
+            .flat_map(|screen| watch.update(screen))
+            .map(|event| event.kind)
+            .collect::<Vec<_>>()
+    };
+    let rule = "─".repeat(80);
+    let ask = format!("\x1b[2J\x1b[H⏺ Bash\r\n{rule} Do you want to proceed?\r\n Esc to cancel");
+    let input = format!("{rule}❯ \r\n{rule}  ⏵⏵ auto mode on (shift+tab to cycle)");
+    let working = format!("\x1b[2J\x1b[H✽ Elucidating…\r\n{input}");
+    let finished = format!("\x1b[2J\x1b[H✻ Baked for 7s\r\n{input}");
+    assert_eq!(kinds(&[&ask]), ["agent.needs_input"]);
+    // A redraw above the open prompt neither answers nor repeats it.
+    assert_eq!(kinds(&["\x1b[H⏺ esc to interrupt"]), [] as [&str; 0]);
+    assert_eq!(
+        kinds(&[&working, &ask]),
+        ["agent.input_resolved", "agent.needs_input"]
+    );
+    assert_eq!(
+        kinds(&[&working, &finished]),
+        ["agent.input_resolved", "agent.turn_settled"]
+    );
+    let quoted = format!("\x1b[2J\x1b[H⏺ Press esc to interrupt.\r\n✻ Baked for 7s\r\n{input}");
+    assert_eq!(kinds(&[&quoted]), [] as [&str; 0]);
+}
+
+#[test]
+fn an_open_prompt_settles_while_output_above_it_continues() {
+    let temp = tempfile::tempdir().unwrap();
+    let (terminal, _stream) = terminal("claude", temp.path().into());
+    let rule = "─".repeat(80);
+    draw(
+        &terminal,
+        &format!("\x1b[2J\x1b[H⏺ Bash\r\n{rule} Do you want to proceed?\r\n Esc to cancel"),
+    );
+    let later = Instant::now() + QUIET;
+    draw(&terminal, "\x1b[H \x1b[24;1H");
+    let ready = || {
+        let mut state = terminal.state();
+        state.changed = Some(later);
+        terminal.input_ready(&state, later)
+    };
+    assert_eq!(ready(), Some(Err(NotReady::Screen(TerminalBusy::Prompt))));
+    // A reader who starts at the cursor sees the whole prompt.
+    let observed = terminal.observation(&json!({}), later).unwrap();
+    let cursor = observed["terminal_cursor"].as_str().unwrap();
+    let Position::Keyset(bytes) = terminal.output_scope.decode(cursor).unwrap() else {
+        panic!("terminal cursors are keysets");
+    };
+    let offset = u64::from_be_bytes(bytes.try_into().unwrap());
+    let (page, _) = terminal.state().page(Some(offset), 8192).unwrap();
+    let output = page["output"].as_str().unwrap();
+    assert!(output.contains("Do you want to proceed?"), "{output}");
+    // Input can answer the prompt, so what it shows has to settle again.
+    terminal.state().tracker.input_sent(later);
+    assert!(matches!(ready(), Some(Err(NotReady::Changing(_)))));
 }
 
 #[test]

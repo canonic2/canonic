@@ -855,7 +855,9 @@ terminal before you send the prompt again.
 Hub sends when the agent is waiting for input. For Claude Code, this includes
 recognized question and approval prompts by default. Set
 `agent_input.block_on_prompt: true` in the project's `hub.yml` or
-`hub.local.yml` to refuse prompt input. Hub never sends to Codex at a prompt,
+`hub.local.yml` to refuse prompt input. A message doesn't approve a tool call:
+Claude Code keeps it until you answer the approval prompt, which Hub then
+reports again. Attach to answer. Hub never sends to Codex at a prompt,
 because Enter would accept the highlighted choice. Other unavailable terminal
 states refuse with `agent_busy`, whose `state` says why:
 
@@ -868,11 +870,14 @@ states refuse with `agent_busy`, whose `state` says why:
 | `capture_paused` | Run `hub agent attach EXECUTION --resume-capture` first. |
 | `unknown` | Hub can't tell that the agent is waiting for input. Read the terminal with `agent_terminal_read`. If a turn is running, wait or leave a task note as for `working`; if the screen stays unrecognized, type into the terminal with `hub agent attach`. |
 
-Hub recognizes Claude Code's screens from the terminal output, by its
-"? for shortcuts" hint, its prompt text, its "esc to interrupt" footer and
-the terminal progress report Claude Code sets while a turn runs. If a Claude Code update changes
-that text, messages refuse with `unknown` instead of guessing; type into the
-terminal with `hub agent attach` meanwhile.
+Hub recognizes Claude Code's screens from the terminal output, by its input
+box, the "? for shortcuts" hint or permission mode below it, its prompt text,
+its spinner and "esc to interrupt" footer while a turn runs, the summary that
+ends a turn, and the terminal progress report Claude Code sets while a turn
+runs. Text you typed but didn't send also makes messages refuse, because a
+message would continue it. If a Claude Code update or setting changes what
+these screens show, the state can stay `unknown`; type into the terminal with
+`hub agent attach` meanwhile.
 
 For Codex, Hub uses the status that Codex reports to its terminal (`OSC 7501`).
 Older Codex releases don't report it, so their state stays `unknown`. The

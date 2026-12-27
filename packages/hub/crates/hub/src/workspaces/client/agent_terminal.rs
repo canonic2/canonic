@@ -799,11 +799,20 @@ impl State {
                 &self.output[observed..],
                 self.start + observed as u64,
                 before.saturating_sub(observed),
+                || Some(self.display.rendered()),
             );
         }
         let discard = self.output.len().saturating_sub(RETAINED_BYTES);
         self.output.drain(..discard);
         self.start += discard as u64;
+    }
+
+    /// Makes the latest output and input old enough to have settled.
+    #[cfg(test)]
+    fn settle(&mut self) {
+        let settled = Instant::now().checked_sub(QUIET).unwrap();
+        self.changed = Some(settled);
+        self.tracker.input_sent(settled);
     }
 
     fn reset_observation(&mut self, grace: bool) {
@@ -823,6 +832,7 @@ impl State {
             .min(self.output.len())
     }
 
+    /// The observed output and the screen it leaves, for Agent Kit to judge.
     fn input(&self, provider: Provider) -> TerminalInput<'_> {
         TerminalInput {
             provider,
@@ -831,7 +841,7 @@ impl State {
             base: self.start + self.observed_offset() as u64,
             changed: self.changed,
             delivering: self.delivering,
-            question: false,
+            rendered: provider.screen().map(|_| self.display.rendered()),
             unavailable: self.capture_unavailable(),
         }
     }
@@ -944,14 +954,7 @@ impl Terminal {
         let provider = Provider::from_id(&self.kind)?;
         provider
             .observable()
-            .then(|| self.input(state, provider).ready(now))
-    }
-
-    fn input<'a>(&self, state: &'a State, provider: Provider) -> TerminalInput<'a> {
-        TerminalInput {
-            question: self.question(state).is_some(),
-            ..state.input(provider)
-        }
+            .then(|| state.input(provider).ready(now))
     }
 
     fn cursor(&self, offset: u64) -> Result<String> {
@@ -1026,15 +1029,13 @@ impl Terminal {
         let Some(provider) = Provider::from_id(&self.kind) else {
             return Some(Screen::Unknown(NOT_OBSERVABLE));
         };
-        state
-            .input(provider)
-            .screen_with_question(now, self.question(state).as_ref())
+        state.input(provider).screen(now)
     }
 
     /// What a live terminal shows now, even while its screen is changing.
     fn shown(&self, state: &State, now: Instant) -> std::result::Result<(), TerminalBusy> {
         Provider::from_id(&self.kind).map_or(Err(TerminalBusy::Unknown), |provider| {
-            self.input(state, provider).shown(now)
+            state.input(provider).shown(now)
         })
     }
 
@@ -1069,7 +1070,12 @@ impl Terminal {
             },
             |observer| observer.frame_start(observed),
         );
-        let frame = state.start + (state.output.len() - observed.len() + frame_offset) as u64;
+        let base = state.start + state.observed_offset() as u64;
+        // What Claude Code blinks above an open dialog is no new screen.
+        let frame = state
+            .tracker
+            .dialog_start()
+            .map_or(base + frame_offset as u64, |start| start.max(base));
         let (screen, reason, excerpt) = match (state.closed, self.read_screen(&state, now)) {
             (true, _) => (None, None, None),
             _ if self.silence(&state, now).is_some() => {
@@ -1184,7 +1190,11 @@ impl Terminal {
             control::Keyboard::take(self, &mut state)
         };
         let sent = self.send(DATA, &bytes);
-        self.state().changed = Some(Instant::now());
+        {
+            let (mut state, now) = (self.state(), Instant::now());
+            state.changed = Some(now);
+            state.tracker.input_sent(now);
+        }
         drop(input);
         // A write error can leave a partial frame, so the outcome is unknown.
         sent.map_err(|_| input_outcome_unknown())?;
@@ -2673,7 +2683,7 @@ mod tests {
                 terminal: Arc::clone(&terminal),
                 _owner: owner,
             });
-        let settle = || terminal.state().changed = Instant::now().checked_sub(QUIET);
+        let settle = || terminal.state().settle();
         let refusal = |expected: &str| {
             let error = sessions.message(root, "agent", "Continue").unwrap_err();
             assert_eq!(error.code, "agent_busy", "{error:?}");
@@ -2704,6 +2714,10 @@ mod tests {
                 "delivered"
             );
             assert_eq!(read_frame(&peer).unwrap().unwrap().0, DATA);
+            // The answer has to show before the prompt takes more input, also
+            // when the terminal has been quiet for longer.
+            terminal.state().changed = Instant::now().checked_sub(QUIET);
+            refusal("output_active");
         }
         terminal.state().append(
             "claude",
@@ -2979,7 +2993,7 @@ mod tests {
         {
             let mut state = terminal.state();
             state.append("claude", b"\x1b[2K ? for shortcuts");
-            state.changed = Instant::now().checked_sub(QUIET);
+            state.settle();
         }
         sessions
             .reserve((root.into(), "agent".into()), "agent")
@@ -3048,7 +3062,7 @@ mod tests {
         let settle = |bytes: &[u8]| {
             let mut state = terminal.state();
             state.append("claude", bytes);
-            state.changed = Instant::now().checked_sub(QUIET);
+            state.settle();
         };
         settle(b"\x1b[2K\x1b[G> \r\n ? for shortcuts");
         let (wake, closed) = UnixStream::pair().unwrap();
@@ -3153,7 +3167,7 @@ mod tests {
         // its spinner redraws, distinct from a screen that shows the turn.
         state.append(
             "claude",
-            b"\x1b]9;4;3;\x07\x1b[?2026h\xe2\x9c\xb6 7\x1b[?2026l",
+            b"\x1b]9;4;3;\x07\x1b[2J\x1b[?2026h\xe2\x9c\xb6 7\x1b[?2026l",
         );
         assert_eq!(
             terminal.read_screen(&state, Instant::now()),
@@ -3554,17 +3568,19 @@ mod tests {
         };
         let mut watch = ScreenWatch::default();
         let elicitation = concat!(
-            "\x1b[?2026h",
+            "\x1b[?2026h\x1b[2J\x1b[H",
             "MCP server \u{201c}hub\u{201d} requests your input\r\n",
             "Claude Code approval \u{b7} execution 0123456789abcdef0123456789abcdef\r\n",
             "Allow \"Bash\" once?\r\n",
             "  Accept    \u{276f} Decline\r\n",
             "\u{2191}/\u{2193} to navigate \u{b7} esc to answer later\x1b[?2026l",
         );
+        let working: &[u8] =
+            b"\x1b]9;4;3;\x07\x1b[?2026h\x1b[2J\x1b[Hworking (esc to interrupt)\x1b[?2026l";
         {
             let mut state = terminal.state();
             state.append("claude", elicitation.as_bytes());
-            state.changed = Instant::now().checked_sub(QUIET);
+            state.settle();
             for screen in collect_screens(&terminal, &mut state, Instant::now()) {
                 for event in watch.update(screen) {
                     state.journal.push(event);
@@ -3577,10 +3593,7 @@ mod tests {
             );
             // User answers the prompt: Claude draws "esc to interrupt" and
             // immediately overwrites it with spinner ticks before the next poll.
-            state.append(
-                "claude",
-                b"\x1b]9;4;3;\x07\x1b[?2026hworking (esc to interrupt)\x1b[?2026l",
-            );
+            state.append("claude", working);
             state.append("claude", b"\x1b[?2026h\xe2\x9c\xb6 7\x1b[?2026l");
             for screen in collect_screens(&terminal, &mut state, Instant::now()) {
                 for event in watch.update(screen) {
@@ -3595,22 +3608,19 @@ mod tests {
             // observed Working must still resolve pending needs_input before
             // recording the Unknown screen.
             state.append("claude", elicitation.as_bytes());
-            state.changed = Instant::now().checked_sub(QUIET);
+            state.settle();
             for screen in collect_screens(&terminal, &mut state, Instant::now()) {
                 for event in watch.update(screen) {
                     state.journal.push(event);
                 }
             }
             assert!(state.journal.pending().is_some());
-            state.append(
-                "claude",
-                b"\x1b]9;4;3;\x07\x1b[?2026hworking (esc to interrupt)\x1b[?2026l",
-            );
+            state.append("claude", working);
             state.append(
                 "claude",
                 b"\x1b]9;4;0;\x07\x1b[?2026h\xe2\x9c\xbb Baked for 1m 12s\x1b[?2026l",
             );
-            state.changed = Instant::now().checked_sub(QUIET);
+            state.settle();
             let mut saw_unknown = false;
             for screen in collect_screens(&terminal, &mut state, Instant::now()) {
                 if matches!(screen, Screen::Unknown(_)) {

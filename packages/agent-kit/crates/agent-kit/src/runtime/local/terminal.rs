@@ -4,7 +4,7 @@ use crate::{
     claude::session::Conversation,
     runtime::{Input, MESSAGE_BYTES, NotReady, Provider, Result},
     terminal::{
-        AnswerKey, Question, ScreenWatch, TerminalBusy, Transition,
+        AnswerKey, Question, Rendered, ScreenWatch, TerminalBusy, Transition,
         stream::{Screen, Tracker},
         submission, terminal_invocation,
     },
@@ -127,20 +127,13 @@ impl Terminal {
 
     fn input(&self) -> Input<'_> {
         Input {
-            question: self.question().is_some(),
-            ..self.snapshot()
-        }
-    }
-
-    fn snapshot(&self) -> Input<'_> {
-        Input {
             provider: self.provider,
             tracker: &self.tracker,
             output: &self.bytes,
             base: self.base,
             changed: self.changed,
             delivering: false,
-            question: false,
+            rendered: self.display.as_ref().map(rendered),
             unavailable: None,
         }
     }
@@ -160,7 +153,9 @@ impl Terminal {
                     let before = self.bytes.len();
                     self.bytes.extend_from_slice(&block[..n]);
                     self.tracker
-                        .observe(self.provider, &self.bytes, self.base, before);
+                        .observe(self.provider, &self.bytes, self.base, before, || {
+                            self.display.as_ref().map(rendered)
+                        });
                     self.changed = Some(Instant::now());
                     self.awaiting_output = false;
                     let discard = self.bytes.len().saturating_sub(HISTORY);
@@ -198,18 +193,10 @@ impl Terminal {
     /// # Errors
     /// Returns an error on terminal closure or failed reads.
     pub fn poll(&mut self) -> Result<Option<Screen>> {
-        self.read_screen().map(|(screen, _)| screen)
-    }
-
-    fn read_screen(&mut self) -> Result<(Option<Screen>, Option<Question>)> {
         if !self.drain()? || self.awaiting_output {
-            return Ok((None, None));
+            return Ok(None);
         }
-        let question = self.question();
-        let screen = self
-            .snapshot()
-            .screen_with_question(Instant::now(), question.as_ref());
-        Ok((screen, question))
+        Ok(self.input().screen(Instant::now()))
     }
 
     /// Drain changes since the last observation, including fast status reports
@@ -230,16 +217,9 @@ impl Terminal {
     /// Latest rendered choice question. Poll first. This snapshot never authorizes input.
     #[must_use]
     pub fn question(&self) -> Option<Question> {
-        let screen = self.display.as_ref()?.screen();
-        let text = screen
-            .rows(0, screen.size().1.get())
-            .map(|mut row| {
-                row.truncate(row.trim_end().len());
-                row
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.provider.screen()?.question(&text)
+        self.provider
+            .screen()?
+            .question(&rendered(self.display.as_ref()?).text)
     }
 
     /// Submit one named choice. Only sends Enter on a settled, matching highlight.
@@ -269,7 +249,9 @@ impl Terminal {
     }
 
     fn current_question(&mut self) -> Result<Question> {
-        if let (Some(Screen::Attention { .. }), Some(shown)) = self.read_screen()? {
+        if let Some(Screen::Attention { .. }) = self.poll()?
+            && let Some(shown) = self.question()
+        {
             return Ok(shown);
         }
         Err(error(
@@ -366,10 +348,12 @@ impl Terminal {
                             return Err(io::Error::from(io::ErrorKind::TimedOut).into());
                         }
                     }
-                    if matches!(
-                        self.input().ready(Instant::now()),
-                        Err(NotReady::Screen(TerminalBusy::Prompt))
-                    ) {
+                    if self.tracker.dialog_since().is_some()
+                        || matches!(
+                            self.input().ready(Instant::now()),
+                            Err(NotReady::Screen(TerminalBusy::Prompt))
+                        )
+                    {
                         return Err(error("agent_busy", "A choice appeared during input"));
                     }
                 }
@@ -398,4 +382,15 @@ impl Terminal {
     pub fn stop(self) {
         drop(self);
     }
+}
+
+fn rendered(display: &vt100::Parser) -> Rendered {
+    let screen = display.screen();
+    let (rows, columns) = screen.size();
+    Rendered::from_rows((0..rows.get()).map(|row| {
+        (0..columns.get())
+            .filter_map(move |column| screen.cell(row, column))
+            .filter(|cell| !cell.is_wide_continuation())
+            .map(|cell| (cell.contents(), cell.dim()))
+    }))
 }

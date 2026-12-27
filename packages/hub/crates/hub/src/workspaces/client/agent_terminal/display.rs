@@ -2,6 +2,7 @@
 //! replaying its observed output through a terminal emulator.
 
 use crate::features::agents::api::TERMINAL_TAIL_MAX;
+use canonic_agent_kit::terminal::Rendered;
 use std::num::NonZeroU16;
 
 /// The most text one read returns. Escaped as JSON it still fits a frame.
@@ -51,9 +52,16 @@ impl Display {
         self.parser.process(bytes);
     }
 
-    /// The visible screen as plain text.
-    pub(super) fn screen(&self) -> String {
-        rows(self.parser.screen()).collect::<Vec<_>>().join("\n")
+    /// The visible screen, for Agent Kit to judge.
+    pub(super) fn rendered(&self) -> Rendered {
+        let screen = self.parser.screen();
+        let (rows, columns) = screen.size();
+        Rendered::from_rows((0..rows.get()).map(|row| {
+            (0..columns.get())
+                .filter_map(move |column| screen.cell(row, column))
+                .filter(|cell| !cell.is_wide_continuation())
+                .map(|cell| (cell.contents(), cell.dim()))
+        }))
     }
 
     /// The visible screen, or its last `tail` lines continued into the

@@ -1,4 +1,4 @@
-use super::super::{Arc, Journal, PathBuf, QUIET, State, UnixStream};
+use super::super::{Arc, Journal, PathBuf, State, UnixStream};
 use super::*;
 use crate::features::agents::milestones::Source;
 use std::{cell::RefCell, sync::Mutex};
@@ -31,7 +31,7 @@ fn terminal(kind: &str, observable: bool) -> (Terminal, UnixStream) {
 fn show(terminal: &Terminal, screen: &str) {
     let mut state = terminal.state();
     state.append(&terminal.kind, screen.as_bytes());
-    state.changed = Instant::now().checked_sub(QUIET);
+    state.settle();
 }
 
 /// A report made after anything the test did before it.

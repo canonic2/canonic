@@ -1,7 +1,9 @@
 //! Claude Code screen classification and input encoding.
+mod layout;
 mod question;
 
-use super::{Question, TerminalBusy as Busy, TerminalScreen};
+use super::{Layout, Question, Rendered, TerminalBusy as Busy, TerminalScreen};
+pub use layout::layout;
 pub use question::question;
 
 pub struct ClaudeScreen;
@@ -38,6 +40,10 @@ impl TerminalScreen for ClaudeScreen {
     fn question(&self, screen: &str) -> Option<Question> {
         question(screen)
     }
+
+    fn layout(&self, screen: &Rendered) -> Option<Layout> {
+        layout(screen)
+    }
 }
 
 /// Controls Claude Code shows only while asking the user to choose or
@@ -47,6 +53,7 @@ impl TerminalScreen for ClaudeScreen {
 const PROMPT_MARKERS: &[&str] = &[
     "esc to cancel",
     "esc to answer later",
+    "esc to decline",
     "enter to confirm",
     "enter to select",
     "(y/n)",
@@ -61,6 +68,8 @@ const WORKING_MARKERS: &[&str] = &["esc to interrupt"];
 /// as "auto mode on (shift+tab to cycle)", in any other. A running turn adds
 /// "esc to interrupt" to that mode line, which is checked first.
 const IDLE_MARKERS: &[&str] = &["? for shortcuts", "shift+tab to cycle"];
+/// The glyphs the spinner of a running turn cycles through.
+const SPINNERS: [char; 6] = ['✶', '✻', '✽', '✢', '✳', '·'];
 
 fn is_elicitation(text: &str) -> bool {
     text.contains("esc to answer later")
@@ -76,7 +85,6 @@ fn is_working_frame(text: &str) -> bool {
 
 /// The trimmed text after a leading spinner glyph, if `text` starts with one.
 fn after_spinner(text: &str) -> Option<&str> {
-    const SPINNERS: [char; 6] = ['✶', '✻', '✽', '✢', '✳', '·'];
     Some(text.trim().strip_prefix(SPINNERS)?.trim())
 }
 
@@ -104,7 +112,9 @@ fn is_spinner_tick(text: &str) -> bool {
 /// Judges the latest screen update in `output`, the terminal's recent bytes.
 /// A new turn is allowed only when that update positively shows the idle
 /// input prompt and nothing that asks for a decision or shows a running turn.
-/// Anything else, including output the caller cannot recognize, refuses.
+/// Anything else, including output the caller cannot recognize, refuses. An
+/// update leaves out what did not change, so prefer [`TerminalScreen::shown`]
+/// where the caller renders the terminal's screen.
 ///
 /// `running` is the terminal's latest [`progress`] report. Claude Code
 /// 2.1.339 redraws only the spinner cell on each tick of a running turn, so
@@ -173,7 +183,9 @@ const PROGRESS_REPORT_MAX: usize = PROGRESS_REPORT.len() + 7;
 /// where a terminal UI starts redrawing; otherwise 4 KiB before the end.
 /// Claude Code 2.1.337 opens every redraw with a synchronized update and
 /// rarely erases, so without it a finished turn's frame would still hold the
-/// running turn's "esc to interrupt".
+/// running turn's "esc to interrupt". On a terminal it does not know to
+/// support those, 2.1.358 opens every redraw by moving the cursor to the top
+/// left instead.
 ///
 /// Updates that draw no visible text, such as a cursor move or an erase of
 /// the footer's right side after a turn, are passed over to the update
@@ -185,7 +197,8 @@ pub fn frame_start(output: &[u8]) -> usize {
     const LINE_ERASE: &[u8] = b"\x1b[2K";
     const SYNC_START: &[u8] = b"\x1b[?2026h";
     const SYNC_END: &[u8] = b"\x1b[?2026l";
-    const REDRAWS: [&[u8]; 3] = [LINE_ERASE, b"\x1b[2J", SYNC_START];
+    const HOME: &[u8] = b"\x1b[H";
+    const REDRAWS: [&[u8]; 4] = [LINE_ERASE, b"\x1b[2J", SYNC_START, HOME];
     let offset = output.len().saturating_sub(16 * 1024);
     let mut end = output.len();
     let mut start = None;
@@ -197,9 +210,9 @@ pub fn frame_start(output: &[u8]) -> usize {
         })
         .max_by_key(|(index, _)| *index)
     {
-        // A line erase inside a synchronized update is part of that frame,
-        // not a separate screen redraw; keep the whole synchronized update.
-        let (index, length) = if &output[index..index + length] == LINE_ERASE
+        // A line erase or a move to the top left inside a synchronized update
+        // is part of that frame, not a separate redraw; keep the whole update.
+        let (index, length) = if [LINE_ERASE, HOME].contains(&&output[index..index + length])
             && let Some(sync) =
                 memchr::memmem::rfind(&output[offset..index], SYNC_START).map(|pos| offset + pos)
             && memchr::memmem::rfind(&output[sync + SYNC_START.len()..index], SYNC_END).is_none()
@@ -390,6 +403,31 @@ mod tests {
         );
         // A running report never hides a prompt.
         assert_eq!(input_ready(PERMISSION, true), Err(Busy::Prompt));
+    }
+
+    #[test]
+    fn claude_code_2_1_358_updates_open_at_the_top_left() {
+        // As Claude Code 2.1.358 drew a turn full screen on a terminal it
+        // does not know: no synchronized updates, erases or progress reports.
+        let started = "\x1b[H\r\x1b[18B\x1b[38;2;215;119;87m\u{273d}\r\x1b[3B\x1b[38;2;168;168;168m\u{276f} \r\x1b[41C\x1b[2Besc to interrupt \u{b7} \u{2190} for agents\x1b[39m\x1b[24;1H\x1b[22;3H";
+        let tick = "\x1b[H\r\x1b[18B\x1b[38;2;215;119;87m\u{2736}\x1b[39m\x1b[24;1H\x1b[22;3H";
+        let ended = "\x1b[H\r\x1b[4C\x1b[11Bsecond\x1b[12Gpoint\r\x1b[2B\u{273b}\x1b[3GBaked for 7s \u{b7} done 2:28 PM\r\x1b[8B\u{276f} \r\x1b[41C\x1b[2B\u{2190} for agents\x1b[K\x1b[24;1H\x1b[22;3H\x1b]0;\u{2733} Claude Code\x07";
+        let erased = "\x1b[H\r\x1b[38C\x1b[23B\x1b[K\x1b[24;1H\x1b[22;3H";
+        let running = format!("\x1b[2J{started}");
+        assert_eq!(input_ready(running.as_bytes(), false), Err(Busy::Working));
+        let running = format!("{running}{tick}");
+        assert_eq!(input_ready(running.as_bytes(), false), Err(Busy::Running));
+        // Neither the last update nor the erase after it draws the unchanged
+        // mode line, and the running turn's footer is no longer theirs.
+        for finished in [
+            format!("{running}{ended}"),
+            format!("{running}{ended}{erased}"),
+        ] {
+            assert_eq!(input_ready(finished.as_bytes(), false), Err(Busy::Unknown));
+        }
+        // Inside a synchronized update the move belongs to that frame.
+        let synchronized = format!("\x1b[?2026h\u{276f} \r\n? for shortcuts{tick}\x1b[?2026l");
+        assert_eq!(frame_start(synchronized.as_bytes()), "\x1b[?2026h".len());
     }
 
     #[test]

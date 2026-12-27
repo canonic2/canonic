@@ -1,6 +1,6 @@
 //! Incremental observation of a retained terminal buffer. Callers control
 //! capture and must reset at private attachment boundaries.
-use super::{Observation, Provider, TerminalBusy, codex};
+use super::{Layout, Observation, Provider, Rendered, TerminalBusy, codex};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -32,6 +32,15 @@ pub enum Screen {
     Unknown(&'static str),
 }
 
+/// The dialog open on a rendered screen.
+struct Dialog {
+    text: String,
+    /// When the text last changed or took input.
+    since: Instant,
+    /// Absolute offset of the update that opened it.
+    start: u64,
+}
+
 /// Remembers provider progress across chunks and bounded buffer eviction.
 #[derive(Default)]
 pub struct Tracker {
@@ -42,6 +51,7 @@ pub struct Tracker {
     /// showed a running turn (`Busy::Working`), so fast spinner ticks never
     /// hide a transition that resolves a pending prompt or marks a turn.
     claude_worked: bool,
+    dialog: Option<Dialog>,
     /// Latest Codex OSC 7501 status report; outlives the retained bytes during
     /// a long turn and clears on private attachment or `state=clear`.
     codex_status: Option<codex::Status>,
@@ -91,6 +101,23 @@ impl Tracker {
     pub fn interrupt_sent(&mut self, output_end: u64, at: Instant) {
         self.interrupt = Some((output_end, at));
     }
+    /// Record input sent to the terminal. It can answer the open dialog, which
+    /// then has to settle again.
+    pub fn input_sent(&mut self, at: Instant) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.since = at;
+        }
+    }
+    /// When the open dialog last changed or took input.
+    #[must_use]
+    pub fn dialog_since(&self) -> Option<Instant> {
+        self.dialog.as_ref().map(|dialog| dialog.since)
+    }
+    /// Absolute offset of the update that opened the dialog on screen.
+    #[must_use]
+    pub fn dialog_start(&self) -> Option<u64> {
+        self.dialog.as_ref().map(|dialog| dialog.start)
+    }
     /// Absolute offset after the last Codex status report, to tell a report
     /// that follows some event from the one before it.
     #[must_use]
@@ -103,8 +130,16 @@ impl Tracker {
         usize::try_from(self.codex_frame.saturating_sub(base)).unwrap_or(usize::MAX)
     }
     /// Pass only observed bytes, their absolute base offset, and the number
-    /// of bytes already present before the latest append.
-    pub fn observe(&mut self, provider: Provider, output: &[u8], base: u64, before: usize) {
+    /// of bytes already present before the latest append. `rendered` gives the
+    /// screen they leave, or `None` when the caller doesn't render it.
+    pub fn observe(
+        &mut self,
+        provider: Provider,
+        output: &[u8],
+        base: u64,
+        before: usize,
+        rendered: impl FnOnce() -> Option<Rendered>,
+    ) {
         let before = before.min(output.len());
         // Rescan the observed bytes that could start a report split across
         // the chunk boundary.
@@ -113,15 +148,29 @@ impl Tracker {
             if let Some(running) = observer.progress(&output[start..]) {
                 self.running = running;
             }
+            let screen = rendered();
+            match screen.as_ref().and_then(|screen| observer.layout(screen)) {
+                Some(Layout::Dialog(text)) => match &mut self.dialog {
+                    Some(dialog) if dialog.text == text => {}
+                    Some(dialog) => {
+                        dialog.text = text;
+                        dialog.since = Instant::now();
+                    }
+                    None => {
+                        self.dialog = Some(Dialog {
+                            text,
+                            since: Instant::now(),
+                            start: base + observer.frame_start(output) as u64,
+                        });
+                    }
+                },
+                _ => self.dialog = None,
+            }
             // Once a poll interval has seen a working frame, later chunks
             // cannot unset it, so skip reparsing the frame on every chunk.
-            if !self.claude_worked
-                && matches!(
-                    observer.input_ready(output, self.running),
-                    Err(TerminalBusy::Working)
-                )
-            {
-                self.claude_worked = true;
+            if !self.claude_worked {
+                self.claude_worked = observer.shown(output, self.running, screen.as_ref())
+                    == Err(TerminalBusy::Working);
             }
         } else if matches!(provider.integration().observation, Observation::Codex) {
             let start = before.saturating_sub(codex::STATUS_REPORT_MAX);
