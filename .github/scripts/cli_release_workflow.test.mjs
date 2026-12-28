@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 const workflow = fs.readFileSync(new URL('../workflows/cd-cli-release.yml', import.meta.url), 'utf8');
@@ -26,11 +28,62 @@ test('promotion fetches the qualified source before checking its identity', () =
   assert.ok(fetch >= 0 && fetch < verify);
 });
 
-test('website continuation requires a successful release without implicit skip propagation', () => {
-  const release = fs.readFileSync(new URL('../workflows/cd-testrun.yml', import.meta.url), 'utf8');
-  const website = release.slice(release.indexOf('\n  website:\n'));
-  assert.match(website, /!cancelled\(\)/);
-  assert.match(website, /needs\.release\.result == 'success'/);
+test('all public CLI workflows delegate candidate and publication to the same job', () => {
+  for (const product of ['hub', 'shield', 'testrun']) {
+    const release = fs.readFileSync(new URL(`../workflows/cd-${product}.yml`, import.meta.url), 'utf8');
+    assert.deepEqual([...release.split('\njobs:\n')[1].matchAll(/^  ([\w-]+):/gm)].map(m => m[1]), ['release']);
+    assert.match(release, /uses: \.\/\.github\/workflows\/cd-cli-release\.yml/);
+    assert.ok(release.includes('product: ' + product));
+    assert.ok(release.includes("inputs.candidate_run && 'publish' || 'candidate'"));
+    assert.ok(release.includes('candidate_run: ${{ inputs.candidate_run }}'));
+  }
+});
+
+test('promotion uses the verified CI run for both downloads and the receipt comparison', () => {
+  const promote = workflow.slice(workflow.indexOf('\n  promote:\n'), workflow.indexOf('\n  build-linux:\n'));
+  assert.equal(promote.match(/run-id: \$\{\{ needs\.preflight\.outputs\.ci_run \}\}/g)?.length, 2);
+  assert.match(promote, /CI_RUN: \$\{\{ needs\.preflight\.outputs\.ci_run \}\}/);
+});
+
+test('only a successful main qualification for the requested commit supplies release inputs', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-preflight-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const output = path.join(directory, 'output');
+  const preflight = fs.readFileSync(new URL('../workflows/cd-preflight.yml', import.meta.url), 'utf8');
+  const script = preflight.split('        run: |\n')[1];
+  const commit = 'a'.repeat(40);
+  const run = { path: '.github/workflows/ci-testrun.yml', head_sha: commit, head_branch: 'main',
+    head_repository: { full_name: 'canonic2/canonic' }, event: 'workflow_dispatch', status: 'completed', conclusion: 'success' };
+  const jobs = ['Test / Linux', 'Test / macOS', 'Test / Windows x64', 'Test / Windows ARM64',
+    'Release scripts / Test', 'Release qualification'].map(name => ({ name, conclusion: 'success' }));
+  const check = (override = {}, results = jobs, id = '77') => {
+    fs.writeFileSync(output, '');
+    const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', `
+      gh() {
+        case "$*" in
+          *compare/*) echo identical ;;
+          *workflows/ci-testrun.yml/runs*) echo "$RUN" ;;
+          "run view 77 "*) echo "$JOBS" ;;
+          *) exit 1 ;;
+        esac
+      }
+      ${script}`], { encoding: 'utf8', env: {
+      PATH: process.env.PATH, GITHUB_REPOSITORY: 'canonic2/canonic', GITHUB_REF: 'refs/heads/main',
+      RELEASE_COMMIT: commit, PRODUCT: 'testrun', GITHUB_SHA: commit, GITHUB_OUTPUT: output,
+      RUN: JSON.stringify({ workflow_runs: id ? [{ id, ...run, ...override }] : [] }),
+      JOBS: JSON.stringify({ jobs: results }),
+    } });
+    return { ...result, output: fs.readFileSync(output, 'utf8') };
+  };
+  const passed = check();
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.output, /^ci_run=77$/m);
+  for (const failed of [check({ head_sha: 'b'.repeat(40) }), check({ event: 'push' }),
+    check({ head_branch: 'other' }), check({ head_repository: { full_name: 'fork/canonic' } }),
+    check({ conclusion: 'failure' }), check({}, jobs.slice(0, -1)), check({}, jobs, '')]) {
+    assert.notEqual(failed.status, 0);
+    assert.doesNotMatch(failed.output, /ci_run=/);
+  }
 });
 
 test('macOS release jobs use clean NoMac VMs and retain Intel execution and protected signing', () => {
@@ -78,8 +131,9 @@ test('release writes use a repository-scoped App token with workflow permission'
 
 test('App credentials are confined to admitted publication in its protected environment', () => {
   assert.match(publish, /needs\.admit-candidate\.result == 'success'/);
-  assert.match(publish, /inputs\.product == 'testrun' && needs\.sign-linux\.result == 'success'/);
-  assert.match(publish, /needs\.smoke-windows\.result == 'success' && needs\.notarize-wait\.result == 'success'/);
+  assert.match(publish, /needs: admit-candidate\n/);
+  assert.doesNotMatch(publish, /inputs\.product ==|github\.run_id/);
+  assert.match(beforePublish, /admit-candidate:\n.*"hub","shield","testrun"/);
   assert.match(publish, /environment: github-release/);
   assert.match(publish, /permissions:\n\s+actions: read\n\s+contents: read/);
   assert.doesNotMatch(beforePublish, /RELEASE_APP_|release-token\.outputs\.token/);
@@ -95,7 +149,7 @@ test('configuration fails early and artifact downloads retain the built-in read 
   assert.match(publish, /\$\{RELEASE_APP_CLIENT_ID:\?Set RELEASE_APP_CLIENT_ID/);
   assert.match(publish, /\$\{RELEASE_APP_PRIVATE_KEY:\?Set RELEASE_APP_PRIVATE_KEY/);
   assert.match(publish.slice(build, mint), /cargo build --locked --package xtask/);
-  assert.match(publish.slice(download, mint), /run-id: \$\{\{ inputs\.candidate_run \|\| github\.run_id \}\}/);
+  assert.match(publish.slice(download, mint), /run-id: \$\{\{ inputs\.candidate_run \}\}/);
   assert.match(publish.slice(download, mint), /github-token: \$\{\{ github\.token \}\}/);
   assert.match(publish, /cargo xtask release "\$RELEASE_VERSION" --artifacts .* --commit "\$RELEASE_COMMIT"/);
 });

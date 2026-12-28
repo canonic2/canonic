@@ -15,16 +15,11 @@ on:
         description: Full SHA of the prepared public main commit
         required: true
         type: string
-      ci_run:
-        description: Full CI run to promote for Testrun
-        type: string
       candidate_run:
         description: Successful candidate run to publish; empty builds a new signed candidate
         default: ''
         type: string
 
-# Testrun promotes a Full CI run through publication. Hub and Shield use
-# separate signed candidate and publication dispatches.
 permissions:
   contents: read
 
@@ -51,7 +46,6 @@ jobs:
     with:
       product: ${{ inputs.product }}
       commit: ${{ inputs.commit }}
-      ci_run: ${{ inputs.ci_run }}
 
   promote:
     needs: preflight
@@ -75,20 +69,25 @@ jobs:
           package-manager-cache: false
       - name: Fetch the qualified source identity
         run: git fetch --no-tags --depth=1 origin "$RELEASE_COMMIT"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - id: qualification
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          run-id: ${{ inputs.ci_run }}
+          run-id: ${{ needs.preflight.outputs.ci_run }}
           github-token: ${{ github.token }}
           name: qualification
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - id: archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          run-id: ${{ inputs.ci_run }}
+          run-id: ${{ needs.preflight.outputs.ci_run }}
           github-token: ${{ github.token }}
           pattern: qualified-*
           path: inputs
+      - name: Explain how to recover unavailable CI artifacts
+        if: failure() && (steps.qualification.outcome == 'failure' || steps.archives.outcome == 'failure')
+        run: echo '::error::If the qualification artifacts expired, dispatch fresh CI on main and run candidate with --new for the newly qualified commit.'
       - name: Match all bytes and release tooling before signing
         env:
-          CI_RUN: ${{ inputs.ci_run }}
+          CI_RUN: ${{ needs.preflight.outputs.ci_run }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: node .github/scripts/testrun-qualification.mjs promote
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -614,7 +613,7 @@ jobs:
           retention-days: 14
 
   admit-candidate:
-    if: inputs.candidate_run != '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield"]'), inputs.product)
+    if: inputs.candidate_run != '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield","testrun"]'), inputs.product)
     name: Check candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -637,12 +636,10 @@ jobs:
           --commit "$RELEASE_COMMIT" --run "$RELEASE_CANDIDATE" --head "$GITHUB_SHA"
 
   publish:
-    needs: [admit-candidate, sign-linux, smoke-windows, notarize-wait]
+    needs: admit-candidate
     if: >-
       github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' && !cancelled() && (needs.admit-candidate.result == 'success' ||
-      (inputs.product == 'testrun' && needs.sign-linux.result == 'success' &&
-       needs.smoke-windows.result == 'success' && needs.notarize-wait.result == 'success'))
+      github.ref == 'refs/heads/main' && needs.admit-candidate.result == 'success'
     name: Publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -670,7 +667,7 @@ jobs:
         with:
           pattern: ${{ inputs.product }}-*
           path: release-output
-          run-id: ${{ inputs.candidate_run || github.run_id }}
+          run-id: ${{ inputs.candidate_run }}
           github-token: ${{ github.token }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
