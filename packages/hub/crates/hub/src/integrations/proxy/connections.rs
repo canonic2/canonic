@@ -58,6 +58,7 @@ impl Connections {
             grant: get("grant"),
             grant_revision: args["grant_revision"].as_u64(),
             edge_ca: get("edge_ca").map(PathBuf::from),
+            private_config: None,
         };
         let client = open(&selection.controller)?;
         let root = format!("/api/v1/projects/{}/proxy", id(&selection.remote_project)?);

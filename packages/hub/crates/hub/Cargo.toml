@@ -60,6 +60,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 [target.'cfg(unix)'.dependencies]
 # Only the Unix proxy connector speaks the proxy protocol.
 canonic-hub-proxy-protocol.workspace = true
+httparse = "1"
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
 nix = { version = "0.32", features = ["fs", "signal", "process", "term", "user", "socket", "poll", "event"] }
 signal-hook = "0.4"

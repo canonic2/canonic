@@ -1,6 +1,8 @@
 //! Outbound relay for one explicitly selected workspace and set of named routes.
 
+mod private;
 mod transport;
+pub(super) use private::Private;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use canonic_hub_proxy_protocol::{
@@ -47,10 +49,14 @@ struct Arguments {
     root_ca: Option<PathBuf>,
 }
 
-struct Connector {
+struct Workspace {
     state: PathBuf,
     services: Vec<String>,
     attachment: Attachment,
+}
+
+struct Connector {
+    local: Workspace,
     edge: Agent,
     origin: String,
     credential: header::HeaderValue,
@@ -66,7 +72,20 @@ pub(super) struct Registration {
     pub(super) root_ca: Option<PathBuf>,
 }
 
-pub(super) fn connect(registration: Registration, token: zeroize::Zeroizing<String>) -> Result<()> {
+pub(super) fn connect(
+    registration: Registration,
+    token: zeroize::Zeroizing<String>,
+    private: Option<Private>,
+) -> Result<()> {
+    if let Some(private) = private {
+        let (local, credential) = registration.prepare(&token)?;
+        return private.run(
+            &local,
+            &registration.edge,
+            registration.root_ca.as_deref(),
+            credential,
+        );
+    }
     let connector = Connector::registered(registration, &token)?;
     drop(token);
     connector.run()
@@ -115,16 +134,18 @@ impl Connector {
             &token,
         )
     }
+}
 
-    fn registered(registration: Registration, token: &str) -> Result<Self> {
-        let authority = registration
+impl Registration {
+    fn prepare<'a>(&self, token: &'a str) -> Result<(Workspace, &'a str)> {
+        let authority = self
             .edge
             .authority()
             .context("select an HTTPS edge origin")?;
         ensure!(
-            registration.edge.scheme_str() == Some("https")
-                && registration.edge.path() == "/"
-                && registration.edge.query().is_none()
+            self.edge.scheme_str() == Some("https")
+                && self.edge.path() == "/"
+                && self.edge.query().is_none()
                 && !authority.as_str().contains('@'),
             "select an HTTPS edge origin"
         );
@@ -134,6 +155,32 @@ impl Connector {
                 && trimmed.bytes().all(|byte| byte.is_ascii_graphic()),
             "invalid connector credential"
         );
+        let mut random = [0; 16];
+        getrandom::fill(&mut random)
+            .map_err(|_| anyhow::anyhow!("cannot create connector session"))?;
+        Ok((
+            Workspace {
+                state: self.state.clone(),
+                services: self.services.clone(),
+                attachment: Attachment {
+                    project_id: self.project_id.clone(),
+                    workspace_id: self.workspace_id.clone(),
+                    grant_id: self.grant_id.clone(),
+                    session_id: format!("{:032x}", u128::from_be_bytes(random)),
+                },
+            },
+            trimmed,
+        ))
+    }
+}
+
+impl Connector {
+    fn registered(registration: Registration, token: &str) -> Result<Self> {
+        let (local, trimmed) = registration.prepare(token)?;
+        let authority = registration
+            .edge
+            .authority()
+            .context("missing edge origin")?;
         let bearer = zeroize::Zeroizing::new(format!("Bearer {trimmed}"));
         let mut credential = header::HeaderValue::from_str(&bearer)?;
         credential.set_sensitive(true);
@@ -144,18 +191,8 @@ impl Connector {
             )?)
             .build()
             .new_agent();
-        let mut random = [0; 16];
-        getrandom::fill(&mut random)
-            .map_err(|_| anyhow::anyhow!("cannot create connector session"))?;
         Ok(Self {
-            state: registration.state,
-            services: registration.services,
-            attachment: Attachment {
-                project_id: registration.project_id,
-                workspace_id: registration.workspace_id,
-                grant_id: registration.grant_id,
-                session_id: format!("{:032x}", u128::from_be_bytes(random)),
-            },
+            local,
             edge,
             origin: format!("https://{authority}"),
             credential,
@@ -168,14 +205,18 @@ impl Connector {
 
     fn run_until(&self, stopped: impl Fn() -> bool) -> Result<()> {
         while !stopped() {
-            let ready = self.workspace_routes().map_or_else(Vec::new, |routes| {
-                self.services
-                    .iter()
-                    .filter(|service| route_binding(&routes, service).is_some())
-                    .cloned()
-                    .collect()
-            });
-            let poll = Poll::new(&self.attachment, ready);
+            let ready = self
+                .local
+                .workspace_routes()
+                .map_or_else(Vec::new, |routes| {
+                    self.local
+                        .services
+                        .iter()
+                        .filter(|service| route_binding(&routes, service).is_some())
+                        .cloned()
+                        .collect()
+                });
+            let poll = Poll::new(&self.local.attachment, ready);
             let Some(mut response) = self.post(protocol::POLL_PATH, &poll)? else {
                 continue;
             };
@@ -197,9 +238,9 @@ impl Connector {
                     };
                     let delivery: Delivery = serde_json::from_slice(&payload)
                         .map_err(|_| anyhow::anyhow!("invalid edge delivery"))?;
-                    let outcome = self.deliver(&delivery);
+                    let outcome = self.local.deliver(&delivery);
                     let completion = Completion {
-                        attachment: self.attachment.clone(),
+                        attachment: self.local.attachment.clone(),
                         id: delivery.id,
                         outcome,
                     };
@@ -237,7 +278,9 @@ impl Connector {
             }
         }
     }
+}
 
+impl Workspace {
     fn deliver(&self, delivery: &Delivery) -> Outcome {
         if !self.services.contains(&delivery.service)
             || delivery.id.is_empty()

@@ -9,6 +9,19 @@ mod task_context;
 /// Bounds every wait for the server.
 const WAIT: Duration = Duration::from_secs(30);
 
+#[cfg(unix)]
+#[test]
+fn mcp_proxy_connect_requires_private_configuration_for_hosted_delivery() {
+    let project = tempfile::tempdir().unwrap();
+    let mut client = Client::start(&project.path().join("state"), project.path(), json!({}));
+    let reply = client.call(
+        "proxy_connect",
+        json!({"remote_project":"acme","workspace":"demo","services":["events"]}),
+    );
+    assert_eq!(reply["error"]["code"], "private_config_required", "{reply}");
+    assert!(client.close().success());
+}
+
 #[test]
 fn mcp_report_list_accepts_whole_json_numbers_and_refuses_overflow() {
     let project = tempfile::tempdir().unwrap();
