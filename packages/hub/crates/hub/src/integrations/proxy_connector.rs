@@ -122,7 +122,7 @@ impl Connector {
         let workspace_id = workspaces::select_id(&location.state, Some(&args.workspace))?;
         let token = zeroize::Zeroizing::new(std::fs::read_to_string(args.token_file)?);
         Self::registered(
-            Registration {
+            &Registration {
                 state: location.state,
                 workspace_id,
                 edge: args.edge,

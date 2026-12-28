@@ -219,7 +219,8 @@ impl Private {
                 }
                 Err(error)
                     if !error.downcast_ref::<io::Error>().is_some_and(|e| {
-                        !e.get_ref().is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>)
+                        !e.get_ref()
+                            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>)
                     }) =>
                 {
                     return Err(error);
