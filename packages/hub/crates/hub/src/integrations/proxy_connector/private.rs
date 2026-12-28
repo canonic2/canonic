@@ -219,7 +219,7 @@ impl Private {
                 }
                 Err(error)
                     if !error.downcast_ref::<io::Error>().is_some_and(|e| {
-                        !e.get_ref().is_some_and(|cause| cause.is::<rustls::Error>())
+                        !e.get_ref().is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>)
                     }) =>
                 {
                     return Err(error);
@@ -236,7 +236,7 @@ impl Private {
         connector: &Workspace,
         stream: &mut StreamOwned<ClientConnection, Transport>,
     ) -> Result<()> {
-        let mut tls = StreamOwned::new(ServerConnection::new(self.identity.clone())?, stream);
+        let mut tls = StreamOwned::new(ServerConnection::new(self.identity.clone())?, &mut *stream);
         tls.conn.complete_io(&mut tls.sock)?;
         ensure!(
             tls.conn

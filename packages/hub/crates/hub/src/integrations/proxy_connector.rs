@@ -86,7 +86,7 @@ pub(super) fn connect(
             credential,
         );
     }
-    let connector = Connector::registered(registration, &token)?;
+    let connector = Connector::registered(&registration, &token)?;
     drop(token);
     connector.run()
 }
@@ -96,7 +96,7 @@ pub(super) fn connect_until(
     token: zeroize::Zeroizing<String>,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
-    let connector = Connector::registered(registration, &token)?;
+    let connector = Connector::registered(&registration, &token)?;
     drop(token);
     connector.run_until(|| stop.load(std::sync::atomic::Ordering::Acquire))
 }
@@ -175,7 +175,7 @@ impl Registration {
 }
 
 impl Connector {
-    fn registered(registration: Registration, token: &str) -> Result<Self> {
+    fn registered(registration: &Registration, token: &str) -> Result<Self> {
         let (local, trimmed) = registration.prepare(token)?;
         let authority = registration
             .edge

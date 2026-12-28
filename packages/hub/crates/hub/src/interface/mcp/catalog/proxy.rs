@@ -141,7 +141,7 @@ fn connections() -> [Tool; 2] {
     [
         tool(
             "proxy_connect",
-            "Connect an explicit local workspace to a self-hosted HTTP relay until proxy_disconnect or MCP connection close. For hosted private delivery, use hub proxy connect --private-config FILE in a terminal.",
+            "Connect an explicit local workspace to a self-hosted HTTP relay until proxy_disconnect or MCP connection close. Hosted private delivery requires the terminal command hub proxy connect --private-config FILE.",
             &[
                 (
                     "controller",

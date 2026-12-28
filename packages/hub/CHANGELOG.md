@@ -4,6 +4,7 @@
 
 - Breaking change: hosted Hub Proxy connectors now require a customer controlled HTTPS hostname, a local certificate and key, and one explicitly selected service. The foreground Unix CLI terminates sender TLS in the local Hub process. Hosted MCP connector setup asks the user to use this CLI. Existing hosted proxy connections need migration and a matching edge deployment before use.
 - Breaking change: move each personal `mcp.<id>` override from `.hub/local/config.yml` into `.hub/local/mcp/<id>.yml` with `schema_version: 1`. Hub setup now presents source and target details, groups MCP servers that need the same access review, and reports invalid project tool approvals consistently.
+- Improve setup previews by showing inherited values and each agent's overrides, and let users edit one personal MCP server at a time.
 
 ## 0.95.0
 
