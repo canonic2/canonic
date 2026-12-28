@@ -224,7 +224,7 @@ impl Unfinished {
             .filter(|(_, seen)| {
                 **seen == observation || observation == Observation::Changed && seen.conflicts()
             })
-            .map(|(effect, _)| json!({"destination": effect.destination, "alias": effect.alias}));
+            .map(|(effect, _)| json!({"destination": effect.destination, "alias": super::reported_alias(&effect.key, &effect.alias)}));
         source.chain(entries).collect()
     }
 

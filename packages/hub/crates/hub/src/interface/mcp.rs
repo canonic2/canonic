@@ -93,6 +93,13 @@ pub(crate) fn serve(cli: &Cli, check: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let catalog = match tool_approvals::apply(catalog, cli) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            eprintln!("hub mcp serve: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     if check {
         let names: Vec<&str> = catalog
             .tools()
@@ -107,13 +114,6 @@ pub(crate) fn serve(cli: &Cli, check: bool) -> ExitCode {
     }
     let protocol = protocol.expect("serving protects protocol descriptors");
     let mut server = server.expect("serving created a server");
-    let catalog = match tool_approvals::apply(catalog, cli) {
-        Ok(catalog) => catalog,
-        Err(error) => {
-            eprintln!("hub mcp serve: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
     server.reviews_off = catalog
         .tools()
         .iter()

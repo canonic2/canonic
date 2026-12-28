@@ -191,6 +191,8 @@ pub(crate) struct Plan {
     servers_skipped: Vec<SkippedServer>,
     notes: Vec<ReviewNote>,
     permission_notices: BTreeSet<String>,
+    /// Server ID to the scope of the default grant in the full inventory.
+    whole_allowances: BTreeMap<String, String>,
     named_allowances: BTreeMap<String, usize>,
     /// Who applies the allowances: the agents' own settings, or Shield.
     authority: super::model::Authority,
@@ -249,6 +251,7 @@ impl Plan {
             &self.rows,
             &self.servers_skipped,
             &self.permission_notices,
+            &self.whole_allowances,
             &self.named_allowances,
             &self.extra,
         );
@@ -452,14 +455,13 @@ fn needs_project_bridge(effective: &Effective) -> bool {
     })
 }
 
-/// Review notes naming each published server whose agents run every tool
-/// without asking, so the confirmation shows that scope. It is the same scope
-/// whether Hub writes the approval or hands it to Shield.
+/// Describe the scope of a default Allow without promising the outcome of
+/// a call Shield still has to evaluate.
 fn whole_server_approvals(
     effective: &Effective,
     selection: &Selection,
     skipped: &[SkippedServer],
-) -> Vec<ReviewNote> {
+) -> BTreeMap<String, String> {
     use super::{
         model::{Authority, DefaultDecision},
         resolve::Activation,
@@ -483,12 +485,14 @@ fn whole_server_approvals(
             (!hosts.is_empty()).then(|| {
                 let all = server.permissions.tools.values().all(|tool| tool.value == super::model::Decision::Allow)
                     && server.exposure.value.tools.is_none();
-                let message = if all {
-                    format!("{}: {} run every tool without asking, including tools the server adds later (`permissions.default: allow`)", server.id, hosts.join(", "))
-                } else {
-                    format!("{}: {} default to Allow with exact tool exceptions or an exposure limit", server.id, hosts.join(", "))
+                let agents = hosts.join(", ");
+                let scope = match (effective.authority.requested, all) {
+                    (Authority::Shield, true) => format!("Hub allows all current and future tools for {agents}. Shield can still ask or deny each call."),
+                    (Authority::Shield, false) => format!("Hub allows tools by default for {agents}, with tool exceptions or exposure limits. Shield can still ask or deny each call."),
+                    (Authority::Hub, true) => format!("{agents} run every tool without asking, including tools the server adds later (`permissions.default: allow`)"),
+                    (Authority::Hub, false) => format!("{agents} default to Allow with exact tool exceptions or an exposure limit"),
                 };
-                ReviewNote::entries(message, [server.id.clone()])
+                (server.id.clone(), scope)
             })
         })
         .collect()
@@ -1408,7 +1412,11 @@ fn prepare(
             action,
             server: server.to_owned(),
             destination: key.destination.clone(),
-            alias: key.alias.clone(),
+            alias: if item.is_some_and(|item| item.review.is_none()) {
+                key.alias.clone()
+            } else {
+                reported_alias(&key.key, &key.alias).to_owned()
+            },
             surfaces: item.map_or_else(
                 || receipt.map_or_default(|r| r.surfaces.clone()),
                 |item| item.surfaces.clone(),
@@ -1662,6 +1670,7 @@ fn prepare(
         notes.push(ReviewNote::publication(note.into()));
     }
     let mut named_allowances = BTreeMap::new();
+    let mut whole_allowances = BTreeMap::new();
     if !remove {
         for id in allowance_servers {
             let server = &effective.servers[id];
@@ -1675,9 +1684,12 @@ fn prepare(
                 named_allowances.insert(id.to_owned(), count);
             }
         }
-        let whole = whole_server_approvals(effective, selection, &servers_skipped);
-        permission_notices.extend(whole.iter().map(|note| note.message.clone()));
-        notes.extend(whole);
+        whole_allowances = whole_server_approvals(effective, selection, &servers_skipped);
+        notes.extend(
+            whole_allowances
+                .iter()
+                .map(|(id, scope)| ReviewNote::entries(format!("{id}: {scope}"), [id.clone()])),
+        );
         let mut inherited = inherited_claude_rules(
             effective,
             selection,
@@ -1778,6 +1790,7 @@ fn prepare(
         servers_skipped,
         notes,
         permission_notices,
+        whole_allowances,
         named_allowances,
         authority: effective.authority.requested,
         unreconciled_hooks,
@@ -1923,6 +1936,44 @@ impl Plan {
         self.report(false)
     }
 
+    /// Group new and changed defaults for the short review, keeping the
+    /// per-server inventory available in the detailed result.
+    fn permission_summary(&self, notices: &BTreeSet<String>) -> Vec<String> {
+        let changed: BTreeSet<_> = self
+            .rows
+            .iter()
+            .filter(|row| row.action.changes())
+            .map(|row| row.server.as_str())
+            .collect();
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (id, scope) in &self.whole_allowances {
+            if changed.contains(id.as_str()) {
+                groups.entry(scope).or_default().push(id.as_str());
+            }
+        }
+        let mut grants = Vec::new();
+        for (scope, servers) in groups {
+            for group in servers.chunks(5) {
+                grants.push(format!("{}: {scope}", group.join(", ")));
+            }
+        }
+        // Show broad grants before named tools in the limited space.
+        // Leave inherited notices for unrelated servers in the inventory.
+        let listed: BTreeSet<_> = self.rows.iter().map(|row| row.server.as_str()).collect();
+        grants.extend(
+            notices
+                .iter()
+                .filter(|notice| {
+                    changed.is_empty()
+                        || notice
+                            .split_once(": ")
+                            .is_none_or(|(id, _)| !listed.contains(id) || changed.contains(id))
+                })
+                .cloned(),
+        );
+        grants
+    }
+
     fn report(&self, applied: bool) -> Value {
         let notes: Vec<_> = self
             .notes
@@ -1940,6 +1991,13 @@ impl Plan {
                 format!("{id}: confirm Allow for {count} named {tools}")
             }
         }));
+        let summary = self.permission_summary(&permission_notices);
+        let mut inventory = permission_notices;
+        inventory.extend(
+            self.whole_allowances
+                .iter()
+                .map(|(id, scope)| format!("{id}: {scope}")),
+        );
         let mut review = json!({
             "root": self.root.path.to_string_lossy(),
             "scope": self.root.scope,
@@ -1955,8 +2013,11 @@ impl Plan {
             "applied": applied,
             "hooks_changed": self.confirmation.hooks,
             "approvals_changed": self.confirmation.approvals,
-            "permission_notices": permission_notices,
+            "permission_notices": inventory,
         });
+        if !inventory.is_empty() {
+            review["permission_summary"] = json!(summary);
+        }
         for (key, value) in &self.extra {
             review[key] = value.clone();
         }
@@ -2600,6 +2661,15 @@ fn is_plugin_hook(key: &EntryKey, server: &str) -> bool {
     key.key.is_empty() && !server.starts_with("skill:")
 }
 
+/// A hook list uses the complete native command as its internal key.
+/// Display the event when the source is private or no longer available.
+fn reported_alias<'a>(key: &'a [String], alias: &'a str) -> &'a str {
+    match key {
+        [hooks, event] if hooks == "hooks" => event,
+        _ => alias,
+    }
+}
+
 /// Receipts, their drift from native files, and unfinished operations.
 pub(crate) fn status(root: &Root) -> Result<Value> {
     let (_, receipts) = state::receipts(root)?;
@@ -2610,7 +2680,7 @@ pub(crate) fn status(root: &Root) -> Result<Value> {
         entries.push(json!({
             "server": receipt.server,
             "destination": receipt.destination,
-            "alias": receipt.alias,
+            "alias": reported_alias(&receipt.key, &receipt.alias),
             "surfaces": receipt.surfaces,
             "drift": drift,
         }));
@@ -2622,7 +2692,7 @@ pub(crate) fn status(root: &Root) -> Result<Value> {
             json!({
                 "operation": operation.id,
                 "state": operation.state,
-                "pending": operation.effects.iter().filter(|e| !e.done).map(|e| format!("{} in {}", e.alias, e.destination)).collect::<Vec<_>>(),
+                "pending": operation.effects.iter().filter(|e| !e.done).map(|e| format!("{} in {}", reported_alias(&e.key, &e.alias), e.destination)).collect::<Vec<_>>(),
                 "failure": operation.failure,
                 "next": setup_command(root),
             })

@@ -94,14 +94,12 @@ impl Snapshot {
     /// Hub is available without requiring users to author its own definition.
     /// A real shared or local definition remains authoritative.
     pub(crate) fn with_hub(mut self) -> Self {
-        if !self.local_definitions.contains_key("hub") {
-            self.definitions
-                .entry("hub".into())
-                .or_insert_with(|| Source {
-                    path: PathBuf::from(BUILTIN_HUB),
-                    bytes: HUB_DEFINITION.as_bytes().to_vec(),
-                });
-        }
+        self.definitions
+            .entry("hub".into())
+            .or_insert_with(|| Source {
+                path: PathBuf::from(BUILTIN_HUB),
+                bytes: HUB_DEFINITION.as_bytes().to_vec(),
+            });
         self
     }
     pub(crate) fn capture(root: &Root) -> Result<Self> {

@@ -842,6 +842,7 @@ pub(super) fn hook_entries(
             .clone()
             .unwrap_or_else(|| format!("hub-{}", server.id));
         let named = envelope_format(host) == Some(EnvelopeFormat::NamedObject);
+        let start = items.len();
         let mut groups = Vec::new();
         for event in &hook.events {
             let native = native_event(host, *event)
@@ -871,6 +872,11 @@ pub(super) fn hook_entries(
                 identity,
                 &definition,
             ));
+        }
+        if server.connection_from.is_local() && command.contains("{command}") {
+            for item in &mut items[start..] {
+                item.review = Some(Value::String("<private>".into()));
+            }
         }
     }
     Ok(items)
@@ -1055,7 +1061,7 @@ fn workspace_support(root: &Root, server: &Server, host: &str) -> Result<()> {
     if root.scope != Scope::Project || Client::from_id(host).is_none() || !cfg!(target_os = "macos")
     {
         return Err(Error::CapabilityUnavailable(format!(
-            "{} on {host}: workspace MCP connections need project scope and Claude Code or Codex on macOS. Select a supported agent on macOS or disable this server in .hub/local/config.yml for this checkout",
+            "{} on {host}: workspace MCP connections need project scope and Claude Code or Codex on macOS. Select a supported agent on macOS or disable this server in .hub/local/mcp/{0}.yml for this checkout",
             server.id
         )));
     }
@@ -1186,9 +1192,8 @@ fn native(
                     }
                     let callback = server
                         .targets
-                        .value
                         .get(host)
-                        .and_then(|target| target.oauth.as_ref())
+                        .and_then(|target| target.value.oauth.as_ref())
                         .unwrap_or(callback);
                     Some(hosts::NativeOAuth {
                         client_id,

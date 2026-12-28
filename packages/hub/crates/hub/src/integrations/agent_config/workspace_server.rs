@@ -151,7 +151,7 @@ fn check_definition(
 ) -> Result<()> {
     if let Some(source) = source {
         let definition = model::server_source(&source.bytes, name, model::Origin::Shared)?;
-        if !definition.enabled || definition.connection.route() != Some(route) {
+        if definition.enabled == Some(false) || definition.connection.route() != Some(route) {
             return Err(Error::OwnershipConflict(format!(
                 "{name} already defines a different server. Select a new ID or edit the existing definition."
             )));

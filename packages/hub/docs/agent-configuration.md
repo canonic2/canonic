@@ -38,7 +38,9 @@ registration and the review of future workspaces. Its result reports
 The first setup shows a short summary and asks you to apply. Later runs apply
 routine updates to Hub-owned entries directly. New integrations, changed
 connections, hooks, approval changes and removal need a decision. Unchanged
-setup reports “Already configured.”
+setup reports “Already configured.” or “Hub and Shield are already configured.”
+The short review groups servers with the same default grant. Use
+`hub setup --dry-run --details` to see unchanged grants too.
 
 A full `hub setup` at the project root includes future managed workspaces in
 its review. Run it once in an existing project to approve that scope. When Hub
@@ -537,7 +539,7 @@ Codex also supports `default: deny` with exact Ask or Allow exceptions, and
 the independent `exposure.tools` list. Hub's Claude Code adapter supports
 exact Deny rules.
 
-In `.hub/local/config.yml`, remove a tool override to restore its shared
+In `.hub/local/mcp/<id>.yml`, remove a tool override to restore its shared
 decision. Use `permissions.use_default_tools: [TOOL]` to use the connection's
 default for that tool instead. The local layer accepts `ask` and `deny` as
 defaults.
@@ -720,13 +722,12 @@ An enabled workspace definition included in setup for an unsupported target
 makes the whole review fail before Hub writes agent files. On macOS, limit the
 definition to `agents: [claude, codex]` if the project uses other agents. On an
 unsupported system, disable the server locally and rerun setup to publish the
-other entries. For `.hub/mcp/telemetry.yml`, add this to `.hub/local/config.yml`:
+other entries. For `.hub/mcp/telemetry.yml`, put the following in
+`.hub/local/mcp/telemetry.yml`.
 
 ```yaml
 schema_version: 1
-mcp:
-  telemetry:
-    enabled: false
+enabled: false
 ```
 
 1. Give the service a published loopback port and a [Hub route](routing.md#route-a-service).
@@ -1004,26 +1005,52 @@ To resolve an `ownership_conflict` entry:
 
 ## Override settings for yourself
 
-`.hub/local/` holds settings that are yours alone and never committed:
+Use the same filename and fields as the project. Keep the file under
+`.hub/local/mcp/` uncommitted and readable only by you. For example, to use
+your own executable for a shared stdio server and ask before one tool runs,
+create this file.
 
 ```yaml
-# .hub/local/config.yml
+# .hub/local/mcp/acme-search.yml
 schema_version: 1
-mcp:
-  acme-search:
-    enabled: false
-  acme-tracker:
-    permissions:
-      tools:
-        search: ask
+connection:
+  command: /opt/acme/bin/acme-search
+permissions:
+  tools:
+    search: ask
+targets:
+  codex:
+    alias: acme-personal
 ```
 
-A file in `.hub/local/mcp/<id>.yml` replaces a shared server's whole
-connection, or adds a server only you use. Hub writes the result, overrides
-included, into your agents' files. Reviews mark entries your overrides shaped
-as private and print their values as `<private>`; `hub setup --dry-run`
-reports each effective value, where it came from and the shared value it
-overrides.
+- Omit `connection` to keep the shared connection. A lone `command` keeps
+  the shared stdio arguments, working directory and environment. Specifying
+  `transport` replaces the entire connection. Include a complete connection
+  for a server that only you use.
+- Omit `enabled`, `agents`, `permissions.agents` or `exposure` to inherit it.
+  An explicit list replaces the shared list. Tool decisions merge by name.
+  Keep lifecycle hooks and `permissions.default: allow` in the shared file.
+- Each `targets` entry replaces that agent's entire target. Other agents
+  follow the project. Set `targets: {codex: {}}` to use the server ID and the
+  connection's callback for Codex. Remove the Codex entry to inherit the
+  project's target again.
+
+Run `hub setup --dry-run --details` to check each setting's source before
+publishing. The review distinguishes built-in Hub settings, defaults, and
+values you wrote, even when you explicitly chose the default. It marks
+affected entries private and hides private connection values. Your agents
+receive the actual values after review.
+
+### Move existing local overrides
+
+If setup reports an unknown `mcp` field in `.hub/local/config.yml`, move
+each `mcp.<id>` block into `.hub/local/mcp/<id>.yml`. Keep one
+`schema_version: 1` at the top and put the block's fields alongside any
+existing `connection` in that file. Remove the `mcp` map from the marker.
+Keep general settings such as skills and permission authority there.
+If your override relied on omitting a shared target to clear it, set that
+agent's target to `{}` explicitly. Check the preview, then run `hub setup`.
+Both project and local `config.yml` files reject a top-level `mcp` map.
 
 ## Servers for every project
 
@@ -1121,8 +1148,8 @@ result; call `setup` again for the publication.
 | --- | --- | --- |
 | `.hub/config.yml` | Yes | `schema_version`, optional `packages`, `permissions.authority`, `attribution`, `approvals` ([Hub's own MCP tools](mcp.md#choose-which-tools-ask)) |
 | `.hub/mcp/<id>.yml` | Yes | One server: `connection`, optional `enabled`, `agents`, `permissions`, `exposure`, `targets`, `hooks` |
-| `.hub/local/config.yml` | No | Per-server `mcp.<id>` overrides |
-| `.hub/local/mcp/<id>.yml` | No | `schema_version` and a complete `connection` |
+| `.hub/local/config.yml` | No | General overrides for skills and permission authority |
+| `.hub/local/mcp/<id>.yml` | No | Local server or [per-server overrides](#override-settings-for-yourself) |
 | `.hub/local/agent-config/` | No | The agents you set up, ownership records and publication history |
 | `.hub/local/agent-setup/hub/` | No | Which project agent files `hub mcp setup` registered Hub in, keyed by path relative to the project, so they move and copy with it |
 

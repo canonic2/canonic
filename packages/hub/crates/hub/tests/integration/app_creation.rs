@@ -57,6 +57,11 @@ fn slack_app_preview_agrees_across_cli_and_mcp_without_a_terminal() {
     let root = claude_project();
     let root_path = root.path().canonicalize().unwrap();
     let elsewhere = TempDir::new().unwrap();
+    let local = root_path.join(".hub/local/mcp");
+    std::fs::create_dir(&local).unwrap();
+    let overlay = local.join("hub.yml");
+    std::fs::write(&overlay, "schema_version: 1\nenabled: true\n").unwrap();
+    std::fs::set_permissions(overlay, std::fs::Permissions::from_mode(0o600)).unwrap();
     let definitions = root_path.join(".hub/mcp");
     std::fs::create_dir(&definitions).unwrap();
     for index in 0..120 {

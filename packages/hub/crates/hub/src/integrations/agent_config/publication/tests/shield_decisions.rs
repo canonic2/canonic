@@ -134,7 +134,7 @@ fn a_permissions_only_change_is_published_and_only_a_looser_decision_needs_confi
     assert!(
         plan.review()["notes"]
             .to_string()
-            .contains("acme: claude default to Allow with exact tool exceptions"),
+            .contains("acme: Hub allows tools by default for claude, with tool exceptions"),
         "{}",
         plan.review()
     );
@@ -245,7 +245,7 @@ fn the_review_names_an_agent_without_shields_hook_and_shield_keeps_its_own_decis
         plan.review()
     );
     // The whole-server note promises nothing where the decisions do not apply.
-    let whole_server = "acme: claude run every tool without asking";
+    let whole_server = "acme: Hub allows all current and future tools for claude.";
     assert!(
         plan.review()["notes"].to_string().contains(whole_server),
         "{}",
@@ -299,6 +299,64 @@ fn the_review_names_an_agent_without_shields_hook_and_shield_keeps_its_own_decis
             .to_string()
             .contains("decides MCP calls in gemini, so"),
         "{review}"
+    );
+}
+
+#[test]
+fn shield_defaults_are_grouped_for_confirmation_and_quiet_on_repeat() {
+    use crate::integrations::agent_config::summary;
+    let source = definition("permissions:\n  default: allow\n");
+    let named = definition("permissions:\n  tools: {search: allow}\n");
+    let project = Project::new(&[
+        SHIELD,
+        (".hub/mcp/alpha.yml", &source),
+        (".hub/mcp/bravo.yml", &source),
+        (".hub/mcp/charlie.yml", &source),
+        (".hub/mcp/delta.yml", &source),
+        (".hub/mcp/echo.yml", &named),
+        (".hub/mcp/foxtrot.yml", &named),
+        (".hub/mcp/golf.yml", &named),
+    ]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(plan.requires_confirmation());
+    let review = summary::human(&plan.review());
+    assert!(review.contains("alpha, bravo, charlie, delta: Hub allows all current and future tools for claude, codex"), "{review}");
+    assert!(review.contains("Shield can still ask or deny"), "{review}");
+    assert!(!review.contains("without asking"), "{review}");
+    assert!(review.contains("1 more permission notice. Run"), "{review}");
+    plan.apply(&project.environment()).unwrap();
+    let repeat = project.plan(&Selection::default(), false).unwrap();
+    let mut report = repeat.review();
+    report["changed"] = json!(repeat.changes());
+    report["shield"] = json!({"status":"configured"});
+    assert_eq!(report["permission_notices"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        summary::human(&report),
+        "Hub and Shield are already configured."
+    );
+    assert!(summary::quiet(&summary::compact(&report)));
+}
+
+#[test]
+fn restoring_a_claude_connection_reviews_its_default_grant() {
+    use crate::integrations::agent_config::summary;
+    let source = definition("permissions:\n  default: allow\n");
+    let project = Project::new(&[SHIELD, (SOURCE, &source)]).choosing(&["claude"]);
+    project.sync().unwrap();
+    let mut settings = project.json(CLAUDE_LOCAL);
+    settings["enabledMcpjsonServers"] = json!([]);
+    project.edit(CLAUDE_LOCAL, &settings.to_string());
+    let restore = project.plan(&Selection::default(), true).unwrap();
+    let review = summary::human(&restore.review());
+    assert!(
+        review.contains("acme: Hub allows all current and future tools"),
+        "{review}"
+    );
+    restore.apply(&project.environment()).unwrap();
+    let repeat = project.plan(&Selection::default(), false).unwrap();
+    assert_eq!(
+        summary::compact(&repeat.review())["permission_notices"],
+        json!([])
     );
 }
 

@@ -132,10 +132,10 @@ impl Address {
         let definition =
             model::server_source(&source.bytes, &source.name(), model::Origin::Shared)?;
         ensure!(
-            definition.enabled && definition.connection.route() == Some(&self.route),
+            definition.enabled != Some(false) && definition.connection.route() == Some(&self.route),
             "Workspace MCP definition changed. Run `hub setup` to update the agent entry"
         );
-        let exposure = match (definition.exposure.tools, &self.exposure) {
+        let exposure = match (definition.exposure.and_then(|e| e.tools), &self.exposure) {
             (Some(mut shared), Some(published)) => {
                 shared.retain(|name| published.contains(name));
                 Some(shared)

@@ -616,6 +616,79 @@ fn setup_fails_closed_in_hosts_without_confirmation() {
 }
 
 #[test]
+fn setup_preview_uses_the_same_per_server_layout_as_the_cli() {
+    let temp = setup_fixture();
+    let project = temp.path().canonicalize().unwrap();
+    let home = project.join("home");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir_all(project.join(".hub/local/mcp")).unwrap();
+    let marker = project.join(".hub/config.yml");
+    let local = project.join(".hub/local/config.yml");
+    let server = project.join(".hub/local/mcp/acme.yml");
+    let schema = "schema_version: 1\n";
+    let old = "schema_version: 1\nmcp:\n  acme:\n    agents: [codex]\n";
+    fs::write(&marker, schema).unwrap();
+    fs::write(&local, schema).unwrap();
+    fs::write(&server, "schema_version: 1\nconnection: {transport: stdio, command: acme}\nagents: [codex]\npermissions: {tools: {status: allow}}\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [&local, &server] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::set_permissions(
+            project.join(".hub/local"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    let mut client = Client::launch(&project.join("absent-state"), &project, Some(&home));
+    client.initialize("2025-11-25", json!({}));
+    let mut preview = || {
+        let mcp = client.call("setup_preview", json!({"agents":["codex"],"details":true}));
+        let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+            .current_dir(&project)
+            .env("HOME", &home)
+            .env("CODEX_HOME", home.join(".codex"))
+            .env("HUB_TEST_USER_DIR", project.join("absent-state"))
+            .args([
+                "setup",
+                "--agent",
+                "codex",
+                "--dry-run",
+                "--details",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!project.join(".codex/config.toml").exists());
+        [cli, mcp]
+    };
+    for result in preview() {
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(
+            result["data"]["permission_notices"]
+                .to_string()
+                .contains("acme: confirm Allow"),
+            "{result}"
+        );
+    }
+    for path in [&marker, &local] {
+        fs::write(path, old).unwrap();
+        for result in preview() {
+            assert_eq!(result["ok"], false, "{result}");
+            assert!(
+                result.to_string().contains("unknown field `mcp`"),
+                "{result}"
+            );
+        }
+        fs::write(path, schema).unwrap();
+    }
+    assert!(client.close().success());
+}
+
+#[test]
 fn setup_reports_an_open_legacy_prompt_and_keeps_it_answerable() {
     let temp = setup_fixture();
     let project = temp.path().canonicalize().unwrap();
