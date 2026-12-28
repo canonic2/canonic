@@ -26,6 +26,24 @@ test('publish promotes the saved candidate run and confirms the release', async 
   assert.ok(github.calls.some(([kind, route]) => kind === 'api' && route === `releases/tags/acme/v${VERSION}`));
 });
 
+test('Testrun builds and verifies a candidate before a separate publication dispatch', async t => {
+  const root = temporary(t);
+  const product = fixtureProduct(root, 'testrun', { repository: 'example/products', binary: 'bin/testrun' });
+  const github = fakeGithub(product, { ciRuns: [] });
+  const options = { root, github, log: quiet };
+  const dispatches = () => github.calls.filter(([kind]) => kind === 'dispatch');
+  await main(['candidate', 'testrun', VERSION], options);
+  assert.deepEqual(dispatches(), [
+    ['dispatch', 'ci-testrun.yml', {}],
+    ['dispatch', 'cd-testrun.yml', { version: VERSION, commit: COMMIT }],
+  ]);
+  assert.equal(github.calls.filter(([kind]) => kind === 'attestations').length, 6);
+  await main(['publish', 'testrun', VERSION], options);
+  assert.deepEqual(dispatches().slice(2), [
+    ['dispatch', 'cd-testrun.yml', { version: VERSION, commit: COMMIT, candidate_run: String(RUN) }],
+  ]);
+});
+
 test('a package folder supplies the product and options override it', t => {
   const root = temporary(t);
   fixtureProduct(root, 'widget');

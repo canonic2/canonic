@@ -2,10 +2,11 @@ name: Release Preflight
 
 on:
   workflow_call:
-    inputs:
+    outputs:
       ci_run:
-        description: Required Testrun qualification run
-        type: string
+        description: Verified CI run for the release commit
+        value: ${{ jobs.ci.outputs.ci_run }}
+    inputs:
       product:
         description: Package folder name, such as shield or process-kit
         required: true
@@ -24,13 +25,15 @@ jobs:
     name: Check CI
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      ci_run: ${{ steps.verified.outputs.ci_run }}
     env:
       GH_TOKEN: ${{ github.token }}
-      CI_RUN: ${{ inputs.ci_run }}
       PRODUCT: ${{ inputs.product }}
       RELEASE_COMMIT: ${{ inputs.commit }}
     steps:
-      - name: Require the release commit on main with successful product CI
+      - id: verified
+        name: Require the release commit on main with successful product CI
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REPOSITORY" != canonic2/canonic || "$GITHUB_REF" != refs/heads/main ||
@@ -46,18 +49,26 @@ jobs:
 
           workflow="ci-$PRODUCT.yml"
           if [[ "$PRODUCT" == testrun ]]; then
-            [[ "$CI_RUN" =~ ^[1-9][0-9]*$ ]] || exit 1
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" |
-              jq -e --arg sha "$RELEASE_COMMIT" '
-                (.path | split("@")[0]) == ".github/workflows/ci-testrun.yml" and
-                .head_repository.full_name == "canonic2/canonic" and .head_branch == "main" and
-                .head_sha == $sha and .event == "workflow_dispatch" and
-                .status == "completed" and .conclusion == "success"'
-            gh run view "$CI_RUN" -R "$GITHUB_REPOSITORY" --json jobs |
+            # Pin both the receipts and the archives to the same successful dispatch.
+            run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f branch=main -f head_sha="$RELEASE_COMMIT" -f event=workflow_dispatch -f status=success \
+              -F per_page=1 |
+              jq -r --arg sha "$RELEASE_COMMIT" '
+                .workflow_runs[0] | select(. != null) |
+                select((.path | split("@")[0]) == ".github/workflows/ci-testrun.yml" and
+                  .head_repository.full_name == "canonic2/canonic" and .head_branch == "main" and
+                  .head_sha == $sha and .event == "workflow_dispatch" and
+                  .status == "completed" and .conclusion == "success") | .id')
+            if [[ ! "$run_id" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::No successful Testrun qualification on main for $RELEASE_COMMIT."
+              exit 1
+            fi
+            gh run view "$run_id" -R "$GITHUB_REPOSITORY" --json jobs |
               jq -e '["Test / Linux", "Test / macOS", "Test / Windows x64", "Test / Windows ARM64",
                       "Release scripts / Test", "Release qualification"] as $required |
                 [.jobs[] | select(.conclusion == "success") | .name] as $passed |
                 ($required - $passed) == []'
+            echo "ci_run=$run_id" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -91,7 +102,7 @@ jobs:
                    ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
                     "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"] + $windows]
                 else
-                  (if $product == "shield" or $product == "testrun" then [] else ["Tests (macOS arm64)"] end) as $macos |
+                  (if $product == "shield" then [] else ["Tests (macOS arm64)"] end) as $macos |
                   [(["Linux x64"] + $macos | map("check / \($product) • \(.)")) + $windows,
                    (["Rustfmt", "Clippy (Linux x64)", "Tests (Linux x64)", "Doctests", "Packaging"] + $macos | map("check / \($product) • \(.)")) + $windows]
                 end
@@ -101,3 +112,4 @@ jobs:
               then $run.url
               else error("Required jobs must pass in \($run.url). Check CI and rerun the release.")
               end'
+          echo "ci_run=$run_id" >> "$GITHUB_OUTPUT"

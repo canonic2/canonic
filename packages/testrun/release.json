@@ -4,5 +4,6 @@
   "workflow": "cd-testrun.yml",
   "binary": "bin/testrun",
   "share": "share/testrun",
+  "mcpServer": ["mcp", "serve"],
   "afterInstall": [{ "run": ["{binary}", "managed-publish"], "platforms": ["darwin"] }]
 }

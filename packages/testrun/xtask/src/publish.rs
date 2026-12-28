@@ -112,8 +112,8 @@ pub const USAGE: &str = "\
   release VERSION --artifacts DIR --commit SHA
       Check the prepared VERSION's manifests and changelog, or, in the
       release workflow, verify the candidate artifacts in DIR against SHA
-      and publish the GitHub release. Dispatch ci-testrun.yml first,
-      then cd-testrun.yml with version, commit and ci_run.";
+      and publish the GitHub release. Build, install and publish
+      candidates with node tools/release/cli.mjs.";
 
 fn gh() -> Command {
     let mut command = Command::new("gh");
@@ -693,7 +693,7 @@ pub fn main(options: &Options) -> Result<()> {
             hosted_publish(version, commit, Path::new(artifacts))
         }
         _ => Err(format!(
-            "Dispatch ci-testrun.yml then cd-testrun.yml with version, commit and ci_run\n\n{USAGE}"
+            "Use node tools/release/cli.mjs candidate|install|publish testrun\n\n{USAGE}"
         )),
     }
 }
@@ -947,10 +947,11 @@ mod tests {
 
     #[test]
     fn local_release_modes_point_to_the_workflow_before_remote_access() {
+        let guide = "node tools/release/cli.mjs";
         for (args, error) in [
-            (&["1.2.3"][..], "cd-testrun.yml"),
-            (&["1.2.3", "--only", "build"][..], "cd-testrun.yml"),
-            (&["1.2.3", "--artifacts", "acme"][..], "cd-testrun.yml"),
+            (&["1.2.3"][..], guide),
+            (&["1.2.3", "--only", "build"][..], guide),
+            (&["1.2.3", "--artifacts", "acme"][..], guide),
             (
                 &[
                     "1.2.3",
@@ -961,7 +962,7 @@ mod tests {
                     "--only",
                     "check",
                 ][..],
-                "cd-testrun.yml",
+                guide,
             ),
             (
                 &["1.2.3\n", "--only", "check"][..],

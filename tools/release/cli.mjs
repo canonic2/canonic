@@ -79,9 +79,6 @@ export async function main(argv, { root = ROOT, github = defaultGithub, env = pr
   }
   if (!spec) throw new Error(`${command} needs a package.\n\n${USAGE}`);
   const product = loadProduct(root, spec, values);
-  if (product.name === 'testrun' && ['candidate', 'publish'].includes(command)) {
-    throw new Error('Dispatch ci-testrun.yml, then cd-testrun.yml with version, commit and ci_run.');
-  }
   switch (command) {
     case 'candidate':
       await fetchCandidate({

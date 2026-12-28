@@ -1,12 +1,6 @@
 # Release tooling
 
-Testrun uses two Actions dispatches on main. Run `ci-testrun.yml`, then
-`cd-testrun.yml` with `version`, `commit` and the successful `ci_run` ID.
-Release promotes the six verified CI archives, signs and publishes them,
-and verifies the website. Rerun failed jobs to continue. A new CI dispatch
-at the same SHA can import verified targets with `resume_run`.
-
-For products using the local candidate CLI, build a signed candidate once,
+Build a signed candidate once,
 install that build on your own machine and test it, then publish exactly
 those bytes. Publication reuses those product binaries.
 Each package describes itself in a `release.json`, and
@@ -70,7 +64,9 @@ with its `.sha256` and `candidate.json` in each.
    `--commit SHA` builds an older `main` commit instead, so commits that land
    after it never hold up a release; SHA must already have passing CI on
    `main`, because a dispatch tests only the tip. That run checks that SHA is on
-   `main` with successful CI and builds every target from SHA. macOS uses fresh
+   `main` with successful CI. The candidate workflow builds each target
+   from that commit or verifies the archives against its CI qualification
+   manifest before signing. macOS uses fresh
    NoMac CI VMs on Apple Silicon with the target's pinned Rust host toolchain:
    ARM64 runs natively; the Intel compiler, build task and smoke checks run
    under Rosetta. This does not qualify native Intel hardware or the oldest
@@ -127,7 +123,9 @@ the cause:
 
 Candidate artifacts stay available for the repository's Actions retention
 period. A candidate whose artifacts have expired cannot be published; build
-a new one with `--new`.
+a new one with `--new`. If the unsigned qualification artifacts have also
+expired, dispatch fresh product CI on `main` first and build the commit it
+qualifies.
 
 ## Local state
 
