@@ -73,7 +73,7 @@ pub(super) struct Registration {
 }
 
 pub(super) fn connect(
-    registration: Registration,
+    registration: &Registration,
     token: zeroize::Zeroizing<String>,
     private: Option<Private>,
 ) -> Result<()> {
@@ -92,7 +92,7 @@ pub(super) fn connect(
 }
 
 pub(super) fn connect_until(
-    registration: Registration,
+    registration: &Registration,
     token: zeroize::Zeroizing<String>,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {

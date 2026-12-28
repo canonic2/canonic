@@ -84,7 +84,7 @@ impl Connections {
             .name("hub-proxy".into())
             .spawn(move || {
                 crate::integrations::proxy_connector::connect_until(
-                    registration,
+                    &registration,
                     token,
                     &worker_stop,
                 )

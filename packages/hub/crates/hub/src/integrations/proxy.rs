@@ -403,7 +403,7 @@ fn connect(
         .transpose()
         .map_err(|error| local(&error))?;
     let (registration, token) = registration(cli, client, selection, root, options)?;
-    super::proxy_connector::connect(registration, token, private).map_err(|error| local(&error))?;
+    super::proxy_connector::connect(&registration, token, private).map_err(|error| local(&error))?;
     Ok(json!({"connected":false}))
 }
 
