@@ -40,16 +40,28 @@ pub(crate) fn disabled(
     }
     // The floor is the same wherever the request runs: an approval admits the
     // folder and changes no protection.
-    let project_reads =
+    let mut project_reads =
         paths::ProjectReads::approved(root, &cwd, crate::configuration::AccessPaths::default())
             .with_explicit_access(crate::review::uses_explicit_policy(root));
+    // A batch can change another member's inputs before it runs.
+    let standalone = if operation["kind"] == "shell" {
+        let analysis = disabled_shell(root, &cwd, operation, working_files)?;
+        project_reads = project_reads.with_shell(&analysis);
+        Some(json!({"_shell_analysis":analysis}))
+    } else {
+        None
+    };
     let guard = paths::Guard {
         cache: disabled.cache.as_deref(),
         working_files,
         project_reads: Some(&project_reads),
         wildcards_expanded: false,
     };
-    disabled_floor(root, &cwd, operation, guard)
+    if let Some(value) = standalone {
+        floor(&value, root, &cwd, guard)
+    } else {
+        disabled_floor(root, &cwd, operation, guard)
+    }
 }
 
 /// One admitted request, or each part of a batch, at the floor.
@@ -218,7 +230,8 @@ pub(super) fn resolve(
         .map_err(|error| review_failure(Stage::NativeSettings, &error))?;
     let project_reads =
         paths::ProjectReads::approved(owner, cwd, access_paths.cloned().unwrap_or_default())
-            .with_explicit_access(explicit_access);
+            .with_explicit_access(explicit_access)
+            .with_shell(&value["_shell_analysis"]);
     let guard = paths::Guard {
         cache: cache.as_deref(),
         working_files: native.working_files,
@@ -536,6 +549,7 @@ fn blocked(
         P::UnverifiedStashPaths => "git-stash-paths-unverified",
         P::UnverifiedStashIndex => "git-stash-index-unverified",
         P::DeniedRead => "project-read-denied",
+        P::DeniedWrite => "project-write-denied",
         P::Blocked => "protected-access",
         _ if protected_removal(value, cwd, owner, guard) => "protected-access",
         P::CwdUnresolved => "cwd-unresolved",
@@ -588,7 +602,8 @@ pub(crate) fn preview(
     }
     let cache = crate::review::compiled_cache_root(owner)?;
     let project_reads = paths::ProjectReads::approved(owner, cwd, access.access_paths().clone())
-        .with_explicit_access(access.explicit_access());
+        .with_explicit_access(access.explicit_access())
+        .with_shell(&value["_shell_analysis"]);
     let guard = paths::Guard {
         cache: cache.as_deref(),
         working_files,

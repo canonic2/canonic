@@ -5,9 +5,9 @@ mod restoration;
 mod writes;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
-pub(super) use writes::force_stage_paths;
 #[cfg(test)]
 use writes::policy_files;
+pub(super) use writes::{Patch, force_stage_paths};
 
 /// Modeled index and repository writes whose named paths may be recorded.
 const RECORDS: &[&str] = &["add", "commit"];

@@ -401,6 +401,158 @@ fn restoring_a_policy_file_in_a_hub_checkout_asks_for_review() {
     assert_ne!(receipt["code"], "protected-access", "{receipt}");
 }
 
+/// Saved text patches at the worktree root can be inspected without applying
+/// them. The real command remains subject to the ordinary Git rule.
+#[test]
+fn git_apply_saved_patch_follows_explicit_policy_without_writing_files() {
+    for schema in [1, 2] {
+        let project = Project::new(schema);
+        project.commit_all();
+        let root = &project.root;
+        fs::create_dir(root.join("target")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn updated() {}\n").unwrap();
+        let mut patch = git(root, &["diff", "--", "src/main.rs"]);
+        git(root, &["restore", "src/main.rs"]);
+        patch.push_str(
+            "diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\n\
+             --- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1 @@\n+fn new() {}\n",
+        );
+        fs::write(root.join("target/feature.patch"), patch).unwrap();
+        git(root, &["apply", "--check", "target/feature.patch"]);
+        let source = "git apply target/feature.patch";
+        let receipt = project.shell(root, source);
+        let expected = if schema == 2 { "allow" } else { "ask" };
+        assert_eq!(receipt["decision"], expected, "{receipt}");
+        let disabled = crate::review::mode::Disabled {
+            root: root.clone(),
+            cache: None,
+        };
+        let operation = json!({"kind":"shell","source":source,"dialect":"posix"});
+        assert_eq!(
+            protocol::disabled_protection(root, &operation, &disabled, None).is_ok(),
+            schema == 2
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            "fn main() {}\n"
+        );
+        assert!(!root.join("src/new.rs").exists());
+        if schema == 2 {
+            let scratch = project.scratch.join("saved.patch");
+            fs::copy(root.join("target/feature.patch"), &scratch).unwrap();
+            project.assert_allowed(root, [format!("git apply {}", quoted(&scratch))]);
+        }
+    }
+}
+
+#[test]
+fn git_apply_checks_the_whole_patch_and_keeps_exclusions() {
+    let project = Project::new(2);
+    project.commit_all();
+    let root = &project.root;
+    let file = root.join("feature.patch");
+    let edit = |path: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+    };
+    let command = "git apply feature.patch";
+    for path in [
+        ".shield/state/data",
+        ".config/shield/cache/item",
+        ".shield/.gitignore",
+    ] {
+        fs::write(&file, edit("src/main.rs") + &edit(path)).unwrap();
+        let receipt = project.shell(root, command);
+        assert_eq!(receipt["code"], "protected-access", "{receipt}");
+        assert_eq!(receipt["fixed_protection"], true, "{receipt}");
+    }
+    fs::write(
+        root.join(".shield/config.local.yml"),
+        "schema_version: 2\naccess_paths:\n  deny_write: [src]\n  deny_read: [secret.patch]\n",
+    )
+    .unwrap();
+    let rename = "diff --git a/old b/new\nsimilarity index 100%\nrename from old\nrename to new\n";
+    fs::write(&file, edit("src/main.rs") + rename).unwrap();
+    let mixed = project.shell(root, command);
+    assert_eq!(mixed["code"], "project-write-denied", "{mixed}");
+    fs::write(&file, rename.replace("new", "src/new")).unwrap();
+    let renamed = project.shell(root, command);
+    assert_eq!(renamed["code"], "project-write-denied", "{renamed}");
+    fs::write(&file, edit("src/main.rs")).unwrap();
+    fs::copy(&file, root.join("secret.patch")).unwrap();
+    for (source, code) in [
+        (command, "project-write-denied"),
+        ("git apply secret.patch", "project-read-denied"),
+    ] {
+        let receipt = project.shell(root, source);
+        assert_eq!(receipt["code"], code, "{receipt}");
+        assert_eq!(receipt["fixed_protection"], true, "{receipt}");
+    }
+}
+
+#[test]
+fn git_apply_unverified_patch_still_asks() {
+    let project = Project::new(2);
+    project.commit_all();
+    let root = &project.root;
+    let file = root.join("feature.patch");
+    fs::write(root.join("src/main.rs"), "fn updated() {}\n").unwrap();
+    fs::write(&file, git(root, &["diff", "--", "src/main.rs"])).unwrap();
+    let asks = |source| {
+        let receipt = project.shell(root, source);
+        assert_eq!(receipt["decision"], "ask", "{source}: {receipt}");
+        assert_eq!(
+            receipt["code"], "policy-file-unknown",
+            "{source}: {receipt}"
+        );
+    };
+    project.assert_allowed(
+        root,
+        [
+            "git apply -- feature.patch",
+            "git apply --check feature.patch",
+        ],
+    );
+    for source in [
+        "git apply -",
+        "git apply missing.patch",
+        "git apply --directory=src feature.patch",
+        "git apply feature.patch other.patch",
+        "git status && git apply feature.patch",
+    ] {
+        asks(source);
+    }
+    for patch in [
+        "not a patch\n",
+        "diff --git a/src/main.rs b/src/other.rs\n--- a/src/main.rs\n+++ b/src/other.rs\n@@ -1 +1 @@\n-old\n+new\n",
+        "diff --git a/old b/new\nsimilarity index 100%\nrename from old\nrename to new\n",
+        "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+src\n",
+    ] {
+        fs::write(&file, patch).unwrap();
+        asks("git apply feature.patch");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn git_apply_keeps_dangling_links_and_linked_input_under_review() {
+    let project = Project::new(2);
+    project.commit_all();
+    let root = &project.root;
+    fs::write(
+        root.join("file.patch"),
+        "diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+text\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("file.patch", root.join("alias.patch")).unwrap();
+    let linked = project.shell(root, "git apply alias.patch");
+    assert_eq!(linked["code"], "policy-file-unknown", "{linked}");
+    std::os::unix::fs::symlink("missing", root.join("new")).unwrap();
+    let dangling = project.shell(root, "git apply file.patch");
+    assert_eq!(dangling["code"], "policy-file-unknown", "{dangling}");
+}
+
 /// #831: no query predicts these results. Where only Shield's private state is
 /// protected, policy decides them; where the policy files are too, the user does.
 #[test]

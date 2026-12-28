@@ -159,8 +159,8 @@ neither the saved patch nor the target file contents, grants no permission and
 makes no edits. Numeric Git hunk locations are checked for consistency and
 omitted from the Codex payload. Codex matches hunks by text, so repeated or
 changed text can affect where a hunk matches. Inspect the resulting edits.
-The separate approval workflow for direct `git apply` still applies to that
-command.
+For a saved patch in an explicit-access project, Shield can also
+[check a direct `git apply`](project-review.md#applying-a-saved-git-patch).
 
 The tool accepts LF-terminated UTF-8 `git diff` sections with `a/` and `b/`
 prefixes, up to 128 KiB, 32 files and 256 hunks. Use unquoted paths made from

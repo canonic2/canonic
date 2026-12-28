@@ -247,6 +247,10 @@ doesn't lift it. A `git pull` can be split into a form Shield can check: run
 `git fetch` on its own, and when it finishes, run `git merge --ff-only` or
 `git rebase` as a separate command.
 
+With explicit access, Shield can check a single [saved text patch](project-review.md#applying-a-saved-git-patch)
+when you run `git apply path/to/file.patch` on its own at the worktree root.
+If Git cannot list all the files the patch will change, Shield asks for review.
+
 ### `git-stash-paths-unverified`
 
 Shield could not verify the stash path selection. Check where Git gets the
