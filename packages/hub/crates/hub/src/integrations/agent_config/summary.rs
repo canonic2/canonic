@@ -253,24 +253,11 @@ pub(crate) fn compact(review: &Value) -> Value {
     if review["agents_changed"] == true && changes.is_empty() {
         changes.push("Update selected agents".into());
     }
-    let permission_notices_total = review["permission_notices"].as_array().map_or(0, Vec::len);
-    let listed_servers: BTreeSet<_> = review["entries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry["server"].as_str())
-        .collect();
-    let notices: Vec<_> = strings(&review["permission_notices"])
-        .filter(|notice| {
-            // Per-server permission messages begin with the logical server ID.
-            // Inventory-only notices remain available in the detailed review.
-            integrations.is_empty()
-                || notice.split_once(": ").is_none_or(|(server, _)| {
-                    !listed_servers.contains(server) || integrations.contains_key(server)
-                })
-        })
-        .take(3)
-        .collect();
+    let notices = review
+        .get("permission_summary")
+        .unwrap_or(&review["permission_notices"]);
+    let permission_notices_total = notices.as_array().map_or(0, Vec::len);
+    let notices: Vec<_> = strings(notices).take(3).collect();
     let mut compact = json!({"root":review["root"], "scope":review["scope"], "agents":review["agents"],
         "changed":review["changed"] != false, "applied":review["applied"] == true, "changes":changes,
         "onboarding":review["onboarding"], "agents_skipped":review["agents_skipped"],
@@ -471,8 +458,14 @@ fn notice_lines(value: &Value) -> Vec<String> {
         .unwrap_or(0)
         .saturating_sub(notices_shown);
     if more_notices > 0 {
+        let label = if more_notices == 1 {
+            "notice"
+        } else {
+            "notices"
+        };
+        let inspection = value["inspection"].as_str().unwrap_or(INSPECTION);
         lines.push(format!(
-            "{more_notices} more permission notices. See details."
+            "{more_notices} more permission {label}. Run `{inspection}`."
         ));
     }
     let skipped = value["agents_skipped"].as_array().map_or(0, Vec::len);
@@ -510,7 +503,11 @@ pub(crate) fn human(review: &Value) -> String {
     };
     let agents = strings(target).collect::<Vec<_>>().join(", ");
     if quiet(&value) && !agents.is_empty() {
-        return "Already configured.".into();
+        return if value["shield"]["status"] == "configured" {
+            "Hub and Shield are already configured.".into()
+        } else {
+            "Already configured.".into()
+        };
     }
     let root = value["root"].as_str().unwrap_or("this project");
     let mut lines = vec![match (removing, agents.is_empty()) {

@@ -117,7 +117,7 @@ fn working_directories_are_project_relative_unless_private() {
     } else {
         "/opt/acme"
     };
-    let private = local_connection(
+    let private = local_source(
         format!(
             "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme\n  cwd: {cwd}\n"
         )
@@ -125,6 +125,8 @@ fn working_directories_are_project_relative_unless_private() {
         ".hub/local/mcp/acme.yml",
     )
     .unwrap();
+    let private =
+        local_connection(private.connection.unwrap(), ".hub/local/mcp/acme.yml", None).unwrap();
     let Connection::Stdio(stdio) = private else {
         panic!()
     };
@@ -321,34 +323,30 @@ fn hooks_name_known_agents_and_events_with_bounded_settings() {
 }
 
 #[test]
-fn local_configuration_validates_its_overrides_and_chooses_no_agents() {
-    let file = ".hub/local/config.yml";
-    assert!(
-        local_config(
-            b"schema_version: 1\nmcp:\n  acme:\n    agents: [claude]\n",
-            file
-        )
-        .is_ok()
-    );
-    // The local layer can make the default stricter, never approve every tool.
-    assert!(
-        local_config(
-            b"schema_version: 1\nmcp:\n  acme:\n    permissions:\n      default: ask\n",
-            file
-        )
-        .is_ok()
-    );
+fn both_markers_reject_server_settings_and_local_rules_stay_bounded() {
+    let old = b"schema_version: 1\nmcp:\n  acme:\n    agents: [claude]\n";
+    let error = shared_config(old, "marker").unwrap_err().to_string();
+    assert!(error.contains("unknown field `mcp`"), "{error}");
+    assert_eq!(local_config(old, "marker").unwrap_err().to_string(), error);
+    for bad in ["agents: [claude]", "permissions: {authority: hub}"] {
+        code(local_config(
+            format!("schema_version: 1\n{bad}\n").as_bytes(),
+            "marker",
+        ));
+    }
     for bad in [
-        "schema_version: 1\nmcp:\n  acme:\n    permissions:\n      default: allow\n",
-        "schema_version: 1\nagents: [claude]\n",
-        "schema_version: 1\nmcp:\n  acme:\n    agents: [acme-agent]\n",
-        "schema_version: 1\npermissions:\n  authority: hub\n",
-        "schema_version: 1\nmcp:\n  acme:\n    permissions:\n      tools: {search: allow}\n      use_default_tools: [search]\n",
-        "schema_version: 1\nmcp:\n  acme:\n    permissions:\n      use_default_tools: [search, search]\n",
-        "schema_version: 1\nmcp:\n  Acme: {}\n",
-        "schema_version: 1\nmcp:\n  acme:\n    connection: {}\n",
+        "permissions: {default: allow}",
+        "agents: [acme-agent]",
+        "permissions: {agents: [acme-agent]}",
+        "permissions: {tools: {search: allow}, use_default_tools: [search]}",
+        "permissions: {use_default_tools: [search, search]}",
+        "permissions: {tools: {'bad name': allow}}",
+        "hooks: []",
     ] {
-        code(local_config(bad.as_bytes(), file));
+        code(local_source(
+            format!("schema_version: 1\n{bad}\n").as_bytes(),
+            "local",
+        ));
     }
 }
 

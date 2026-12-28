@@ -3,8 +3,7 @@
 //! the origin of every effective value. Pure: no I/O, clock or environment.
 
 use super::{
-    Error, Result,
-    layout::{self, Layer},
+    Error, Result, layout,
     model::{
         self, Attribution, Authority, Connection, Decision, DefaultDecision, Definition, Exposure,
         Hook, Package, Permissions, Target,
@@ -12,12 +11,12 @@ use super::{
     sources::{self, Snapshot},
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where an effective value came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Provenance {
-    /// `shared`, `local` or `default`.
+    /// `shared`, `local`, `builtin` or `default`.
     pub(crate) layer: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) file: Option<String>,
@@ -87,8 +86,9 @@ impl<T> Traced<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DefinitionOrigin {
+    Builtin,
     Shared,
-    /// A local file replaces the complete shared connection.
+    /// A local file replaces the shared connection or its executable.
     LocalReplacement,
     /// A connection that exists only in the local layer.
     LocalOnly,
@@ -119,6 +119,7 @@ pub(crate) struct ServerAgents {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct EffectivePermissions {
     pub(crate) agents: Option<Vec<String>>,
+    pub(crate) agents_from: Provenance,
     pub(crate) default: Traced<DefaultDecision>,
     pub(crate) tools: BTreeMap<String, Traced<Decision>>,
     /// Exact tools the local layer moved back to the default.
@@ -136,7 +137,7 @@ pub(crate) struct Server {
     pub(crate) agents: ServerAgents,
     pub(crate) permissions: EffectivePermissions,
     pub(crate) exposure: Traced<Exposure>,
-    pub(crate) targets: Traced<BTreeMap<String, Target>>,
+    pub(crate) targets: BTreeMap<String, Traced<Target>>,
     /// Hooks from the shared definition; the local layer has none.
     pub(crate) hooks: Vec<Hook>,
     pub(crate) activation: Activation,
@@ -152,15 +153,15 @@ impl Server {
             || self.permissions.tools.values().any(|t| t.from.is_local())
             || !self.permissions.use_default_tools.is_empty()
             || self.exposure.from.is_local()
-            || self.targets.from.is_local()
+            || self.permissions.agents_from.is_local()
+            || self.targets.values().any(|target| target.from.is_local())
     }
 
     /// The native key on `host`: its alias, or the server ID.
     pub(crate) fn alias(&self, host: &str) -> &str {
         self.targets
-            .value
             .get(host)
-            .and_then(|target| target.alias.as_deref())
+            .and_then(|target| target.value.alias.as_deref())
             .unwrap_or(&self.id)
     }
 }
@@ -191,6 +192,7 @@ pub(crate) struct Effective {
     pub(crate) authority: AuthorityState,
     pub(crate) packages: Vec<Package>,
     pub(crate) attribution: Attribution,
+    pub(crate) approvals: BTreeMap<String, canonic_mcp_kit::Approval>,
     pub(crate) servers: BTreeMap<String, Server>,
     pub(crate) skills: BTreeMap<String, super::skills::Skill>,
 }
@@ -199,18 +201,10 @@ pub(crate) struct Effective {
 pub(crate) const MAX_SERVERS: usize = 128;
 
 /// Resolve `snapshot`. Deterministic for the same source bytes and catalog.
-#[expect(
-    clippy::too_many_lines,
-    reason = "One pass applies the tabled merge rules in order; splitting it hides their sequence"
-)]
-pub(crate) fn resolve(snapshot: Snapshot) -> Result<Effective> {
+pub(crate) fn resolve(mut snapshot: Snapshot) -> Result<Effective> {
     let config_file = snapshot.config.name();
     let default_local = sources::name(&snapshot.root.local_config());
     let shared = model::shared_config(&snapshot.config.bytes, &config_file)?;
-    let local_file = snapshot
-        .local_config
-        .as_ref()
-        .map(super::sources::Source::name);
     let local = snapshot
         .local_config
         .as_ref()
@@ -220,44 +214,32 @@ pub(crate) fn resolve(snapshot: Snapshot) -> Result<Effective> {
         layout::Scope::Project => model::Origin::Shared,
         layout::Scope::User => model::Origin::Personal,
     };
-    let mut definitions = BTreeMap::new();
-    for (id, source) in &snapshot.definitions {
-        definitions.insert(
-            id.clone(),
-            model::server_source(&source.bytes, &source.name(), shared_origin)?,
-        );
+    // App previews and linked checkouts may start with a raw snapshot.
+    // A local overlay of Hub needs the same base as it has during setup.
+    if snapshot.local_definitions.contains_key("hub") {
+        snapshot = snapshot.with_hub();
     }
-    let mut replacements = BTreeMap::new();
+    let mut overrides = BTreeMap::new();
     for (id, source) in &snapshot.local_definitions {
-        replacements.insert(
-            id.clone(),
-            (
-                model::local_connection(&source.bytes, &source.name())?,
-                source.name(),
-            ),
-        );
-    }
-
-    let agents = AgentSelection {
-        chosen: snapshot.agents.clone(),
-    };
-
-    let overrides = local.as_ref().map(|local| &local.mcp);
-    if let (Some(overrides), Some(file)) = (overrides, local_file.as_deref()) {
-        for id in overrides.keys() {
-            if !definitions.contains_key(id) && !replacements.contains_key(id) {
-                return Err(Error::invalid(
-                    file,
-                    format!("mcp.{id}"),
-                    "names no shared or local definition",
-                ));
-            }
+        let change = model::local_source(&source.bytes, &source.name())?;
+        // A complete private Hub definition stands alone. A settings-only
+        // override inherits the built-in connection, like any other server.
+        if id == "hub"
+            && snapshot.has_builtin_hub()
+            && change
+                .connection
+                .as_ref()
+                .is_some_and(|raw| raw.transport.is_some())
+        {
+            snapshot.definitions.remove(id);
         }
+        overrides.insert(id, change);
     }
-
-    let mut ids: Vec<&String> = definitions.keys().chain(replacements.keys()).collect();
-    ids.sort();
-    ids.dedup();
+    let ids: BTreeSet<_> = snapshot
+        .definitions
+        .keys()
+        .chain(snapshot.local_definitions.keys())
+        .collect();
     if ids
         .len()
         .saturating_sub(usize::from(snapshot.has_builtin_hub()))
@@ -269,156 +251,18 @@ pub(crate) fn resolve(snapshot: Snapshot) -> Result<Effective> {
             format!("more than {MAX_SERVERS} effective servers"),
         ));
     }
+    let agents = AgentSelection {
+        chosen: snapshot.agents.clone(),
+    };
     let mut servers = BTreeMap::new();
     for id in ids {
-        let shared_file = sources::name(&snapshot.root.definition(Layer::Shared, id));
-        let base = definitions.get(id);
-        let (definition_origin, connection, connection_from) = match (base, replacements.get(id)) {
-            (Some(_), Some((connection, file))) => (
-                DefinitionOrigin::LocalReplacement,
-                connection.clone(),
-                Provenance::local(file, "connection"),
-            ),
-            (None, Some((connection, file))) => (
-                DefinitionOrigin::LocalOnly,
-                connection.clone(),
-                Provenance::local(file, "connection"),
-            ),
-            (Some(definition), None) => (
-                DefinitionOrigin::Shared,
-                definition.connection.clone(),
-                Provenance::shared(&shared_file, "connection"),
-            ),
-            (None, None) => unreachable!("every ID comes from a definition"),
-        };
-        let inherited = |field: &str| match base {
-            Some(_) => Provenance::shared(&shared_file, field),
-            None => Provenance::default(field),
-        };
-        // A local-only connection starts from the documented defaults.
-        let fallback;
-        let base: &Definition = if let Some(definition) = base {
-            definition
-        } else {
-            fallback = Definition {
-                enabled: true,
-                agents: None,
-                connection: connection.clone(),
-                permissions: Permissions::default(),
-                exposure: Exposure::default(),
-                targets: BTreeMap::new(),
-                hooks: Vec::new(),
-            };
-            &fallback
-        };
-        let change = overrides.and_then(|overrides| overrides.get(id));
-        let local_field = |field: &str| {
-            Provenance::local(
-                local_file.as_deref().unwrap_or(&default_local),
-                format!("mcp.{id}.{field}"),
-            )
-        };
-
-        let mut enabled = Traced::new(base.enabled, inherited("enabled"));
-        if let Some(value) = change.and_then(|c| c.enabled) {
-            enabled = enabled.overridden(value, local_field("enabled"));
-        }
-        let mut requested = Traced::new(base.agents.clone(), inherited("agents"));
-        if let Some(value) = change.and_then(|c| c.agents.clone()) {
-            requested = requested.overridden(Some(value), local_field("agents"));
-        }
-        let (effective, excluded) = match &requested.value {
-            None => (agents.chosen.clone(), Vec::new()),
-            Some(list) => list
-                .iter()
-                .cloned()
-                .partition(|id| agents.chosen.contains(id)),
-        };
-
-        let local_permissions = change.and_then(|c| c.permissions.as_ref());
-        let mut default = Traced::new(base.permissions.default, inherited("permissions.default"));
-        if let Some(value) = local_permissions.and_then(|p| p.default) {
-            default = default.overridden(value, local_field("permissions.default"));
-        }
-        let use_default_tools = local_permissions.map_or_default(|p| p.use_default_tools.clone());
-        let mut tools: BTreeMap<String, Traced<Decision>> = base
-            .permissions
-            .tools
-            .iter()
-            .filter(|(name, _)| !use_default_tools.contains(name))
-            .map(|(name, decision)| {
-                (
-                    name.clone(),
-                    Traced::new(*decision, inherited(&format!("permissions.tools.{name}"))),
-                )
-            })
-            .collect();
-        for (name, decision) in local_permissions.map(|p| &p.tools).into_iter().flatten() {
-            let from = local_field(&format!("permissions.tools.{name}"));
-            let traced = match tools.remove(name) {
-                Some(shared) => shared.overridden(*decision, from),
-                None => Traced::new(*decision, from),
-            };
-            tools.insert(name.clone(), traced);
-        }
-
-        let mut exposure = Traced::new(base.exposure.clone(), inherited("exposure"));
-        if let Some(value) = change.and_then(|c| c.exposure.clone()) {
-            exposure = exposure.overridden(value, local_field("exposure"));
-        }
-        let mut targets = Traced::new(base.targets.clone(), inherited("targets"));
-        if let Some(value) = change.and_then(|c| c.targets.clone()) {
-            targets = targets.overridden(value, local_field("targets"));
-        }
-        let targets_file = if targets.from.is_local() {
-            local_file.clone().unwrap_or_else(|| default_local.clone())
-        } else {
-            shared_file.clone()
-        };
-        model::targets(&targets.value, &connection, &targets_file, "targets")?;
-
-        let activation = if !enabled.value {
-            Activation::Disabled
-        } else if effective.is_empty() {
-            // A nonempty request none of whose agents was chosen is skipped,
-            // unless the server is requested explicitly.
-            if requested
-                .value
-                .as_ref()
-                .is_some_and(|list| !list.is_empty())
-            {
-                Activation::SelectionEmpty
-            } else {
-                Activation::NoTargets
-            }
-        } else {
-            Activation::Active
-        };
-        servers.insert(
-            id.clone(),
-            Server {
-                id: id.clone(),
-                definition: definition_origin,
-                connection,
-                connection_from,
-                enabled,
-                agents: ServerAgents {
-                    requested,
-                    effective,
-                    excluded,
-                },
-                permissions: EffectivePermissions {
-                    agents: base.permissions.agents.clone(),
-                    default,
-                    tools,
-                    use_default_tools,
-                },
-                exposure,
-                targets,
-                hooks: base.hooks.clone(),
-                activation,
-            },
-        );
+        let server = resolve_server(
+            &snapshot,
+            id,
+            shared_origin,
+            overrides.remove(id).unwrap_or_default(),
+        )?;
+        servers.insert(id.clone(), server);
     }
 
     let local_request = local
@@ -435,9 +279,7 @@ pub(crate) fn resolve(snapshot: Snapshot) -> Result<Effective> {
         },
     };
     if snapshot.root.scope == layout::Scope::User
-        && local
-            .as_ref()
-            .is_some_and(|v| !v.mcp.is_empty() || v.permissions.is_some())
+        && local.as_ref().is_some_and(|v| v.permissions.is_some())
     {
         return Err(Error::invalid(
             default_local,
@@ -460,8 +302,241 @@ pub(crate) fn resolve(snapshot: Snapshot) -> Result<Effective> {
         authority,
         packages: shared.packages,
         attribution: shared.attribution,
+        approvals: shared.approvals,
         servers,
         skills,
+    })
+}
+
+/// The two source names for this server. Only authored values have a file.
+struct Origins {
+    shared: Option<String>,
+    local: Option<String>,
+    builtin: bool,
+}
+
+impl Origins {
+    fn inherited(&self, field: &str) -> Provenance {
+        if self.builtin {
+            Provenance {
+                layer: "builtin",
+                file: None,
+                field: field.into(),
+            }
+        } else {
+            Provenance::shared(
+                self.shared.as_deref().expect("shared value has a source"),
+                field,
+            )
+        }
+    }
+
+    fn local(&self, field: &str) -> Provenance {
+        Provenance::local(
+            self.local.as_deref().expect("local value has a source"),
+            field,
+        )
+    }
+
+    fn setting<T>(
+        &self,
+        field: &str,
+        shared: Option<T>,
+        local: Option<T>,
+        fallback: T,
+    ) -> Traced<T> {
+        let base = match shared {
+            Some(value) => Traced::new(value, self.inherited(field)),
+            None => Traced::new(fallback, Provenance::default(field)),
+        };
+        match local {
+            Some(value) => base.overridden(value, self.local(field)),
+            None => base,
+        }
+    }
+
+    fn connection(
+        &self,
+        base: Option<&Definition>,
+        raw: Option<model::RawConnection>,
+    ) -> Result<(DefinitionOrigin, Connection, Provenance)> {
+        if let Some(raw) = raw {
+            let field = if raw.transport.is_none() {
+                "connection.command"
+            } else {
+                "connection"
+            };
+            let connection = model::local_connection(
+                raw,
+                self.local.as_deref().expect("local connection"),
+                base.map(|b| &b.connection),
+            )?;
+            let definition = if base.is_some() {
+                DefinitionOrigin::LocalReplacement
+            } else {
+                DefinitionOrigin::LocalOnly
+            };
+            return Ok((definition, connection, self.local(field)));
+        }
+        let Some(base) = base else {
+            return Err(Error::invalid(
+                self.local.as_deref().expect("local-only server"),
+                "connection",
+                "a local-only server requires a connection",
+            ));
+        };
+        let definition = if self.builtin {
+            DefinitionOrigin::Builtin
+        } else {
+            DefinitionOrigin::Shared
+        };
+        Ok((
+            definition,
+            base.connection.clone(),
+            self.inherited("connection"),
+        ))
+    }
+
+    /// Merge each named tool or target independently, preserving its origin.
+    fn overlay<T>(
+        &self,
+        prefix: &str,
+        shared: BTreeMap<String, T>,
+        local: BTreeMap<String, T>,
+    ) -> BTreeMap<String, Traced<T>> {
+        let mut values: BTreeMap<_, _> = shared
+            .into_iter()
+            .map(|(key, value)| {
+                let source = self.inherited(&format!("{prefix}.{key}"));
+                (key, Traced::new(value, source))
+            })
+            .collect();
+        for (key, value) in local {
+            let source = self.local(&format!("{prefix}.{key}"));
+            let traced = match values.remove(&key) {
+                Some(previous) => previous.overridden(value, source),
+                None => Traced::new(value, source),
+            };
+            values.insert(key, traced);
+        }
+        values
+    }
+
+    fn permissions(&self, base: Permissions, change: Permissions) -> EffectivePermissions {
+        let default = self.setting(
+            "permissions.default",
+            base.default,
+            change.default,
+            DefaultDecision::Ask,
+        );
+        let mut tools = self.overlay("permissions.tools", base.tools, change.tools);
+        for name in &change.use_default_tools {
+            tools.remove(name);
+        }
+        let agents = self.setting(
+            "permissions.agents",
+            base.agents.map(Some),
+            change.agents.map(Some),
+            None,
+        );
+        EffectivePermissions {
+            agents: agents.value,
+            agents_from: agents.from,
+            default,
+            tools,
+            use_default_tools: change.use_default_tools,
+        }
+    }
+}
+
+fn resolve_server(
+    snapshot: &Snapshot,
+    id: &str,
+    origin: model::Origin,
+    change: model::ServerSource,
+) -> Result<Server> {
+    let shared = snapshot.definitions.get(id);
+    let sources = Origins {
+        shared: shared.map(sources::Source::name),
+        local: snapshot
+            .local_definitions
+            .get(id)
+            .map(sources::Source::name),
+        builtin: id == "hub" && snapshot.has_builtin_hub(),
+    };
+    let base = shared
+        .map(|source| model::server_source(&source.bytes, &source.name(), origin))
+        .transpose()?;
+    let (definition, connection, connection_from) =
+        sources.connection(base.as_ref(), change.connection)?;
+    let base = base.unwrap_or_else(|| Definition {
+        enabled: None,
+        agents: None,
+        connection: connection.clone(),
+        permissions: Permissions::default(),
+        exposure: None,
+        targets: BTreeMap::new(),
+        hooks: Vec::new(),
+    });
+    let enabled = sources.setting("enabled", base.enabled, change.enabled, true);
+    let requested = sources.setting(
+        "agents",
+        base.agents.map(Some),
+        change.agents.map(Some),
+        None,
+    );
+    let (effective, excluded) = match &requested.value {
+        None => (snapshot.agents.clone(), Vec::new()),
+        Some(list) => list
+            .iter()
+            .cloned()
+            .partition(|id| snapshot.agents.contains(id)),
+    };
+    let permissions = sources.permissions(base.permissions, change.permissions);
+    let exposure = sources.setting(
+        "exposure",
+        base.exposure,
+        change.exposure,
+        Exposure::default(),
+    );
+    let targets = sources.overlay("targets", base.targets, change.targets);
+    for (host, target) in &targets {
+        model::validate_target(
+            host,
+            &target.value,
+            &connection,
+            target.from.file.as_deref().expect("authored target"),
+        )?;
+    }
+    let activation = if !enabled.value {
+        Activation::Disabled
+    } else if !effective.is_empty() {
+        Activation::Active
+    } else if requested
+        .value
+        .as_ref()
+        .is_some_and(|list| !list.is_empty())
+    {
+        Activation::SelectionEmpty
+    } else {
+        Activation::NoTargets
+    };
+    Ok(Server {
+        id: id.into(),
+        definition,
+        connection,
+        connection_from,
+        enabled,
+        agents: ServerAgents {
+            requested,
+            effective,
+            excluded,
+        },
+        permissions,
+        exposure,
+        targets,
+        hooks: base.hooks,
+        activation,
     })
 }
 

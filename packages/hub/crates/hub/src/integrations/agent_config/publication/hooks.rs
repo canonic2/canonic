@@ -548,7 +548,9 @@ fn repair_row(item: &Desired, group: &Value, remaining: &[Value]) -> Row {
         surfaces: item.surfaces.clone(),
         private: item.review.is_some(),
         connection_approval: false,
-        entry: Some(json!({"removed_handlers":removed,"preserved_handlers":remaining.len()})),
+        entry: Some(item.review.clone().unwrap_or_else(
+            || json!({"removed_handlers":removed,"preserved_handlers":remaining.len()}),
+        )),
     }
 }
 

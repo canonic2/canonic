@@ -47,9 +47,8 @@ pub(super) fn server<'a>(effective: &'a Effective, key: &str) -> Result<Option<&
     let mut matches = effective.servers.values().filter(|server| {
         server
             .targets
-            .value
             .values()
-            .any(|target| target.alias.as_deref() == Some(key))
+            .any(|target| target.value.alias.as_deref() == Some(key))
     });
     let found = matches.next();
     ensure!(

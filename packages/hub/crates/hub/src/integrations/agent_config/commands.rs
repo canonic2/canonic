@@ -646,6 +646,7 @@ pub(crate) fn prepare(
         installed,
         &args.servers,
     )?;
+    check_project_approvals(args, &chosen.effective)?;
     // Removal saves an empty choice. It must survive detection on the next
     // run, but a damaged record with entries is not evidence of an opt-out.
     if chosen.choice == Choice::Recorded
@@ -714,6 +715,22 @@ pub(crate) fn prepare(
         runtime_config: cli.config.clone(),
         onboarding,
     })))
+}
+
+/// Check the approvals Hub reads at startup without blocking removal.
+fn check_project_approvals(args: &SetupArgs, effective: &resolve::Effective) -> Result<()> {
+    if args.remove
+        || effective.snapshot.root.scope != Scope::Project
+        || effective.approvals.is_empty()
+    {
+        return Ok(());
+    }
+    let file = effective.snapshot.config.name();
+    crate::interface::mcp::catalog::catalog()
+        .map_err(|error| Error::invalid(&file, "approvals", error.to_string()))?
+        .with_approvals(effective.approvals.clone())
+        .map_err(|error| Error::invalid(&file, "approvals", error.to_string()))?;
+    Ok(())
 }
 
 /// Refuse `--remove` combined with a selection: it withdraws every entry.

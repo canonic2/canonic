@@ -86,42 +86,11 @@ fn attribution_is_empty(attribution: &Attribution) -> bool {
     attribution.commit.is_none() && attribution.pr.is_none()
 }
 
-/// Local permission overrides for one server.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LocalPermissions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) default: Option<DefaultDecision>,
-    #[serde(default)]
-    pub(crate) tools: BTreeMap<String, Decision>,
-    /// Exact tools that use the effective default instead of a shared decision.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) use_default_tools: Vec<String>,
-}
-
-/// One server's private selection and permission changes.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ServerOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) agents: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) permissions: Option<LocalPermissions>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) exposure: Option<Exposure>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) targets: Option<BTreeMap<String, Target>>,
-}
-
 /// `.hub/local/config.yml`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LocalConfig {
     pub(crate) schema_version: u32,
-    #[serde(default)]
-    pub(crate) mcp: BTreeMap<String, ServerOverride>,
     /// Only `authority: shield`, requesting delegation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) permissions: Option<AuthorityConfig>,
@@ -136,9 +105,12 @@ pub(crate) struct Permissions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) agents: Option<Vec<String>>,
     #[serde(default)]
-    pub(crate) default: DefaultDecision,
+    pub(crate) default: Option<DefaultDecision>,
     #[serde(default)]
     pub(crate) tools: BTreeMap<String, Decision>,
+    /// Local overrides that restore the default for specific shared tools.
+    #[serde(default)]
+    pub(crate) use_default_tools: Vec<String>,
 }
 
 /// Which catalog tools hosts expose; omission exposes the full catalog.
@@ -298,7 +270,7 @@ pub(crate) struct RawAuth {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawConnection {
-    pub(crate) transport: Transport,
+    pub(crate) transport: Option<Transport>,
     #[serde(default)]
     pub(crate) command: Option<String>,
     #[serde(default)]
@@ -432,36 +404,21 @@ pub(crate) const MAX_HOOKS: usize = 16;
 /// Largest inline plugin module source Hub admits in a hook definition.
 pub(crate) const MAX_PLUGIN_BYTES: usize = 256 * 1024;
 
-/// `.hub/mcp/<id>.yml`.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+/// The same per-server layout in both layers. Omission means inheritance
+/// locally and selects a default in the shared definition.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ServerSource {
     pub(crate) schema_version: u32,
-    #[serde(default = "enabled")]
-    pub(crate) enabled: bool,
-    #[serde(default)]
+    pub(crate) enabled: Option<bool>,
     pub(crate) agents: Option<Vec<String>>,
-    pub(crate) connection: RawConnection,
+    pub(crate) connection: Option<RawConnection>,
     #[serde(default)]
     pub(crate) permissions: Permissions,
-    #[serde(default)]
-    pub(crate) exposure: Exposure,
+    pub(crate) exposure: Option<Exposure>,
     #[serde(default)]
     pub(crate) targets: BTreeMap<String, Target>,
-    #[serde(default)]
-    pub(crate) hooks: Vec<Hook>,
-}
-
-fn enabled() -> bool {
-    true
-}
-
-/// `.hub/local/mcp/<id>.yml`: a complete replacement or local-only connection.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LocalConnection {
-    pub(crate) schema_version: u32,
-    pub(crate) connection: RawConnection,
+    pub(crate) hooks: Option<Vec<Hook>>,
 }
 
 /// A validated connection.
@@ -565,14 +522,14 @@ impl Auth {
     }
 }
 
-/// A validated shared definition, or a local-only one with defaults.
+/// A validated shared or personal definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Definition {
-    pub(crate) enabled: bool,
+    pub(crate) enabled: Option<bool>,
     pub(crate) agents: Option<Vec<String>>,
     pub(crate) connection: Connection,
     pub(crate) permissions: Permissions,
-    pub(crate) exposure: Exposure,
+    pub(crate) exposure: Option<Exposure>,
     pub(crate) targets: BTreeMap<String, Target>,
     pub(crate) hooks: Vec<Hook>,
 }
@@ -660,54 +617,10 @@ pub(crate) fn local_config(bytes: &[u8], file: &str) -> Result<LocalConfig> {
             "the local layer can only request `shield`; changing to Hub needs the authority transition review",
         ));
     }
-    for (id, server) in &config.mcp {
-        let field = format!("mcp.{id}");
-        if !super::layout::valid_id(id) {
-            return Err(Error::invalid(file, field, "invalid server ID"));
-        }
-        if let Some(agents) = &server.agents {
-            hosts(agents, file, &format!("{field}.agents"))?;
-        }
-        if let Some(permissions) = &server.permissions {
-            if permissions.default == Some(DefaultDecision::Allow) {
-                return Err(Error::invalid(
-                    file,
-                    format!("{field}.permissions.default"),
-                    "the local layer can set only `ask` or `deny`; approve every tool in the shared definition",
-                ));
-            }
-            tool_names(
-                permissions.tools.keys(),
-                file,
-                &format!("{field}.permissions.tools"),
-            )?;
-            tool_names(
-                permissions.use_default_tools.iter(),
-                file,
-                &format!("{field}.permissions.use_default_tools"),
-            )?;
-            let mut seen = BTreeSet::new();
-            if permissions
-                .use_default_tools
-                .iter()
-                .any(|name| !seen.insert(name) || permissions.tools.contains_key(name))
-            {
-                return Err(Error::invalid(
-                    file,
-                    format!("{field}.permissions.use_default_tools"),
-                    "names must be unique and absent from permissions.tools",
-                ));
-            }
-        }
-        if let Some(exposure) = &server.exposure {
-            exposure_tools(exposure, file, &format!("{field}.exposure"))?;
-        }
-    }
     Ok(config)
 }
 
-/// Parse and validate a shared definition.
-pub(crate) fn server_source(bytes: &[u8], file: &str, origin: Origin) -> Result<Definition> {
+fn server_settings(bytes: &[u8], file: &str) -> Result<ServerSource> {
     let source: ServerSource = yaml::parse(bytes, file)?;
     version(source.schema_version, file)?;
     if let Some(agents) = &source.agents {
@@ -717,10 +630,67 @@ pub(crate) fn server_source(bytes: &[u8], file: &str, origin: Origin) -> Result<
         hosts(agents, file, "permissions.agents")?;
     }
     tool_names(source.permissions.tools.keys(), file, "permissions.tools")?;
-    exposure_tools(&source.exposure, file, "exposure")?;
-    let connection = connection(source.connection, file, origin)?;
-    targets(&source.targets, &connection, file, "targets")?;
-    hooks(&source.hooks, file)?;
+    if let Some(exposure) = &source.exposure {
+        exposure_tools(exposure, file, "exposure")?;
+    }
+    Ok(source)
+}
+
+/// Parse a private layer. Only a shared or personal definition can supply
+/// lifecycle hooks or grant access to every current and future tool.
+pub(crate) fn local_source(bytes: &[u8], file: &str) -> Result<ServerSource> {
+    let source = server_settings(bytes, file)?;
+    if source.hooks.is_some() {
+        return Err(Error::invalid(
+            file,
+            "hooks",
+            "define hooks in the shared file",
+        ));
+    }
+    let permissions = &source.permissions;
+    if permissions.default == Some(DefaultDecision::Allow) {
+        return Err(Error::invalid(
+            file,
+            "permissions.default",
+            "the local layer can set only `ask` or `deny`; approve every tool in the shared definition",
+        ));
+    }
+    let reset = "permissions.use_default_tools";
+    tool_names(permissions.use_default_tools.iter(), file, reset)?;
+    let mut seen = BTreeSet::new();
+    if permissions
+        .use_default_tools
+        .iter()
+        .any(|name| !seen.insert(name) || permissions.tools.contains_key(name))
+    {
+        return Err(Error::invalid(
+            file,
+            reset,
+            "names must be unique and absent from permissions.tools",
+        ));
+    }
+    Ok(source)
+}
+
+/// Parse and validate a shared definition.
+pub(crate) fn server_source(bytes: &[u8], file: &str, origin: Origin) -> Result<Definition> {
+    let source = server_settings(bytes, file)?;
+    if !source.permissions.use_default_tools.is_empty() {
+        return Err(Error::invalid(
+            file,
+            "permissions.use_default_tools",
+            "only local overrides can reset shared decisions",
+        ));
+    }
+    let raw = source
+        .connection
+        .ok_or_else(|| Error::invalid(file, "connection", "missing field `connection`"))?;
+    let connection = connection(raw, file, origin)?;
+    for (host, target) in &source.targets {
+        validate_target(host, target, &connection, file)?;
+    }
+    let declared_hooks = source.hooks.unwrap_or_default();
+    hooks(&declared_hooks, file)?;
     Ok(Definition {
         enabled: source.enabled,
         agents: source.agents,
@@ -728,7 +698,7 @@ pub(crate) fn server_source(bytes: &[u8], file: &str, origin: Origin) -> Result<
         permissions: source.permissions,
         exposure: source.exposure,
         targets: source.targets,
-        hooks: source.hooks,
+        hooks: declared_hooks,
     })
 }
 
@@ -852,11 +822,41 @@ fn validate_command_hook(hook: &Hook, command: &str, file: &str, field: &str) ->
     Ok(())
 }
 
-/// Parse and validate a local connection file.
-pub(crate) fn local_connection(bytes: &[u8], file: &str) -> Result<Connection> {
-    let source: LocalConnection = yaml::parse(bytes, file)?;
-    version(source.schema_version, file)?;
-    connection(source.connection, file, Origin::Private)
+/// An explicit transport replaces the whole connection. A command alone
+/// changes only the executable of an existing stdio connection.
+pub(crate) fn local_connection(
+    raw: RawConnection,
+    file: &str,
+    inherited: Option<&Connection>,
+) -> Result<Connection> {
+    if raw.transport.is_some() {
+        return connection(raw, file, Origin::Private);
+    }
+    let Some(Connection::Stdio(base)) = inherited else {
+        return Err(Error::invalid(
+            file,
+            "connection.transport",
+            "a new connection requires a transport",
+        ));
+    };
+    if raw.args.is_some()
+        || raw.cwd.is_some()
+        || raw.env.is_some()
+        || raw.inherit_env.is_some()
+        || raw.url.is_some()
+        || raw.headers.is_some()
+        || raw.auth.is_some()
+    {
+        return Err(Error::invalid(
+            file,
+            "connection.transport",
+            "set transport to replace the connection or provide only command to change the executable",
+        ));
+    }
+    Ok(Connection::Stdio(Stdio {
+        command: executable(raw.command, file)?,
+        ..base.clone()
+    }))
 }
 
 fn hosts(ids: &[String], file: &str, field: &str) -> Result<()> {
@@ -910,52 +910,71 @@ fn exposure_tools(exposure: &Exposure, file: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate per-host targets against the connection they configure.
-pub(crate) fn targets(
-    targets: &BTreeMap<String, Target>,
+/// Validate a target against the connection it will actually use.
+pub(crate) fn validate_target(
+    host: &str,
+    target: &Target,
     connection: &Connection,
     file: &str,
-    field: &str,
 ) -> Result<()> {
-    for (host, target) in targets {
-        let field = format!("{field}.{host}");
-        if crate::integrations::hosts::get(host).is_none() {
-            return Err(Error::invalid(file, field, "unknown agent ID"));
-        }
-        if let Some(alias) = &target.alias
-            && (alias.is_empty()
-                || alias.len() > 128
-                || alias.chars().any(|c| c.is_control() || c.is_whitespace()))
-        {
+    let field = format!("targets.{host}");
+    if crate::integrations::hosts::get(host).is_none() {
+        return Err(Error::invalid(file, field, "unknown agent ID"));
+    }
+    if let Some(alias) = &target.alias
+        && (alias.is_empty()
+            || alias.len() > 128
+            || alias.chars().any(|c| c.is_control() || c.is_whitespace()))
+    {
+        return Err(Error::invalid(
+            file,
+            format!("{field}.alias"),
+            "aliases are 1–128 characters without whitespace or control characters",
+        ));
+    }
+    if let Some(callback) = &target.oauth {
+        if !matches!(
+            connection,
+            Connection::Http(Http {
+                auth: Auth::NativeOAuth { .. },
+                ..
+            })
+        ) {
             return Err(Error::invalid(
                 file,
-                format!("{field}.alias"),
-                "aliases are 1–128 characters without whitespace or control characters",
+                format!("{field}.oauth"),
+                "callback overrides apply only to remote servers with native OAuth",
             ));
         }
-        if let Some(callback) = &target.oauth {
-            if !matches!(
-                connection,
-                Connection::Http(Http {
-                    auth: Auth::NativeOAuth { .. },
-                    ..
-                })
-            ) {
-                return Err(Error::invalid(
-                    file,
-                    format!("{field}.oauth"),
-                    "callback overrides apply only to remote servers with native OAuth",
-                ));
-            }
-            self::callback(callback, file, &format!("{field}.oauth"))?;
-        }
+        self::callback(callback, file, &format!("{field}.oauth"))?;
     }
     Ok(())
 }
 
+fn executable(raw: Option<String>, file: &str) -> Result<String> {
+    let command = raw.ok_or_else(|| {
+        Error::invalid(
+            file,
+            "connection.command",
+            "stdio connections require a command",
+        )
+    })?;
+    if command.is_empty() || command.chars().any(char::is_control) {
+        return Err(Error::invalid(
+            file,
+            "connection.command",
+            "expected a nonempty literal executable without control characters",
+        ));
+    }
+    Ok(command)
+}
+
 /// Validate a raw connection into its transport's shape.
 pub(crate) fn connection(raw: RawConnection, file: &str, origin: Origin) -> Result<Connection> {
-    match raw.transport {
+    match raw
+        .transport
+        .ok_or_else(|| Error::invalid(file, "connection.transport", "missing field `transport`"))?
+    {
         Transport::Stdio => {
             if raw.url.is_some() || raw.headers.is_some() || raw.auth.is_some() {
                 return Err(Error::invalid(
@@ -964,20 +983,7 @@ pub(crate) fn connection(raw: RawConnection, file: &str, origin: Origin) -> Resu
                     "stdio connections do not accept url, headers or auth",
                 ));
             }
-            let command = raw.command.ok_or_else(|| {
-                Error::invalid(
-                    file,
-                    "connection.command",
-                    "stdio connections require a command",
-                )
-            })?;
-            if command.is_empty() || command.chars().any(char::is_control) {
-                return Err(Error::invalid(
-                    file,
-                    "connection.command",
-                    "expected a nonempty literal executable without control characters",
-                ));
-            }
+            let command = executable(raw.command, file)?;
             let args = raw.args.unwrap_or_default();
             for arg in &args {
                 match arg {

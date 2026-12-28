@@ -950,9 +950,10 @@ approvals:
   error and nothing runs.
 - `setup` always asks; `allow` on it is refused.
 
-Hub reads `approvals` when `hub mcp serve` starts, so reconnect the Hub MCP
-server after changing it. A tool name Hub doesn't publish stops the server
-with an error naming the file. If `.hub/config.yml` can't be read, Hub keeps
+Use `hub setup --dry-run` or `hub mcp serve --check` to catch an unknown tool
+or an attempt to skip a required approval before connecting. Setup and server
+startup reject the same settings and identify the file and tool. Reconnect
+the Hub MCP server after changing `approvals` to load the new settings. If `.hub/config.yml` can't be read, Hub keeps
 its built-in approvals.
 
 ## Troubleshooting

@@ -63,7 +63,8 @@ fn shared_definitions_resolve_with_shared_provenance() {
     let from = &server.permissions.tools["search"].from;
     assert_eq!(from.layer, "shared");
     assert_eq!(from.file.as_deref(), Some(".hub/mcp/acme-search.yml"));
-    assert_eq!(server.enabled.from.layer, "shared");
+    assert_eq!(server.enabled.from.layer, "default");
+    assert_eq!(server.permissions.default.from.layer, "shared");
     assert!(!server.private());
 }
 
@@ -99,14 +100,36 @@ fn a_local_definition_replaces_the_whole_connection() {
 }
 
 #[test]
+fn executable_only_override_keeps_the_shared_launch_and_rules() {
+    let local = (
+        ".hub/local/mcp/acme-search.yml",
+        "schema_version: 1\nconnection: {command: /opt/acme}\n",
+    );
+    let (_temp, effective) = project(&[CONFIG, SEARCH, local], CHOSEN);
+    let server = &effective.unwrap().servers["acme-search"];
+    let Connection::Stdio(stdio) = &server.connection else {
+        panic!()
+    };
+    assert_eq!(stdio.command, "/opt/acme");
+    assert_eq!(stdio.args.len(), 1);
+    assert!(stdio.env.contains_key("ACME_MODE"));
+    assert_eq!(server.agents.effective, ["claude", "cursor"]);
+    assert_eq!(
+        server.permissions.tools["project_delete"].value,
+        Decision::Deny
+    );
+    assert_eq!(server.connection_from.field, "connection.command");
+}
+
+#[test]
 fn local_overrides_replace_values_and_record_what_they_supersede() {
     let (_temp, effective) = project(
         &[
             CONFIG,
             SEARCH,
             (
-                ".hub/local/config.yml",
-                "schema_version: 1\nmcp:\n  acme-search:\n    permissions:\n      tools:\n        search: ask\n      use_default_tools: [project_delete]\n    exposure:\n      tools: [search]\n",
+                ".hub/local/mcp/acme-search.yml",
+                "schema_version: 1\npermissions:\n  tools:\n    search: ask\n  use_default_tools: [project_delete]\nexposure:\n  tools: [search]\n",
             ),
         ],
         &["claude", "codex", "kimi"],
@@ -144,7 +167,7 @@ fn activation_distinguishes_disabled_deliberate_and_empty_selections() {
     let resolve = |source: (&str, String), local: Option<&str>| {
         let mut files = vec![CONFIG, (source.0, source.1.as_str())];
         if let Some(local) = local {
-            files.push((".hub/local/config.yml", local));
+            files.push((".hub/local/mcp/acme.yml", local));
         }
         let (_temp, effective) = project(&files, CHOSEN);
         effective.unwrap().servers["acme"].activation
@@ -160,10 +183,7 @@ fn activation_distinguishes_disabled_deliberate_and_empty_selections() {
         Activation::Disabled
     );
     assert_eq!(
-        resolve(
-            base(""),
-            Some("schema_version: 1\nmcp:\n  acme:\n    enabled: false\n")
-        ),
+        resolve(base(""), Some("schema_version: 1\nenabled: false\n")),
         Activation::Disabled
     );
 }
@@ -197,12 +217,15 @@ fn local_only_connections_default_to_ask_and_every_effective_agent() {
 
 #[test]
 fn ambiguous_or_dangling_local_changes_refuse() {
-    for local in [
-        "schema_version: 1\nmcp:\n  acme-missing:\n    enabled: false\n",
-        "schema_version: 1\nmcp:\n  acme-search:\n    agents: [acme-agent]\n",
+    for (id, local) in [
+        ("acme-missing", "enabled: false"),
+        ("acme-search", "agents: [acme-agent]"),
+        ("acme-search", "connection: {command: new, args: [partial]}"),
+        ("acme-missing", "connection: {command: acme}"),
     ] {
-        let (_temp, effective) =
-            project(&[CONFIG, SEARCH, (".hub/local/config.yml", local)], CHOSEN);
+        let path = format!(".hub/local/mcp/{id}.yml");
+        let text = format!("schema_version: 1\n{local}\n");
+        let (_temp, effective) = project(&[CONFIG, SEARCH, (&path, &text)], CHOSEN);
         assert_eq!(effective.unwrap_err().code(), "configuration_invalid");
     }
     // A local replacement must still satisfy the shared targets.
@@ -221,6 +244,36 @@ fn ambiguous_or_dangling_local_changes_refuse() {
         CHOSEN,
     );
     assert_eq!(effective.unwrap_err().code(), "configuration_invalid");
+}
+
+#[test]
+fn local_hub_settings_can_inherit_or_supply_the_connection() {
+    let path = ".hub/local/mcp/hub.yml";
+    for (contents, expected) in [
+        (
+            "permissions: {agents: [codex], tools: {task_show: ask}}",
+            DefinitionOrigin::Builtin,
+        ),
+        (
+            "connection: {transport: stdio, command: custom-hub}",
+            DefinitionOrigin::LocalOnly,
+        ),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let file = format!("schema_version: 1\n{contents}\n");
+        write(temp.path(), &[CONFIG, (path, &file)]);
+        let root = Root::new(temp.path().canonicalize().unwrap(), Scope::Project);
+        let result = resolve(Snapshot::capture(&root).unwrap().with_hub()).unwrap();
+        let hub = &result.servers["hub"];
+        assert_eq!(hub.definition, expected);
+        if expected == DefinitionOrigin::Builtin {
+            assert_eq!(hub.permissions.agents_from.file.as_deref(), Some(path));
+            assert_eq!(hub.permissions.agents.as_ref().unwrap(), &["codex"]);
+        } else {
+            assert!(hub.permissions.agents.is_none());
+        }
+        result.snapshot.revalidate().unwrap();
+    }
 }
 
 #[test]

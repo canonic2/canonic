@@ -135,7 +135,12 @@ fn isolated_user_scope_setup_stays_in_the_test_home() {
     let root = TestProject::new();
     let home = &root.home;
     fs::create_dir_all(home.join(".hub/mcp")).unwrap();
-    fs::write(home.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    // Hub's server reads approvals only from the project marker.
+    fs::write(
+        home.join(".hub/config.yml"),
+        "schema_version: 1\napprovals: {acme_missing: ask}\n",
+    )
+    .unwrap();
     fs::write(home.join(".hub/mcp/acme.yml"), SOURCE).unwrap();
     let setup = |mode: &str| {
         let mut command = Command::new(assert_cmd::cargo::cargo_bin!("hub"));
@@ -745,7 +750,9 @@ fn own_server_tool_approval_requires_a_terminal_and_uses_the_bundled_catalog() {
 fn managed_auth_setup_yes_refuses_pending_tool_approvals() {
     let root = fixture();
     let definition = root.path().join(".hub/mcp/acme.yml");
-    let approved = format!("{SOURCE}permissions:\n  default: allow\n");
+    let approved = format!(
+        "{SOURCE}targets: {{codex: {{alias: acme-personal}}}}\npermissions:\n  default: allow\n"
+    );
     fs::write(&definition, &approved).unwrap();
     let list = root.path().join("catalog.json");
     fs::write(
@@ -766,9 +773,12 @@ fn managed_auth_setup_yes_refuses_pending_tool_approvals() {
     )
     .assert()
     .success();
-    let refused = command(&root, &["mcp", "auth", "setup", "acme", "--yes", "--json"])
-        .assert()
-        .failure();
+    let refused = command(
+        &root,
+        &["mcp", "auth", "setup", "acme-personal", "--yes", "--json"],
+    )
+    .assert()
+    .failure();
     let error = json(refused.get_output());
     assert!(error["error"]["context"]["message"].as_str().is_some_and(|message| message.contains("Hook and tool permission changes need review")), "{error}");
     assert_eq!(fs::read_to_string(definition).unwrap(), approved);
@@ -924,6 +934,103 @@ fn unowned_entries_and_unsupported_hosts_refuse_in_review() {
     )
     .assert()
     .success();
+}
+
+#[test]
+fn setup_and_catalog_check_refuse_the_same_approvals_as_startup() {
+    let root = unchosen();
+    for (name, approval) in [("acme_missing", "ask"), ("setup", "allow")] {
+        fs::write(
+            root.path().join(".hub/config.yml"),
+            format!("schema_version: 1\napprovals:\n  {name}: {approval}\n"),
+        )
+        .unwrap();
+        for args in [
+            &["setup", "--agent", "codex", "--dry-run", "--json"][..],
+            &["setup", "--agent", "codex", "--yes"][..],
+            &["mcp", "serve", "--check"][..],
+            &["mcp", "serve"][..],
+        ] {
+            let result = command(&root, args).assert().failure();
+            let output = result.get_output();
+            let error = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                error.contains("config.yml") && error.contains("approvals") && error.contains(name),
+                "{args:?}: {error}"
+            );
+        }
+        assert!(!root.path().join(".codex/config.toml").exists());
+    }
+    fs::write(
+        root.path().join(".hub/config.yml"),
+        "schema_version: 1\napprovals: {process_list: ask}\n",
+    )
+    .unwrap();
+    command(&root, &["mcp", "serve", "--check"])
+        .assert()
+        .success();
+    command(&root, &["setup", "--agent", "codex", "--dry-run"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn setup_identifies_builtins_and_explicit_defaults_in_both_formats() {
+    let root = fixture();
+    let preview = || {
+        json(
+            command(&root, &["setup", "--dry-run", "--json"])
+                .assert()
+                .success()
+                .get_output(),
+        )
+    };
+    let initial = preview();
+    let servers = initial["data"]["configuration"]["servers"]
+        .as_array()
+        .unwrap();
+    let hub = servers.iter().find(|s| s["id"] == "hub").unwrap();
+    assert_eq!(hub["definition"], "builtin");
+    assert_eq!(hub["connection_from"]["layer"], "builtin");
+    assert!(hub["connection_from"].get("file").is_none());
+    let acme = servers.iter().find(|s| s["id"] == "acme").unwrap();
+    for field in [
+        &acme["enabled"],
+        &acme["agents"]["requested"],
+        &acme["permissions"]["default"],
+        &acme["exposure"],
+    ] {
+        assert_eq!(field["from"]["layer"], "default", "{field}");
+        assert!(field["from"].get("file").is_none());
+    }
+    let plain = command(&root, &["setup", "--dry-run"]).assert().success();
+    let text = String::from_utf8_lossy(&plain.get_output().stdout);
+    assert!(
+        text.contains("builtin") && !text.contains(".hub/mcp/hub.yml"),
+        "{text}"
+    );
+
+    let path = ".hub/mcp/hub.yml";
+    fs::write(root.path().join(path), "schema_version: 1\nenabled: true\nconnection: {transport: stdio, command: hub, args: [mcp, serve]}\npermissions: {default: ask}\n").unwrap();
+    let authored = preview();
+    let hub = authored["data"]["configuration"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "hub")
+        .unwrap();
+    for from in [
+        &hub["connection_from"],
+        &hub["enabled"]["from"],
+        &hub["permissions"]["default"]["from"],
+    ] {
+        assert_eq!(from["layer"], "shared");
+        assert_eq!(from["file"], path);
+    }
 }
 
 #[test]

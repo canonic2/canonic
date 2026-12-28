@@ -1073,8 +1073,8 @@ fn workspace_mcp_refuses_unsupported_agent_before_writing_other_entries() {
 
     // A local opt-out still lets the same host publish ordinary entries.
     project.edit(
-        ".hub/local/config.yml",
-        "schema_version: 1\nmcp:\n  web:\n    enabled: false\n",
+        ".hub/local/mcp/web.yml",
+        "schema_version: 1\nenabled: false\n",
     );
     project.sync().unwrap();
     assert_eq!(
@@ -3031,6 +3031,21 @@ fn inherited_permission_rules_preserve_ask_and_report_stronger_rules() {
         project.json(".claude/settings.local.json")["permissions"]["ask"],
         json!(["mcp__acme-search__delete"])
     );
+
+    project.edit(
+        ".hub/mcp/tracker.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: tracker}\n",
+    );
+    let review = project.plan(&Selection::default(), false).unwrap().review();
+    assert!(
+        review["permission_notices"]
+            .to_string()
+            .contains("takes precedence")
+    );
+    assert_eq!(
+        super::super::summary::compact(&review)["permission_notices_total"],
+        0
+    );
 }
 
 #[test]
@@ -3743,6 +3758,64 @@ fn earlier_receipts_with_a_tool_review_still_load() {
 }
 
 #[test]
+fn local_targets_follow_each_agents_shared_alias_independently() {
+    let shared = ".hub/mcp/acme.yml";
+    let local = ".hub/local/mcp/acme.yml";
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme}\ntargets:\n  codex: {alias: acme-main}\n  claude: {alias: acme-shared}\n";
+    let project = Project::new(&[
+        CONFIG,
+        (shared, source),
+        (
+            local,
+            "schema_version: 1\ntargets: {codex: {alias: acme-personal}}\n",
+        ),
+    ]);
+    let check = |claude: &str, codex: &str| {
+        project.sync().unwrap();
+        assert!(project.json(".mcp.json")["mcpServers"][claude].is_object());
+        assert_eq!(
+            project.json(CLAUDE_LOCAL)["enabledMcpjsonServers"],
+            json!([claude])
+        );
+        let settings: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+        assert!(settings["mcp_servers"].get(codex).is_some());
+    };
+    let effective = resolve::resolve(Snapshot::capture(&project.root()).unwrap()).unwrap();
+    let shown = super::super::privacy::server(&effective.servers["acme"]);
+    assert_eq!(shown["targets"]["codex"]["from"]["file"], local);
+    assert_eq!(
+        shown["targets"]["codex"]["supersedes"]["value"]["alias"],
+        "acme-main"
+    );
+    assert_eq!(shown["targets"]["claude"]["from"]["file"], shared);
+    check("acme-shared", "acme-personal");
+    project.edit(shared, &source.replace("acme-shared", "acme-new"));
+    check("acme-new", "acme-personal");
+    project.edit(local, "schema_version: 1\ntargets: {codex: {}}\n");
+    check("acme-new", "acme");
+    project.edit(local, "schema_version: 1\n");
+    check("acme-new", "acme-main");
+}
+
+#[test]
+fn shared_and_local_servers_publish_the_same_reviewed_named_rules() {
+    let definition = "schema_version: 1\nconnection: {transport: stdio, command: acme}\nagents: [codex]\npermissions: {agents: [codex], tools: {status: allow}}\n";
+    for path in [".hub/mcp/acme.yml", ".hub/local/mcp/acme.yml"] {
+        let project = Project::new(&[CONFIG, (path, definition)]);
+        let plan = project.plan(&Selection::default(), false).unwrap();
+        assert!(plan.requires_confirmation());
+        assert_eq!(project.read(".codex/config.toml"), "");
+        plan.apply(&project.environment()).unwrap();
+        let settings: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+        assert_eq!(
+            settings["mcp_servers"]["acme"]["tools"]["status"]["approval_mode"].as_str(),
+            Some("approve")
+        );
+        assert_eq!(project.read(".mcp.json"), "");
+    }
+}
+
+#[test]
 fn local_permission_reset_distinguishes_inheritance_from_the_connection_default() {
     let project = Project::new(&[CONFIG, (
         ".hub/mcp/acme.yml",
@@ -3755,10 +3828,10 @@ fn local_permission_reset_distinguishes_inheritance_from_the_connection_default(
     };
     project.sync().unwrap();
     assert!(disabled());
-    let local = ".hub/local/config.yml";
+    let local = ".hub/local/mcp/acme.yml";
     project.edit(
         local,
-        "schema_version: 1\nmcp: {acme: {permissions: {use_default_tools: [delete]}}}\n",
+        "schema_version: 1\npermissions: {use_default_tools: [delete]}\n",
     );
     let reset = project.plan(&Selection::default(), false).unwrap();
     assert!(reset.requires_confirmation());
@@ -3853,7 +3926,7 @@ fn default_allow_approves_the_whole_server_on_each_agent() {
     assert!(
         review["notes"]
             .to_string()
-            .contains("acme-search: claude, codex run every tool without asking"),
+            .contains("acme-search: Hub allows all current and future tools for claude, codex"),
         "{review}"
     );
 
@@ -4790,9 +4863,20 @@ fn hooks_run_the_command_a_local_connection_pins() {
     // A private connection replacement pins the binary for the server and its hooks.
     project.edit(
         ".hub/local/mcp/acme-guard.yml",
-        "schema_version: 1\nconnection:\n  transport: stdio\n  command: /opt/acme/bin/acme-guard\n  args: [serve]\n",
+        "schema_version: 1\nconnection: {command: /opt/acme/bin/acme-guard}\n",
     );
-    project.sync().unwrap();
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let preview = plan.review();
+    let applied = plan.apply(&project.environment()).unwrap();
+    let repeat = project.plan(&Selection::default(), false).unwrap();
+    for report in [
+        preview,
+        applied,
+        repeat.review(),
+        status(&project.root()).unwrap(),
+    ] {
+        assert!(!report.to_string().contains("/opt/acme"), "{report}");
+    }
     assert_eq!(
         command(&project),
         "'/opt/acme/bin/acme-guard' check --event PreToolUse"
@@ -5675,10 +5759,9 @@ fn local_overrides_go_straight_into_the_agent_files() {
 
     // A server disabled locally is withdrawn from the agent files, and
     // removing the local change publishes the shared value again.
-    fs::remove_file(project.temp.path().join(".hub/local/mcp/acme-docs.yml")).unwrap();
     project.edit(
-        ".hub/local/config.yml",
-        "schema_version: 1\nmcp:\n  acme-docs:\n    enabled: false\n",
+        ".hub/local/mcp/acme-docs.yml",
+        "schema_version: 1\nenabled: false\n",
     );
     project.sync().unwrap();
     assert!(
@@ -5686,7 +5769,7 @@ fn local_overrides_go_straight_into_the_agent_files() {
             .get("acme-docs")
             .is_none()
     );
-    fs::remove_file(project.temp.path().join(".hub/local/config.yml")).unwrap();
+    fs::remove_file(project.temp.path().join(".hub/local/mcp/acme-docs.yml")).unwrap();
     project.sync().unwrap();
     assert_eq!(
         project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
@@ -5827,7 +5910,14 @@ fn bridge_identity_explicit_source_reconciles_receipt_drift_only_on_adoption() {
 
 #[test]
 fn bridge_identity_linked_workspaces_inherit_and_reconcile_the_project_default() {
-    let project = Project::new(&[CONFIG, BRIDGED]);
+    let project = Project::new(&[
+        CONFIG,
+        BRIDGED,
+        (
+            ".hub/local/mcp/hub.yml",
+            "schema_version: 1\nenabled: true\n",
+        ),
+    ]);
     let checkout = Project::new(&[CONFIG, BRIDGED]);
     // Model a checkout that acquired its own ID before being attached to Hub.
     checkout.sync().unwrap();
