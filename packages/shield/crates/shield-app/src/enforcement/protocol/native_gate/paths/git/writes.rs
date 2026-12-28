@@ -20,6 +20,8 @@ use super::{Access, Invocation, Reach, classify, resolve_existing};
 use crate::enforcement::protocol::native_gate::paths::Guard;
 use crate::enforcement::protocol::native_gate::paths::{Finding, Protection};
 use std::path::{Path, PathBuf};
+mod patch;
+pub(in crate::enforcement::protocol::native_gate::paths) use patch::Patch;
 mod query;
 pub(super) use query::{all_commits, worktree_root};
 #[cfg(test)]
@@ -120,6 +122,14 @@ fn inspect_with(
     }
     if invocation.subcommand == "stash"
         && let Some(finding) = stash_all(&target, invocation, ask)
+    {
+        return super::super::Inspection::plain(finding);
+    }
+    if invocation.subcommand == "apply"
+        && invocation.ordinary
+        && target.known
+        && guard.explicit_access()
+        && let Some(finding) = patch::inspect(&target, rest)
     {
         return super::super::Inspection::plain(finding);
     }
@@ -255,7 +265,11 @@ fn stash_all_paths<'a>(options: &'a [&'a str]) -> Option<&'a [&'a str]> {
 
 fn stash_literal(spec: &str) -> bool {
     let path = spec.strip_prefix(":(top,literal)").unwrap_or(spec);
-    !path.contains([':', '\\', '*', '?', '['])
+    !path.contains(['*', '?', '[']) && literal_relative(path)
+}
+
+fn literal_relative(path: &str) -> bool {
+    !path.contains([':', '\\'])
         && !path.chars().any(char::is_control)
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
@@ -711,7 +725,7 @@ fn rm(target: &Target, rest: &[&str]) -> Finding {
 }
 
 /// `git apply` writes the files its patches name unless it only reports or
-/// changes the index; the patches are not read here.
+/// changes the index. A single saved patch is checked separately above.
 fn apply(rest: &[&str]) -> Finding {
     const VALUED: &[&str] = &[
         "-p",

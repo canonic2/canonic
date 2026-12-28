@@ -71,6 +71,10 @@ pub(super) struct ProjectReads<'a> {
     explicit_access: bool,
     managed: std::cell::OnceCell<crate::agents::hub_workspace::ManagedRoots>,
     writable: std::cell::OnceCell<Vec<PathBuf>>,
+    write_exclusions: std::cell::OnceCell<Vec<(PathBuf, PathBuf)>>,
+    /// The same invocation occurs in the shell report and its operation.
+    /// Inspect its patch once, including when the fixed checks run again.
+    patch: Option<git::Patch>,
 }
 
 impl<'a> ProjectReads<'a> {
@@ -97,6 +101,8 @@ impl<'a> ProjectReads<'a> {
             explicit_access: false,
             managed: std::cell::OnceCell::new(),
             writable: std::cell::OnceCell::new(),
+            write_exclusions: std::cell::OnceCell::new(),
+            patch: None,
         }
     }
 
@@ -105,8 +111,35 @@ impl<'a> ProjectReads<'a> {
         self
     }
 
+    pub(super) fn with_shell(mut self, shell: &Value) -> Self {
+        self.patch = git::Patch::from_shell(shell);
+        self
+    }
+
     fn denies(&self, path: &Path, descendants: bool) -> Option<&str> {
         self.access.denied(path, descendants)
+    }
+
+    /// Match a verified destination against both spellings of each exclusion.
+    fn denies_write(&self, path: &Path) -> Option<&str> {
+        let entries = &self.paths.deny_write;
+        self.write_exclusions
+            .get_or_init(|| {
+                entries
+                    .iter()
+                    .map(|entry| {
+                        let declared =
+                            crate::configuration::AccessPaths::exclusion_path(self.root, entry);
+                        let resolved = resolve_existing(&declared);
+                        (declared, resolved)
+                    })
+                    .collect()
+            })
+            .iter()
+            .zip(entries)
+            .find_map(|((declared, resolved), entry)| {
+                (within(path, declared) || within(path, resolved)).then_some(entry.as_str())
+            })
     }
 
     /// Whether `path` is inside an approved read root.
@@ -142,6 +175,8 @@ pub(super) enum Protection {
     Blocked,
     /// The active project excludes this content from reads.
     DeniedRead,
+    /// The active project excludes a patch destination from writes.
+    DeniedWrite,
     /// Git will read the stash selection from mutable input after handoff.
     UnverifiedStashPaths,
     /// Git records the entire index, whose protected entries were not clear.

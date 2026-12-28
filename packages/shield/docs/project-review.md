@@ -259,11 +259,25 @@ branch without it, run `git fetch` on its own. When it finishes, run
 `git merge --ff-only` or `git rebase` as a separate command. Shield can then
 check the fetched commits, and this check asks only when they change one of its
 files.
-Commands that apply patches or run other commands, such as `git am` and
-`git rebase --exec`, need review in both.
 
-Shield ignores a `protection` key in `config.yml` or `config.local.yml`;
+Shield ignores a `protection` key in `config.yml` or `config.local.yml`.
 `status` reports it until you remove it.
+
+### Applying a saved Git patch
+
+With explicit access, run `git apply target/feature.patch` on its own from
+the worktree root. Shield asks Git to list the files without applying the
+patch. Your rules decide the command when all the targets are ordinary
+writable files. Protected paths and your read and write exclusions still
+apply. Shield checks the saved patch at request time. Keep it unchanged
+until Git finishes.
+
+Save the patch as a regular file in an approved read folder or the agent's
+temporary folder. Shield can check one UTF-8 patch up to 4 MiB that edits,
+creates or deletes up to 256 text files. Patches on standard input, renames,
+binary changes, and commands with path-changing options still need review.
+Legacy policy requires review for working-tree patches. Commands such as
+`git am` and `git rebase --exec` need review in both.
 
 ### Allowing one blocked request
 

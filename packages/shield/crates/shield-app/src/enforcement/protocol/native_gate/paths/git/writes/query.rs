@@ -43,16 +43,8 @@ pub(in crate::enforcement::protocol::native_gate::paths::git) fn all_commits(
     };
     check.args(["cat-file", "--batch-check=%(objecttype)"]);
     let input: String = names.iter().flat_map(|name| [*name, "\n"]).collect();
-    let Some((status, bytes, total)) = execute_with(check, Some(input.into_bytes()), deadline)
-    else {
-        return false;
-    };
-    status.success()
-        && total == bytes.len() as u64
-        && std::str::from_utf8(&bytes).is_ok_and(|text| {
-            let types: Vec<_> = text.lines().collect();
-            types.len() == names.len() && types.iter().all(|kind| *kind == "commit")
-        })
+    stdout_with(check, Some(input.into_bytes()), deadline)
+        .is_some_and(|text| text.lines().eq(names.iter().map(|_| "commit")))
 }
 
 /// The inspection Git, running in `repo`; None when the host has none.
@@ -172,7 +164,11 @@ fn execute(
 
 /// The complete text output of a command that succeeds.
 fn stdout(command: Command, deadline: Instant) -> Option<String> {
-    let (status, bytes, total) = execute(command, deadline)?;
+    stdout_with(command, None, deadline)
+}
+
+fn stdout_with(command: Command, input: Option<Vec<u8>>, deadline: Instant) -> Option<String> {
+    let (status, bytes, total) = execute_with(command, input, deadline)?;
     if !status.success() || total != bytes.len() as u64 {
         return None;
     }
@@ -196,12 +192,10 @@ fn execute_with(
     }
     let mut child = command.spawn().ok()?;
     crate::diagnostics::trace::count("git.inspection_processes", 1);
-    // A child that exits early closes its input; the writer then fails and ends.
-    let writer = input.zip(child.stdin.take()).map(|(bytes, mut stdin)| {
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&bytes);
-        })
-    });
+    // A failed write means Git may have inspected only part of the input.
+    let writer = input
+        .zip(child.stdin.take())
+        .map(|(bytes, mut stdin)| std::thread::spawn(move || stdin.write_all(&bytes)));
     let mut output = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -227,7 +221,7 @@ fn execute_with(
         }
     };
     if let Some(writer) = writer {
-        writer.join().ok()?;
+        writer.join().ok()?.ok()?;
     }
     let (bytes, total) = reader.join().ok()??;
     Some((status?, bytes, total))
@@ -480,9 +474,32 @@ fn rebase(
     stash(base, reference, paths, deadline)
 }
 
-/// A bounded regular state file. Opening never blocks on a named pipe or
-/// follows a final link, and the opened descriptor must be a regular file.
 fn read_state(path: &Path) -> Option<String> {
+    read_regular(path, REBASE_STATE_BYTES)
+}
+
+/// Numeric reports name one side per file. Ask for both sides of the same
+/// bytes so a different source cannot disappear behind a destination.
+pub(super) fn patch_reports(base: &Path, path: &Path) -> [Option<String>; 2] {
+    const PATCH_BYTES: u64 = 4 * 1024 * 1024;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let Some(input) = read_regular(path, PATCH_BYTES) else {
+        return [None, None];
+    };
+    [false, true].map(|reverse| {
+        let mut git = command(Repo { base, layout: None })?;
+        git.args(["apply", "--numstat", "-z", "--summary"]);
+        if reverse {
+            git.arg("--reverse");
+        }
+        git.arg("-");
+        stdout_with(git, Some(input.as_bytes().to_vec()), deadline)
+    })
+}
+
+/// A bounded regular file. Opening never blocks on a named pipe or
+/// follows a final link, and the opened descriptor must be a regular file.
+fn read_regular(path: &Path, limit: u64) -> Option<String> {
     use std::io::Read;
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
@@ -502,10 +519,8 @@ fn read_state(path: &Path) -> Option<String> {
         return None;
     }
     let mut text = String::new();
-    file.take(REBASE_STATE_BYTES + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    (text.len() as u64 <= REBASE_STATE_BYTES).then_some(text)
+    file.take(limit + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= limit).then_some(text)
 }
 
 /// The commits a rebase or sequencer todo list still applies; None for a step
