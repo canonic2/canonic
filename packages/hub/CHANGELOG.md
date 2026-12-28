@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.96.0
+
+- Breaking change: hosted Hub Proxy connectors now require a customer controlled HTTPS hostname, a local certificate and key, and one explicitly selected service. The foreground Unix CLI terminates sender TLS in the local Hub process. Hosted MCP connector setup asks the user to use this CLI. Existing hosted proxy connections need migration and a matching edge deployment before use.
+- Breaking change: move each personal `mcp.<id>` override from `.hub/local/config.yml` into `.hub/local/mcp/<id>.yml` with `schema_version: 1`. Hub setup now presents source and target details, groups MCP servers that need the same access review, and reports invalid project tool approvals consistently.
+
 ## 0.95.0
 
 - Breaking change: creating or preparing a workspace now asks once in the terminal or in an MCP host's form before running undecided `after_checkout` commands, and saves the answer under `~/.hub/` for each command, working directory and sandbox. Without a terminal or host form, creation stops with `hook_approval_required` instead of skipping the commands. Run `hub hook approve` to review or change answers, or set `hooks.allow_commands: true` in `hub.local.yml`.
