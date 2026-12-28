@@ -1,7 +1,28 @@
-//! Version 1 Hub Proxy connector messages. Public HTTP data is represented losslessly.
+//! Separate wire contracts for private TLS tunnels and HTTP delivery.
 
 use http::{HeaderMap, HeaderName, HeaderValue, header, uri::PathAndQuery};
 use serde::{Deserialize, Serialize};
+
+/// The connector authenticates over this separate TLS protocol before the edge
+/// can pair its stream with a public TLS connection. No HTTP fallback.
+pub const TUNNEL_ALPN: &[u8] = b"hub-tunnel-v2";
+pub const MAX_INTRO: usize = 2048;
+pub const TUNNEL_READY: u8 = 1;
+pub const TUNNEL_START: u8 = 2;
+pub const TUNNEL_IDLE: u8 = 3;
+pub const TUNNEL_BUSY: u8 = 4;
+pub const TUNNEL_DENIED: u8 = 5;
+
+/// Big-endian u16 length followed by JSON. Never include HTTP routing rules
+/// or the local server's certificate or key. Never log this message.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tunnel {
+    pub attachment: Attachment,
+    pub hostname: String,
+    pub service: String,
+    pub token: String,
+}
 
 pub const POLL_PATH: &str = "/v1/connector/poll";
 pub const COMPLETE_PATH: &str = "/v1/connector/complete";

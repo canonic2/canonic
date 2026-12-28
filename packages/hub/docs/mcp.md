@@ -257,7 +257,7 @@ The table lists common tools. Run `hub mcp serve --check` for the full catalog.
 | Read the task | `task_show`, `task_history`, `task_export`, `task_step_list`, `task_step_next` |
 | Change the task | `task_update`, `task_import`, `task_step_add`, `task_step_update`, `task_step_remove`, `task_check_add`, `task_check_update`, `task_check_remove`, `task_note_add`, `task_note_update`, `task_note_remove` |
 | Run things | `process_list`, `process_run`, `process_exec`, `process_stop`, `process_forget`, `process_restart`, `process_recreate`, `process_pause`, `process_resume`, `process_logs`, `process_url`, `process_gateway_enable`, `process_gateway_disable`, `process_gateway_status` |
-| Connect public routes | `proxy_projects`, `proxy_status`, `proxy_deliveries`, `proxy_connect`, `proxy_disconnect` |
+| Inspect proxy projects and manage self-hosted HTTP connections | `proxy_projects`, `proxy_status`, `proxy_deliveries`, `proxy_connect`, `proxy_disconnect` |
 | Use workflow plugins | `plugin_list`, `plugin_binding_list`, `plugin_context_show`, `plugin_workflow_list`, `plugin_workflow_show` |
 | Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_wait`, `agent_report`; on an explicit user request `agent_start`, `agent_run`, `agent_message`, `agent_interrupt`, `agent_answer`, `agent_stop` |
 | Saved foreground run measurements | `report_list`, `report_show` |

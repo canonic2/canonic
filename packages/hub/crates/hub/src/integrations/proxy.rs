@@ -212,6 +212,9 @@ pub struct ConnectorOptions {
     /// Trust this private CA for the connector's edge.
     #[arg(long)]
     edge_ca: Option<PathBuf>,
+    /// Use a local HTTPS identity and exact route, with no HTTP relay fallback.
+    #[arg(long)]
+    private_config: Option<PathBuf>,
 }
 
 pub(crate) fn run(cli: &Cli, command: &ProxyCommand) -> Result<Value> {
@@ -393,8 +396,14 @@ fn connect(
     root: &str,
     options: &ConnectorOptions,
 ) -> Result<Value> {
+    let private = options
+        .private_config
+        .as_deref()
+        .map(|path| super::proxy_connector::Private::load(path, &options.service))
+        .transpose()
+        .map_err(|error| local(&error))?;
     let (registration, token) = registration(cli, client, selection, root, options)?;
-    super::proxy_connector::connect(registration, token).map_err(|error| local(&error))?;
+    super::proxy_connector::connect(registration, token, private).map_err(|error| local(&error))?;
     Ok(json!({"connected":false}))
 }
 
@@ -414,6 +423,12 @@ fn registration(
         interface::hash::digest,
         workspaces::{self, project},
     };
+    if options.private_config.is_none() && client.endpoint("") == DEFAULT_CONTROLLER {
+        return Err(Error::new(
+            "private_config_required",
+            "start the hosted connector in a terminal with hub proxy connect --private-config FILE",
+        ));
+    }
     let location = project::locate(&cli.root, cli.root_explicit)?;
     let workspace = workspaces::select_id(&location.state, Some(&options.workspace))?;
     let grant = if let Some(grant) = &options.grant {
@@ -489,9 +504,12 @@ fn enrollment_body(
     options: &ConnectorOptions,
 ) -> Value {
     let mut body = json!({
-        "workspace_id": workspace, "workspace_label": options.workspace,
+        "workspace_id": workspace,
         "token_sha256": token_sha256, "services": options.service, "default_service": default,
     });
+    if options.private_config.is_none() {
+        body["workspace_label"] = json!(options.workspace);
+    }
     if let Some(revision) = options.grant_revision {
         body["revision"] = json!(revision);
     }
@@ -546,6 +564,7 @@ mod tests {
             grant: None,
             grant_revision: None,
             edge_ca: None,
+            private_config: None,
         };
         let body = enrollment_body("workspace-id", "digest", "web", &options);
         assert_eq!(body["workspace_id"], "workspace-id");
@@ -553,6 +572,15 @@ mod tests {
         options.grant_revision = Some(3);
         let body = enrollment_body("workspace-id", "digest", "web", &options);
         assert_eq!(body["revision"], 3);
+        options.private_config = Some("private.json".into());
+        let private = enrollment_body("workspace-id", "digest", "web", &options);
+        assert_eq!(
+            private,
+            serde_json::json!({
+                "workspace_id":"workspace-id", "token_sha256":"digest",
+                "services":["web"], "default_service":"web", "revision":3
+            })
+        );
     }
 }
 
