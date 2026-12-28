@@ -238,7 +238,7 @@ impl Private {
         stream: &mut StreamOwned<ClientConnection, Transport>,
     ) -> Result<()> {
         let mut tls = StreamOwned::new(ServerConnection::new(self.identity.clone())?, &mut *stream);
-        tls.conn.complete_io(&mut tls.sock)?;
+        tls.conn.complete_io(&mut *tls.sock)?;
         ensure!(
             tls.conn
                 .server_name()
