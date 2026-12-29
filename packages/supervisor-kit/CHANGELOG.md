@@ -1,13 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
-- Renamed Process Kit to Supervisor Kit. Change the dependency from
-  `canonic-process-kit` to `canonic-supervisor-kit` and imports from
-  `canonic_process_kit` to `canonic_supervisor_kit`. The existing manager wire
-  protocol, endpoint names and profiles remain compatible.
-- Added application supervision, readiness and health probes, private profiles,
-  recovery, socket activation, work sharing and dependency groups.
+- **Breaking:** Renamed Process Kit to Supervisor Kit. Change the dependency from `canonic-process-kit` to `canonic-supervisor-kit` and imports from `canonic_process_kit` to `canonic_supervisor_kit`. The existing manager wire protocol, endpoint names and profiles remain compatible.
+- Added the `application` module, which supervises local applications: readiness and health probes, private profiles, recovery, socket activation, work sharing and dependency groups. Automatic restarts and output capture are off by default. See the [applications guide](docs/applications.md).
 
 ## 0.12.0
 

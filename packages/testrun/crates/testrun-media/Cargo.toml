@@ -16,7 +16,7 @@ futures-util = "0.3"
 
 [dev-dependencies]
 tokio-tungstenite = "0.30"
-canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.12.0" }
+canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.13.0" }
 tempfile = "3.27"
 
 [lints]
@@ -27,4 +27,4 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 canonic-testrun-host = { path = "../testrun-host" }
-canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.12.0" }
+canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.13.0" }
