@@ -177,6 +177,8 @@ unrelated settings. If an owned setting conflicts, the agent can request
 or `mcp_setup {"pending":"cancel"}` to review cancellation. Manual edits are
 preserved unless you approve their replacement. The optional terminal routes
 are `shield mcp setup --pending review` and `shield mcp setup --pending cancel`.
+If the plan no longer matches the project, review cancellation first. After
+confirming, rerun the setup or removal command with the intended agents.
 
 Hooks must be loaded to check requests. A host may continue execution if it
 skips, disables, kills, or times out a hook. See

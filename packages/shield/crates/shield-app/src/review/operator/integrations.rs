@@ -192,11 +192,11 @@ pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Va
                 ));
             }
         } else {
-            let mut metadata = review::project::metadata(&review::project::checkpoint(&context)?);
-            if let Some(result) = workflow::resume_pending(&context, None, false, &mut metadata)? {
+            let mut state = review::project::checkpoint(&context)?;
+            if let Some(result) = workflow::resume_pending(&context, None, false, &mut state)? {
                 return Ok(review::setup::receipt(root, result, "resumed"));
             }
-            args["agents"] = json!(project_agents(root, &metadata, agents, false)?);
+            args["agents"] = json!(project_agents(root, &state.operator, agents, false)?);
         }
     }
     if baseline {
@@ -324,18 +324,26 @@ pub(super) fn recover(
     if json_mode && !dry_run {
         return Err(Error::ApprovalRequired);
     }
-    let prepared = review::admin::prepare(
-        context,
-        "mcp_setup",
-        &json!({"pending":action,"dry_run":dry_run}),
-        &|| Ok(()),
-    )?;
+    let prepared = prepare_recovery(context, action, dry_run)?;
     if dry_run {
         return Ok(prepared.public_review());
     }
     let mut terminal = Terminal::required(json_mode)?;
     terminal.confirm_admin(prepared.review_ref(), &context.project_root)?;
     prepared.commit(context, &|| Ok(()))
+}
+
+fn prepare_recovery(
+    context: &Context,
+    action: review::integrations::recovery::Action,
+    dry_run: bool,
+) -> Result<review::admin::Prepared, Error> {
+    review::admin::prepare(
+        context,
+        "mcp_setup",
+        &json!({"pending":action,"dry_run":dry_run}),
+        &|| Ok(()),
+    )
 }
 
 pub(super) fn setup_review(

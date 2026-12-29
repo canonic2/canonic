@@ -40,8 +40,9 @@ pub(in crate::review) fn prepare(
         .as_ref()
         .map(|key| metadata[claude_permissions::PUBLICATION] == key.as_str());
     if action == Action::Review && native_key.is_some() {
-        let revision = metadata["integration_publication"]["policy_revision"]
-            .as_str()
+        // Apply requires an activation's own revision, even when the plan
+        // also names one. Don't offer a review that cannot be published.
+        let revision = super::activation::publication_owner(metadata, None, true)?
             .or(original.policy_revision.as_deref());
         if let Some(revision) = revision
             && crate::review::files::load(root)?.evaluator.revision() != revision

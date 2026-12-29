@@ -102,6 +102,92 @@ fn interrupted_setup_preserves_unrelated_settings_before_and_after_publication()
 }
 
 #[test]
+fn interrupted_setup_with_a_stale_policy_can_restart_without_replaying_grants() {
+    let (root, context) = fixture();
+    let config = root.path().join(".shield/config.yml");
+    let grant = crate::test_support::absolute("/acme/obsolete");
+    let source = json!({"schema_version":2,"packs":[],"access_paths":{"write":[grant]}});
+    fs::write(&config, source.to_string()).unwrap();
+    let codex = IntegrationChoice::agent("codex");
+    let plan = prepare(root.path(), &meta(&context), codex)
+        .unwrap()
+        .unwrap();
+    assert!(!plan.desired.as_ref().unwrap().codex_write_roots.is_empty());
+    let store = Store::open(root.path()).unwrap();
+    store
+        .update(&context, &|| Ok(()), |state| {
+            review::integrations::activation::stage(&mut state.operator, &plan, None)?;
+            Ok(json!({}))
+        })
+        .unwrap();
+    // Older publications have a plan revision but no activation owner.
+    // A preview must not promise a review that cannot be committed.
+    let preview = review::mcp::call(
+        &context,
+        &review::mcp::Connection::new("acme".into()),
+        "mcp_setup",
+        &json!({"pending":"review","dry_run":true}),
+        &|| Ok(()),
+    );
+    assert_eq!(preview["error"]["code"], "stale_revision", "{preview}");
+    assert_eq!(preview["error"]["operator_route"], "mcp_setup");
+    assert!(
+        preview["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pending: cancel")
+    );
+    store
+        .update(&context, &|| Ok(()), |state| {
+            review::integrations::activation::own(&mut state.operator, &state.policy_revision);
+            Ok(json!({}))
+        })
+        .unwrap();
+    fs::write(&config, "schema_version: 2\npacks: []\n").unwrap();
+    let before = meta(&context);
+    assert!(matches!(
+        review::integrations::setup::resume_confirmed(&context),
+        Err(Error::StaleSnapshot)
+    ));
+    assert!(matches!(
+        workflow::interrupted_plan(&context, |_, choices| {
+            assert_eq!(
+                choices.iter().map(|c| c.0).collect::<Vec<_>>(),
+                ["leave", "restart", "cancel"]
+            );
+            Ok("leave".into())
+        }),
+        Err(Error::Cancelled)
+    ));
+    let (cancel_only, restart) =
+        workflow::interrupted_plan(&context, |_, _| Ok("cancel".into())).unwrap();
+    assert!(!restart);
+    assert_eq!(cancel_only.review_ref()["pending"], "cancel");
+    let (cancel, restart) =
+        workflow::interrupted_plan(&context, |_, _| Ok("restart".into())).unwrap();
+    assert!(restart);
+    assert_eq!(cancel.review_ref()["pending"], "cancel");
+    assert_eq!(meta(&context), before);
+    assert!(!root.path().join(".codex/config.toml").exists());
+
+    let receipt = cancel.commit(&context, &|| Ok(())).unwrap();
+    assert_eq!(receipt["pending_resolution"], "cancel");
+    let current = meta(&context);
+    assert!(pending(&current).unwrap().is_none(), "{receipt}");
+    assert!(current["integration_publication"].is_null());
+    let fresh = prepare(root.path(), &current, codex).unwrap().unwrap();
+    apply(&context, &current, &fresh).unwrap();
+    let installed = fs::read_to_string(root.path().join(".codex/config.toml")).unwrap();
+    assert!(!installed.contains("obsolete"));
+    assert!(
+        registration(&meta(&context))
+            .unwrap()
+            .unwrap()
+            .covers("codex")
+    );
+}
+
+#[test]
 fn interrupted_setup_conflict_keeps_every_file_and_pending_review() {
     let (root, context) = fixture();
     let plan = prepare(
@@ -121,6 +207,13 @@ fn interrupted_setup_conflict_keeps_every_file_and_pending_review() {
     let before = read_file(root.path()).unwrap();
     assert!(prepare(root.path(), &current, IntegrationChoice::Keep).is_err());
     assert!(apply(&context, &current, &plan).is_err());
+    let (review, restart) = workflow::interrupted_plan(&context, |_, choices| {
+        assert!(choices.iter().any(|choice| choice.0 == "review"));
+        Ok("review".into())
+    })
+    .unwrap();
+    assert!(!restart);
+    assert_eq!(review.review_ref()["pending"], "review");
     assert_eq!(read_file(root.path()).unwrap(), before);
     assert_eq!(meta(&context), current);
     assert!(!root.path().join(".claude/settings.local.json").exists());

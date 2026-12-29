@@ -55,6 +55,13 @@ reuses saved choices. An unchanged configuration needs no confirmation or
 reload. Shield can restore its exact private Hub launcher. Replacing edited
 settings or restoring a deleted shared definition needs your review.
 
+If the interrupted setup no longer matches your project, choose **Cancel and
+restart setup**. Review what Shield can restore before confirming. Shield then
+uses the current policy and saved or detected agents for a fresh setup. For
+a removal or a specific agent selection, choose **Cancel interrupted setup**
+and rerun the original command. **Leave unchanged** keeps the interrupted
+setup for later.
+
 On macOS and Linux, a new Hub workspace can reuse the main project's published
 [Codex command prefixes](policy-rules.md#codex-prefix-rules). Both checkouts
 need the same policy and working Codex hook configuration. Shield verifies

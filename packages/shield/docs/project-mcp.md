@@ -233,6 +233,8 @@ exact capture. Stale reviews require a fresh decision.
   Status, doctor and documentation calls preserve pending setup and host files.
   If an owned fragment conflicts, use `mcp_setup {"pending":"review"}` for a new human review of
   its replacement, or `mcp_setup {"pending":"cancel"}` to review cancellation.
+  If the saved plan is too old to review, request cancellation. Once confirmed,
+  repeat the intended setup or removal with the current policy.
   Cancellation preserves manual edits and policy, approvals and history.
   Declining or dismissing the confirmation leaves pending work available for
   another decision. Unchanged committed private connections remain usable while other

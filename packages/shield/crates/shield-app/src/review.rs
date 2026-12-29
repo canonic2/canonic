@@ -188,6 +188,9 @@ pub(crate) enum Error {
     WebReviewOffered,
     #[error("policy or review state changed; reload and evaluate the request again")]
     StaleSnapshot,
+    /// The saved plan itself cannot be reviewed against the current project.
+    #[error("the interrupted setup no longer matches this project")]
+    StaleSetup,
     /// The folder's review state was recreated after this context was opened.
     #[error("this project's Shield state was recreated; reconnect Shield")]
     StateRecreated,
@@ -309,7 +312,7 @@ impl Error {
             Self::ApprovalRequired => "approval-required",
             Self::EnforcementDisabled => "enforcement-disabled",
             Self::WebReviewOffered => "web-review-offered",
-            Self::StaleSnapshot => "stale-snapshot",
+            Self::StaleSnapshot | Self::StaleSetup => "stale-snapshot",
             Self::StateRecreated => "state-recreated",
             Self::CandidateUnavailable => "candidate_unavailable",
             Self::InvalidCursor => "invalid_cursor",
