@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-android"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "canonic-testrun-build",
  "canonic-testrun-foundation",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-browser"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-browser-wire"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "base64 0.23.1",
  "canonic-testrun-foundation",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-build"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.3",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-control"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "canonic-supervisor-kit",
  "canonic-testrun-foundation",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-diagnostics"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "base64 0.23.1",
  "canonic-mcp-kit",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-foundation"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "base64 0.23.1",
  "canonic-driver-kit-core",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-host"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "canonic-supervisor-kit",
  "canonic-testrun-foundation",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-http"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-media"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "axum",
  "canonic-supervisor-kit",
@@ -800,7 +800,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-native"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "canonic-testrun-build",
  "canonic-testrun-foundation",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun-simulator"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "canonic-testrun-foundation",
  "canonic-testrun-host",

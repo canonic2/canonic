@@ -1,5 +1,13 @@
 # Testrun changelog
 
+## 0.31.0
+
+### Guided setup
+
+- `testrun setup` and `testrun init` show the planned changes with a clear heading, one bullet per change and wrapped details before asking you to confirm.
+- Guided prompts use distinct colors for questions, selected choices and keyboard shortcuts, and wrap explanations at word boundaries. Short terminals show a shortened explanation instead of hiding it, and narrow terminals keep the main key hints.
+- The project, platform and tool permission prompts have shorter explanations. The tool permissions prompt says whether the marked tools come from a saved or default selection.
+
 ## 0.30.0
 
 ### Terminal screen capture and replay
