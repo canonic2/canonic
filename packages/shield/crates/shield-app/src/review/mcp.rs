@@ -1263,6 +1263,7 @@ pub(super) fn failure(context: &Context, error: &Error) -> Value {
             }
         }
         Error::StaleSnapshot => Some("policy_propose"),
+        Error::StaleSetup => Some("mcp_setup"),
         // Its message names the replacing proposal; the next call is
         // policy_show, not corrected arguments.
         Error::Superseded { .. } => Some("policy_show"),
@@ -1580,6 +1581,10 @@ fn static_fields(error: &Error) -> Option<(&'static str, &'static str)> {
         Error::StaleSnapshot => (
             "stale_revision",
             "Policy or review context changed. Call status for fresh handles and reassess. Re-propose any still-needed change for fresh review, with a new idempotency_key if the original call set one. For a preparation task, submit the original concrete changes instead of the old preparation_task_id",
+        ),
+        Error::StaleSetup => (
+            "stale_revision",
+            "The interrupted setup no longer matches this project. Call mcp_setup with pending: cancel for human review. After cancellation, request the intended setup again under the current policy.",
         ),
         Error::StateRecreated => (
             "state_recreated",

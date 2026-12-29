@@ -177,6 +177,18 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
             "The project state is locked by its current writer.",
             &["Wait for that operation to finish, then retry."],
         ),
+        Error::StaleSetup => Report::new(
+            "The interrupted setup is out of date",
+            "The saved changes no longer match this project.",
+            &["Review cancellation with shield mcp setup --pending cancel, then run shield setup."],
+        ),
+        Error::StaleSnapshot if matches!(command, PublicCommand::Setup { .. }) => Report::new(
+            "The project changed during setup",
+            "The saved settings or policy changed.",
+            &[
+                "Run shield setup in a terminal to review the current settings or cancel an interrupted setup.",
+            ],
+        ),
         Error::StaleSnapshot => Report::new(
             "The project changed during this operation",
             "The request's policy revision is no longer current.",
@@ -771,6 +783,28 @@ mod tests {
             },
         })
     }
+    #[test]
+    fn stale_pending_review_points_to_cancellation_and_fresh_setup() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from(["shield", "mcp", "setup", "--pending", "review"]).unwrap();
+        let output = compact(&report(&cli.command, &Error::StaleSetup), false, false);
+        assert!(
+            output.contains("shield mcp setup --pending cancel"),
+            "{output}"
+        );
+        assert!(output.contains("then run shield setup"), "{output}");
+        let cli = Cli::try_parse_from(["shield", "setup", "--json"]).unwrap();
+        let guidance = recovery(&cli.command, &Error::StaleSnapshot);
+        assert!(
+            guidance["recovery"][0]
+                .as_str()
+                .unwrap()
+                .contains("in a terminal")
+        );
+        let changed = compact(&report(&init(), &Error::StaleSnapshot), false, false);
+        assert!(!changed.contains("--pending cancel"));
+    }
+
     #[test]
     fn mcp_connections_conflict_points_to_the_server_instead_of_policy() {
         let error = Error::McpAliasConflict {

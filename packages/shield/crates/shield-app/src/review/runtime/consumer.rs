@@ -110,7 +110,7 @@ impl From<Error> for RuntimeError {
             Error::Locked | Error::Overloaded => Self::Locked,
             Error::Capacity { .. } => Self::Policy(crate::policy::Error::Limit),
             Error::Missing => Self::Missing,
-            Error::StaleSnapshot => Self::StaleSnapshot,
+            Error::StaleSnapshot | Error::StaleSetup => Self::StaleSnapshot,
             Error::StateRecreated => Self::Invalid("project state was recreated; reconnect Shield"),
             Error::CacheUnavailable => Self::CacheUnavailable,
             Error::PolicyFiles(cause) => {

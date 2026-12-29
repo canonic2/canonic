@@ -4,6 +4,7 @@ use super::{
     Context, Error, IntegrationChoice, Path, Plan, Terminal, Value, json, pending,
     prepare_approving, review, state,
 };
+use crate::review::integrations::recovery::Action;
 pub(super) use crate::review::integrations::setup::preview;
 pub(super) use crate::review::integrations::setup::with_default_modes;
 use crate::review::integrations::setup::{finish, setup_preview};
@@ -369,11 +370,11 @@ pub(super) fn setup(
     json_mode: bool,
     reset: bool,
 ) -> Result<Value, Error> {
-    let state = crate::review::project::checkpoint(context)?;
-    let mut meta = crate::review::project::metadata(&state);
-    if let Some(receipt) = resume_pending(context, selected, json_mode, &mut meta)? {
+    let mut state = review::project::checkpoint(context)?;
+    if let Some(receipt) = resume_pending(context, selected, json_mode, &mut state)? {
         return Ok(receipt);
     }
+    let meta = review::project::metadata(&state);
     let _ = tool_permissions(&meta, reset)?;
     let mut tty = Terminal::required(json_mode)?;
     let root = Path::new(&context.project_root);
@@ -415,41 +416,88 @@ pub(super) fn resume_pending(
     context: &Context,
     selected: Option<IntegrationChoice>,
     json_mode: bool,
-    metadata: &mut Value,
+    state: &mut review::model::State,
 ) -> Result<Option<Value>, Error> {
     if json_mode {
         return Ok(None);
     }
-    if pending(metadata)?.is_none() {
+    if pending(&state.operator)?.is_none() {
         if selected.is_none() {
             // Upkeep that needs no review comes before the questions.
-            crate::review::integrations::setup::resume_confirmed(context)?;
-            *metadata =
-                crate::review::project::metadata(&crate::review::project::checkpoint(context)?);
+            review::integrations::setup::resume_confirmed(context)?;
+            *state = review::project::checkpoint(context)?;
         }
         return Ok(None);
     }
-    let receipt = match crate::review::integrations::setup::resume_confirmed(context) {
-        Ok(_) => crate::review::project::status(context)?,
+    let (receipt, restart) = match review::integrations::setup::resume_confirmed(context) {
+        Ok(_) => (review::project::status(context)?, false),
         Err(error) => {
             let mut terminal = Terminal::required(json_mode)?;
             terminal.note("Interrupted integration setup", &error.to_string())?;
-            let action = terminal.choose("Resolve interrupted setup", "Review the owned conflict or cancel this interrupted publication. Unrelated settings stay intact.", &[
-                ("leave", "Leave unchanged", "Keep the pending setup for later"),
-                ("review", "Review conflicting fragments", "Show exact current and proposed settings for fresh confirmation"),
-                ("cancel", "Cancel interrupted setup", "Restore owned fragments when safe, preserving manual changes"),
-            ], "leave")?;
-            drop(terminal);
-            let action = match action.as_str() {
-                "review" => crate::review::integrations::recovery::Action::Review,
-                "cancel" => crate::review::integrations::recovery::Action::Cancel,
-                _ => return Err(Error::Cancelled),
-            };
-            super::recover(context, action, json_mode, false)?
+            let (prepared, restart) = interrupted_plan(context, |message, choices| {
+                terminal.choose("Resolve interrupted setup", message, choices, "leave")
+            })?;
+            terminal.confirm_admin(prepared.review_ref(), &context.project_root)?;
+            (prepared.commit(context, &|| Ok(()))?, restart)
         }
     };
-    *metadata = crate::review::project::metadata(&crate::review::project::checkpoint(context)?);
-    Ok((selected.is_none() || pending(metadata)?.is_some()).then_some(receipt))
+    *state = review::project::checkpoint(context)?;
+    if pending(&state.operator)?.is_some() || receipt["setup_error"].is_string() {
+        return Ok(Some(receipt));
+    }
+    Ok((selected.is_none() && !restart).then_some(receipt))
+}
+
+/// Only offer to publish fragments if we can prepare that exact review.
+/// A stale plan needs a separately confirmed cancellation before fresh setup.
+pub(super) fn interrupted_plan(
+    context: &Context,
+    choose: impl FnOnce(&str, &[(&str, &str, &str)]) -> Result<String, Error>,
+) -> Result<(review::admin::Prepared, bool), Error> {
+    let leave = (
+        "leave",
+        "Leave unchanged",
+        "Keep the pending setup for later",
+    );
+    let cancel = (
+        "cancel",
+        "Cancel interrupted setup",
+        "Review what Shield can restore while preserving manual changes",
+    );
+    let review = super::prepare_recovery(context, Action::Review, false);
+    let choice = match &review {
+        Ok(_) => {
+            let inspect = (
+                "review",
+                "Review conflicting fragments",
+                "Show current and proposed settings for confirmation",
+            );
+            choose(
+                "Review the conflict or cancel the interrupted setup.",
+                &[leave, inspect, cancel],
+            )?
+        }
+        Err(Error::StaleSetup) => {
+            let restart = (
+                "restart",
+                "Cancel and restart setup",
+                "Review cancellation first, then start a new setup with the current policy",
+            );
+            choose(
+                "The saved setup is out of date. To repeat a removal or specific agent selection, cancel and rerun the original command.",
+                &[leave, restart, cancel],
+            )?
+        }
+        Err(error) => choose(&error.to_string(), &[leave, cancel])?,
+    };
+    match choice.as_str() {
+        "review" => Ok((review?, false)),
+        "cancel" | "restart" => Ok((
+            super::prepare_recovery(context, Action::Cancel, false)?,
+            choice == "restart",
+        )),
+        _ => Err(Error::Cancelled),
+    }
 }
 
 /// Ask the common action once; returning from permissions revisits the agent

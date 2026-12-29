@@ -746,7 +746,13 @@ fn setup(
         }
         let metadata = project::metadata(&project::checkpoint(context)?);
         let plan =
-            integrations::recovery::prepare(Path::new(&context.project_root), &metadata, action)?;
+            integrations::recovery::prepare(Path::new(&context.project_root), &metadata, action)
+                .map_err(|error| match error {
+                    Error::StaleSnapshot if action == integrations::recovery::Action::Review => {
+                        Error::StaleSetup
+                    }
+                    other => other,
+                })?;
         let mut review = plan.review(Path::new(&context.project_root));
         review["dry_run"] = json!(dry_run);
         return Ok((Operation::Recovery(Box::new(plan)), review));
