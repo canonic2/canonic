@@ -1,5 +1,21 @@
 # Shield changelog
 
+## 0.96.0
+
+### Setup
+
+- Recover an interrupted setup that no longer matches your project: choose **Cancel and restart setup** to review what Shield can restore, then start again with the current policy and agents. Shield offers to review conflicting settings only when it can still apply them, and `mcp_setup` tells agents to request cancellation first when the saved setup is out of date.
+- Start Antigravity with plain `agy` and let Shield answer its ordinary command prompts. Interactive setup can offer **Antigravity CLI startup for all projects**, which sets Agent Mode to `accept-edits` and turns on the terminal sandbox in your personal Antigravity settings. It applies to every project, including ones without Shield, and **Keep current settings** is the default. See [Start Antigravity with plain agy](docs/google-agents.md#start-antigravity-with-plain-agy).
+- Setup reviews and prompts are shorter and easier to scan, with distinct colors for questions, selections and keyboard shortcuts.
+
+### Agent hooks
+
+- Let your rules decide `git apply path/to/file.patch` in projects with explicit access when the command runs on its own from the worktree root. Shield asks Git which files the patch changes and still applies protected paths and your read and write exclusions. Patches with renames or binary changes, and patches on standard input, still need review. See [Applying a saved Git patch](docs/project-review.md#applying-a-saved-git-patch).
+
+### Security
+
+- **Breaking:** custom registries that use versioned trust need a schema 2 root and signature documents signed with both Ed25519 and ML-DSA-65 keys. Before you run `shield registry trust`, check both key fingerprints with the publisher. Shield can't load a schema 1 root you already trusted, and `shield registry trust` can't replace it. If you use packs from such a registry, stay on 0.95.0 for now. The built-in registry and custom registries without versioned trust aren't affected.
+
 ## 0.95.0
 
 ### Policy rules and diagnostics
