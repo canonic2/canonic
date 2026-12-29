@@ -7,7 +7,7 @@
     {"name": "product: shield", "color": "1d76db", "description": "Shield CLI, MCP server, hooks and policy engine"},
     {"name": "product: testrun", "color": "1d76db", "description": "Testrun CLI and MCP server for device and browser QA"},
     {"name": "product: workbench", "color": "1d76db", "description": "Workbench extension docs and releases"},
-    {"name": "product: libs", "color": "1d76db", "description": "Shared libraries: MCP, TUI, Registry, Process and Agent kits, Lattice"},
+    {"name": "product: libs", "color": "1d76db", "description": "Shared libraries: MCP, TUI, Registry, Supervisor and Agent kits, Lattice"},
 
     {"name": "needs-triage", "color": "5319e7", "description": "New issue awaiting a priority or a status"},
     {"name": "needs-info", "color": "8b6fd6", "description": "Waiting on the filer for details or a reproduction"},
