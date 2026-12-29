@@ -124,23 +124,6 @@ impl Fetcher {
         }
     }
 
-    /// Allows conventional key exchange for a registry without hybrid support.
-    /// Use a separate fetcher for that registry. Certificate and hostname
-    /// verification still apply to every request.
-    #[must_use]
-    pub fn allow_classical_tls(mut self) -> Self {
-        self.client.require_hybrid = false;
-        self
-    }
-
-    /// Restores the default TLS 1.3 and X25519MLKEM768 requirement for HTTPS.
-    /// Use one fetcher per policy when registries have different capabilities.
-    #[must_use]
-    pub fn require_hybrid_tls(mut self) -> Self {
-        self.client.require_hybrid = true;
-        self
-    }
-
     /// A fetcher trusting only `roots`, for the test support module.
     #[cfg(feature = "test-support")]
     pub(crate) fn with_test_roots(timeout: Duration, roots: ureq::tls::RootCerts) -> Self {

@@ -1,6 +1,6 @@
 //! Offline keys exercise threshold succession, strict parsing and durable denial.
 use super::*;
-use crate::testing::SigningKey;
+use crate::testing::versioned::{TrustKey, payload, signatures};
 use serde_json::{Value, json};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -8,32 +8,13 @@ pub(crate) fn now() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1000)
 }
 
-pub(crate) fn source(key: &SigningKey) -> Source {
+pub(crate) fn source(key: &TrustKey) -> Source {
     Source::signed(
         "https://registry.example.com/",
         &key.public_hex(),
         "acme-registry",
     )
     .unwrap()
-}
-
-pub(crate) fn payload(
-    source: &Source,
-    version: u64,
-    keys: &[&SigningKey],
-    threshold: usize,
-) -> Vec<u8> {
-    let keys: BTreeMap<_, _> = keys
-        .iter()
-        .map(|key| (key_id(&key.public_hex()).unwrap(), key.public_hex()))
-        .collect();
-    let ids: Vec<_> = keys.keys().cloned().collect();
-    let role = json!({"key_ids":ids,"threshold":threshold});
-    json!({"schema_version":1,"kind":"registry-root","source_identity":source.identity(),"location":source.location(),"registry_id":source.registry_id(),"version":version,"expires_at":"2100-01-01T00:00:00Z","keys":keys,"roles":{"root":role,"catalog":role,"revocations":role}}).to_string().into_bytes()
-}
-
-pub(crate) fn signatures(keys: &[&SigningKey], bytes: &[u8]) -> Vec<u8> {
-    json!({"schema_version":1,"kind":"registry-signatures","signatures":keys.iter().map(|key|json!({"key_id":key_id(&key.public_hex()).unwrap(),"signature":key.sign_hex(bytes)})).collect::<Vec<_>>()} ).to_string().into_bytes()
 }
 
 pub(crate) fn revocations(root: &TrustedRoot, sequence: u64, releases: Value) -> Vec<u8> {
@@ -49,69 +30,87 @@ fn mutate(bytes: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
 }
 
 #[test]
-fn dual_roles_require_both_algorithms_through_rotation_and_recovery() {
-    use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
-    let ed = SigningKey::generate();
-    let source = source(&ed);
-    let first = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
-    let next = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
-    let dual_root = |version, key: &PqdsaKeyPair| {
-        mutate(&payload(&source, version, &[&ed], 1), |root| {
-            let raw = key.public_key().as_ref();
-            let id = digest::sha256_hex(raw);
-            root["schema_version"] = json!(2);
-            root["keys"][&id] = json!(format!("ml-dsa-65:{}", digest::encode(raw)));
-            for role in root["roles"].as_object_mut().unwrap().values_mut() {
-                role["key_ids"].as_array_mut().unwrap().push(json!(id));
-                role["threshold"] = json!(2);
-            }
-        })
-    };
-    let sign = |bytes: &[u8], keys: &[&PqdsaKeyPair]| {
-        mutate(&signatures(&[&ed], bytes), |document| {
-            document["schema_version"] = json!(2);
-            for key in keys {
-                let mut sig = vec![0; ML_DSA_65_SIGNING.signature_len()];
-                key.sign(bytes, &mut sig).unwrap();
-                document["signatures"].as_array_mut().unwrap().push(json!({
-                    "key_id":digest::sha256_hex(key.public_key().as_ref()),
-                    "signature":digest::encode(&sig)
-                }));
-            }
-        })
-    };
-    let bytes = dual_root(1, &first);
-    assert!(TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&ed], &bytes)).is_err());
-    let head = TrustedRoot::bootstrap(&source, &bytes, &sign(&bytes, &[&first])).unwrap();
-    let bytes = dual_root(2, &next);
-    assert!(head.advance(&bytes, &sign(&bytes, &[&next])).is_err());
-    let head = head
-        .advance(&bytes, &sign(&bytes, &[&first, &next]))
-        .unwrap();
-    let head = TrustedRoot::restore_checkpoint(&source, &head.checkpoint().unwrap()).unwrap();
-    let old = payload(&source, 3, &[&ed], 1);
+fn versioned_trust_rejects_legacy_and_single_algorithm_documents() {
+    let key = TrustKey::generate();
+    let source = source(&key);
+    let root = payload(&source, 1, &[&key], 2);
+    let signed = signatures(&[&key], &root);
+    let head = TrustedRoot::bootstrap(&source, &root, &signed).unwrap();
+    for index in [0, 1] {
+        let single = mutate(&signed, |v| {
+            v["signatures"].as_array_mut().unwrap().remove(index);
+        });
+        assert_eq!(
+            TrustedRoot::bootstrap(&source, &root, &single).unwrap_err(),
+            TrustError::Signature
+        );
+        assert_eq!(
+            head.verify_catalog(&root, &single, now()),
+            Err(TrustError::Signature)
+        );
+    }
+    let legacy = mutate(&signed, |v| v["schema_version"] = json!(1));
     assert_eq!(
-        head.advance(&old, &sign(&old, &[&next])).unwrap_err(),
-        TrustError::Rollback
+        TrustedRoot::bootstrap(&source, &root, &legacy).unwrap_err(),
+        TrustError::Malformed
     );
+    let mut checkpoint: Value = serde_json::from_slice(&head.checkpoint().unwrap()).unwrap();
+    checkpoint["current"]["signatures"] = json!(String::from_utf8(legacy).unwrap());
+    assert_eq!(
+        TrustedRoot::restore_checkpoint(&source, checkpoint.to_string().as_bytes()).unwrap_err(),
+        TrustError::Malformed
+    );
+    for invalid in [
+        mutate(&root, |v| v["schema_version"] = json!(1)),
+        mutate(&root, |v| v["roles"]["catalog"]["threshold"] = json!(1)),
+        mutate(&root, |v| {
+            v["roles"]["revocations"]["key_ids"] = json!([key.id()]);
+            v["roles"]["revocations"]["threshold"] = json!(1);
+        }),
+    ] {
+        let signed = signatures(&[&key], &invalid);
+        assert_eq!(
+            TrustedRoot::bootstrap(&source, &invalid, &signed).unwrap_err(),
+            TrustError::Malformed
+        );
+    }
+}
+
+#[test]
+fn rotation_requires_the_previous_and_new_post_quantum_keys() {
+    let old = TrustKey::generate();
+    let next = TrustKey::generate();
+    let source = source(&old);
+    let first = payload(&source, 1, &[&old], 2);
+    let head = TrustedRoot::bootstrap(&source, &first, &signatures(&[&old], &first)).unwrap();
+    let second = payload(&source, 2, &[&next], 2);
+    let signed = signatures(&[&old, &next], &second);
+    for index in [1, 3] {
+        let incomplete = mutate(&signed, |v| {
+            v["signatures"].as_array_mut().unwrap().remove(index);
+        });
+        assert_eq!(
+            head.advance(&second, &incomplete).unwrap_err(),
+            TrustError::Signature
+        );
+    }
+    let head = head.advance(&second, &signed).unwrap();
+    let head = TrustedRoot::restore_checkpoint(&source, &head.checkpoint().unwrap()).unwrap();
     let rev = revocations(&head, 1, json!([]));
-    assert!(Revocations::verify(&head, &rev, &sign(&rev, &[&first]), None, now()).is_err());
-    Revocations::verify(&head, &rev, &sign(&rev, &[&next]), None, now()).unwrap();
-    head.verify_catalog(b"catalog", &sign(b"catalog", &[&next]), now())
-        .unwrap();
+    Revocations::verify(&head, &rev, &signatures(&[&next], &rev), None, now()).unwrap();
     assert!(
-        head.verify_catalog(b"changed", &sign(b"catalog", &[&next]), now())
+        head.verify_catalog(b"changed", &signatures(&[&next], b"catalog"), now())
             .is_err()
     );
 }
 
 #[test]
 fn rotating_roots_require_both_authorities_and_preserve_source_identity() {
-    let old = SigningKey::generate();
-    let new = SigningKey::generate();
-    let third = SigningKey::generate();
+    let old = TrustKey::generate();
+    let new = TrustKey::generate();
+    let third = TrustKey::generate();
     let source = source(&old);
-    let bytes = payload(&source, 1, &[&new], 1);
+    let bytes = payload(&source, 1, &[&new], 2);
     assert_eq!(
         TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&old], &bytes)).unwrap_err(),
         TrustError::Signature
@@ -122,7 +121,7 @@ fn rotating_roots_require_both_authorities_and_preserve_source_identity() {
     );
     let first =
         TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&old, &new], &bytes)).unwrap();
-    let bytes = payload(&source, 2, &[&third], 1);
+    let bytes = payload(&source, 2, &[&third], 2);
     assert_eq!(
         first
             .advance(&bytes, &signatures(&[&old, &third], &bytes))
@@ -149,10 +148,10 @@ fn rotating_roots_require_both_authorities_and_preserve_source_identity() {
 
 #[test]
 fn root_thresholds_count_distinct_signers_and_refuse_skips() {
-    let old = SigningKey::generate();
-    let new = SigningKey::generate();
+    let old = TrustKey::generate();
+    let new = TrustKey::generate();
     let source = source(&old);
-    let bytes = payload(&source, 1, &[&old, &new], 2);
+    let bytes = payload(&source, 1, &[&old, &new], 4);
     assert_eq!(
         TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&old, &old], &bytes)).unwrap_err(),
         TrustError::Malformed
@@ -164,7 +163,7 @@ fn root_thresholds_count_distinct_signers_and_refuse_skips() {
     let root = TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&old, &new], &bytes)).unwrap();
     let initial = root.revision();
     for version in [1, 3] {
-        let bytes = payload(&source, version, &[&new], 1);
+        let bytes = payload(&source, version, &[&new], 2);
         assert_eq!(
             root.advance(&bytes, &signatures(&[&old, &new], &bytes))
                 .unwrap_err(),
@@ -176,24 +175,18 @@ fn root_thresholds_count_distinct_signers_and_refuse_skips() {
 
 #[test]
 fn strict_metadata_refuses_duplicate_unknown_foreign_and_oversized_inputs() {
-    let key = SigningKey::generate();
+    let key = TrustKey::generate();
     let source = source(&key);
-    let original = payload(&source, 1, &[&key], 1);
+    let original = payload(&source, 1, &[&key], 2);
     let duplicate = String::from_utf8(original.clone())
         .unwrap()
         .replacen("\"version\":1", "\"version\":1,\"version\":1", 1)
         .into_bytes();
-    let id = key_id(&key.public_hex()).unwrap();
+    let id = key.id();
+    let entry = format!("\"{id}\":\"{}\"", key.public_hex());
     let duplicate_key = String::from_utf8(original.clone())
         .unwrap()
-        .replace(
-            &format!("\"keys\":{{\"{id}\":\"{}\"}}", key.public_hex()),
-            &format!(
-                "\"keys\":{{\"{id}\":\"{}\",\"{id}\":\"{}\"}}",
-                key.public_hex(),
-                key.public_hex()
-            ),
-        )
+        .replace(&entry, &format!("{entry},{entry}"))
         .into_bytes();
     for bytes in [
         duplicate,
@@ -226,13 +219,13 @@ fn strict_metadata_refuses_duplicate_unknown_foreign_and_oversized_inputs() {
 
 #[test]
 fn expired_intermediate_roots_can_only_lead_to_a_fresh_final_root() {
-    let key = SigningKey::generate();
+    let key = TrustKey::generate();
     let source = source(&key);
-    let bytes = payload(&source, 1, &[&key], 1);
+    let bytes = payload(&source, 1, &[&key], 2);
     let bytes = mutate(&bytes, |v| v["expires_at"] = json!("1970-01-01T00:00:01Z"));
     let root = TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&key], &bytes)).unwrap();
     assert_eq!(root.check_fresh(now()), Err(TrustError::Expired));
-    let next = payload(&source, 2, &[&key], 1);
+    let next = payload(&source, 2, &[&key], 2);
     root.advance(&next, &signatures(&[&key], &next))
         .unwrap()
         .check_fresh(now())
@@ -241,9 +234,9 @@ fn expired_intermediate_roots_can_only_lead_to_a_fresh_final_root() {
 
 #[test]
 fn revoked_exact_releases_stay_denied_across_expiry_and_updates() {
-    let key = SigningKey::generate();
+    let key = TrustKey::generate();
     let source = source(&key);
-    let bytes = payload(&source, 1, &[&key], 1);
+    let bytes = payload(&source, 1, &[&key], 2);
     let root = TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&key], &bytes)).unwrap();
     let digest = "a".repeat(64);
     let id = "acme/tool".parse().unwrap();
@@ -303,15 +296,15 @@ fn revoked_exact_releases_stay_denied_across_expiry_and_updates() {
 
 #[test]
 fn revocations_bind_the_current_root_and_do_not_survive_as_a_fresh_old_role() {
-    let old = SigningKey::generate();
-    let new = SigningKey::generate();
+    let old = TrustKey::generate();
+    let new = TrustKey::generate();
     let source = source(&old);
-    let bytes = payload(&source, 1, &[&old], 1);
+    let bytes = payload(&source, 1, &[&old], 2);
     let root = TrustedRoot::bootstrap(&source, &bytes, &signatures(&[&old], &bytes)).unwrap();
     let first = revocations(&root, 1, json!([]));
     let retained =
         Revocations::verify(&root, &first, &signatures(&[&old], &first), None, now()).unwrap();
-    let bytes = payload(&source, 2, &[&new], 1);
+    let bytes = payload(&source, 2, &[&new], 2);
     let root = root
         .advance(&bytes, &signatures(&[&old, &new], &bytes))
         .unwrap();

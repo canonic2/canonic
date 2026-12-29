@@ -11,6 +11,7 @@ mod server;
 #[cfg(feature = "test-support")]
 mod signed_registry;
 mod signing;
+pub mod versioned;
 
 #[cfg(feature = "test-support")]
 pub use server::{Response, Server};

@@ -509,6 +509,11 @@ revocation metadata, review its delegated roles from a project:
 shield registry trust acme
 ```
 
+Versioned roots and signature documents require schema 2. Each role must
+include Ed25519 and ML-DSA-65, and both signatures must verify. Check both
+fingerprints with the publisher before confirming. Older roots cannot be
+restored into this mode. Preserve your existing revocation records.
+
 The confirmation shows the original signing-key fingerprint, root-role
 fingerprints and thresholds, expiry and revocation sequence. This trust applies
 to that source across your workspaces. It grants no pack permissions; installing
