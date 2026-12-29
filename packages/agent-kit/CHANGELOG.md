@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0
+
+- **Breaking:** requires MCP Kit 0.39. The `Request`, `Requests`, and `Response` types in `relay` come from MCP Kit, so applications that also depend on it directly must use 0.39.
+- Guided setup shows its review with an emphasized heading, one bullet per change and wrapped details. The confirmation after it still defaults to **Cancel**.
+- The tool permissions prompt has a shorter explanation that says whether the marked tools come from a saved or default selection.
+- Interactive prompts use TUI Kit 0.9, with distinct colors for questions, selected choices and keyboard shortcuts, and explanations that wrap at word boundaries.
+
 ## 0.18.0
 
 - Added `terminal::Rendered` (with `Rendered::from_rows`), `terminal::Layout`, `TerminalScreen::layout`, and `TerminalScreen::shown` to judge Claude Code terminals from the full rendered screen rather than only the latest output chunk. Idle auto-mode turns without redrawn mode lines, permission prompts above blinking tool calls, auto-mode prompts after rejected input, and drafts or shell commands in the input box are now recognized reliably, and turns are reported as ended only when a summary or interrupt notice follows agent text.

@@ -199,7 +199,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "canonic-agent-kit"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "canonic-agent-kit-core",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-core"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "clap",
  "serde",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-lint"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "canonic-agent-kit-core",
  "memchr",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-sessions"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "getrandom 0.4.4",
  "http",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-skills"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "canonic-agent-kit-core",
  "serde",
