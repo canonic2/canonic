@@ -54,10 +54,10 @@ impl ControlLease {
     }
     #[cfg(windows)]
     fn acquire_windows_in(target: &str, directory: &Path, busy: &str) -> Result<Self> {
-        use canonic_process_kit::endpoint;
+        use canonic_supervisor_kit::endpoint;
         let (path, owner) = windows_paths(directory, target);
         let file = endpoint::lock_private_file(&path).map_err(|error| {
-            if !matches!(error, canonic_process_kit::Error::AlreadyRunning) {
+            if !matches!(error, canonic_supervisor_kit::Error::AlreadyRunning) {
                 return lock_unavailable();
             }
             let reported = read_owner(&owner);
@@ -98,12 +98,12 @@ impl ControlLease {
                 ));
             }
         }
-        let held = match canonic_process_kit::endpoint::lock_private_file(&path) {
+        let held = match canonic_supervisor_kit::endpoint::lock_private_file(&path) {
             Ok(probe) => {
                 drop(probe);
                 false
             }
-            Err(canonic_process_kit::Error::AlreadyRunning) => true,
+            Err(canonic_supervisor_kit::Error::AlreadyRunning) => true,
             Err(_) => return Err(Error::new("LEASE_IO", "Cannot probe controller ownership")),
         };
         Ok(Some((

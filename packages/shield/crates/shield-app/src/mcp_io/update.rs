@@ -18,7 +18,7 @@ use canonic_mcp_kit::{
         wire,
     },
 };
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     self as process,
     endpoint::{self, Lease, Root},
     frame::Channel,

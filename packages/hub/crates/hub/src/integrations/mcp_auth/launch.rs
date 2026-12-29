@@ -3,7 +3,7 @@
 
 use super::home::{Home, Overrides};
 use anyhow::{Context, Result};
-use canonic_process_kit::launch::Spawn;
+use canonic_supervisor_kit::launch::Spawn;
 use std::{ffi::OsString, fs};
 
 /// Variables a detached manager keeps. A project manager started for an

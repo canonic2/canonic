@@ -6,7 +6,7 @@ use crate::workspaces::{
     model::{IPC_VERSION, STATE_VERSION, id},
 };
 use canonic_mcp_kit::worker::installation::{self, valid_digest};
-use canonic_process_kit::core::State;
+use canonic_supervisor_kit::core::State;
 use std::{
     fs::{self, File},
     os::unix::fs::MetadataExt,
@@ -96,8 +96,8 @@ fn pin(running: &Path, anchor: &Path) -> Option<File> {
     // publication already points to a different build during startup.
     let lease = crate::interface::mcp::hold_installation_image().ok()??;
     let folder = running.parent()?;
-    canonic_process_kit::endpoint::prepare_directory(folder.parent()?).ok()?;
-    canonic_process_kit::endpoint::prepare_directory(folder).ok()?;
+    canonic_supervisor_kit::endpoint::prepare_directory(folder.parent()?).ok()?;
+    canonic_supervisor_kit::endpoint::prepare_directory(folder).ok()?;
     let metadata = fs::symlink_metadata(running).ok()?;
     if !metadata.is_file()
         || metadata.uid() != nix::unistd::geteuid().as_raw()

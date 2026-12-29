@@ -75,7 +75,7 @@ fn handover_published_image_accepts_its_installed_anchor_and_preserves_work() {
     // The child handle belongs to the predecessor. Wait for the successor
     // to release its manager lease after acknowledging shutdown.
     let root =
-        canonic_process_kit::endpoint::Root::explicit(endpoints(&runtime.manager.root)).unwrap();
+        canonic_supervisor_kit::endpoint::Root::explicit(endpoints(&runtime.manager.root)).unwrap();
     let until = Instant::now() + Duration::from_secs(5);
     while root.leased().unwrap() {
         assert!(

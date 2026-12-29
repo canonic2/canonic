@@ -171,7 +171,7 @@ impl Server {
         let peer = None;
         let mut wire = Wire::new(stream, Instant::now() + Duration::from_secs(3));
         let request =
-            canonic_process_kit::frame::read_json::<Request>(&mut wire, super::REQUEST_LIMIT)
+            canonic_supervisor_kit::frame::read_json::<Request>(&mut wire, super::REQUEST_LIMIT)
                 .map_err(|_| Error::new("guard_protocol", "unreadable controller request"))?;
         // Invalid or no-longer-observable adoption evidence refuses;
         // it cannot tear down an otherwise healthy guard's supervision.
@@ -214,7 +214,7 @@ impl Server {
         let bytes = super::encode_reply(reply)?;
         // The request may already have changed authority. A departed
         // client cannot terminate this resource owner by losing its reply.
-        let _ = canonic_process_kit::frame::write(&mut wire, &bytes, super::REPLY_LIMIT);
+        let _ = canonic_supervisor_kit::frame::write(&mut wire, &bytes, super::REPLY_LIMIT);
         Ok(())
     }
     fn dispatch(&mut self, request: Request, peer: Option<u32>, stop: &mut bool) -> Result<bool> {

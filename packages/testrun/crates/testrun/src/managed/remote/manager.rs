@@ -1,5 +1,5 @@
 //! Blocking exchanges with the user's manager through
-//! `canonic-process-kit`: finding or starting a compatible manager,
+//! `canonic-supervisor-kit`: finding or starting a compatible manager,
 //! release retirement and protocol replacement, one-shot and control requests
 //! and MCP attachments. Callers run these on Tokio's blocking pool.
 use super::super::{
@@ -8,7 +8,7 @@ use super::super::{
     storage, wire,
 };
 use crate::error::{Error, Result};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     self as runtime, Error as Failure,
     client::{self, Options, Upgrade},
     endpoint::Root,
@@ -688,7 +688,7 @@ fn result(reply: &Reply) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canonic_process_kit::{
+    use canonic_supervisor_kit::{
         core::{Admission, IdleGrace},
         endpoint::Lease,
         protocol::ProductError,

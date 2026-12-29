@@ -67,7 +67,7 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
             .count();
         // SAFETY: the scan found the terminator in the same live allocation.
         let wide = unsafe { std::slice::from_raw_parts(path, length) };
-        canonic_process_kit::endpoint::local_path(PathBuf::from(OsString::from_wide(wide))).ok()
+        canonic_supervisor_kit::endpoint::local_path(PathBuf::from(OsString::from_wide(wide))).ok()
     } else {
         None
     };

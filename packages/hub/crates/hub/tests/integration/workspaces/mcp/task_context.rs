@@ -250,7 +250,7 @@ fn startup_reads_committed_task_without_contacting_unresponsive_manager_endpoint
         ],
     );
     assert_eq!(attached["ok"], true, "{attached}");
-    let runtime = canonic_process_kit::endpoint::Root::explicit(endpoints(&root)).unwrap();
+    let runtime = canonic_supervisor_kit::endpoint::Root::explicit(endpoints(&root)).unwrap();
     runtime.prepare().unwrap();
     let listeners: Vec<_> = [true, false]
         .into_iter()

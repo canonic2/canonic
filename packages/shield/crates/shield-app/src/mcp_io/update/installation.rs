@@ -1,7 +1,7 @@
 //! Binds shared installation receipts to Shield's installed command.
 use super::{BUDGET, RESIDENT, Result};
 use canonic_mcp_kit::worker::installation::{self, Image};
-use canonic_process_kit::endpoint::local_path;
+use canonic_supervisor_kit::endpoint::local_path;
 use std::{
     io,
     path::{Path, PathBuf},

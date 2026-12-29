@@ -1011,7 +1011,8 @@ fn wait_for_empty_manager_exit() {
     let mut empty = Harness::new();
     empty.empty_grace_ms = Some(FIXTURE_GRACE_MS);
     empty.headers();
-    let root = canonic_process_kit::endpoint::Root::explicit(empty.user_dir().join("run")).unwrap();
+    let root =
+        canonic_supervisor_kit::endpoint::Root::explicit(empty.user_dir().join("run")).unwrap();
     let until = Instant::now() + WAIT;
     while root.leased().unwrap() {
         assert!(Instant::now() < until, "empty auth manager did not exit");

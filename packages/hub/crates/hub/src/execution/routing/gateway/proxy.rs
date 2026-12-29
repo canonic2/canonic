@@ -6,7 +6,7 @@ use crate::{
     execution::process::controller,
     workspaces::model::{Error, Result},
 };
-use canonic_process_kit::{endpoint, frame};
+use canonic_supervisor_kit::{endpoint, frame};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

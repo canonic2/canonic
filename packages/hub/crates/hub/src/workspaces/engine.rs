@@ -201,7 +201,7 @@ pub(crate) struct ExecutionOwner {
     pub(crate) process: Option<crate::execution::process::model::Native>,
     /// The transferred connection's runtime guard, once its admission reply
     /// was delivered; dropping it frees the connection's slot and hold.
-    pub(crate) connection: Option<canonic_process_kit::connection::Connection>,
+    pub(crate) connection: Option<canonic_supervisor_kit::connection::Connection>,
     /// Admission completed, including when the socket came from a predecessor.
     pub(crate) ready: bool,
     /// The original reader declared pause-safe final outcome observation.
@@ -396,7 +396,7 @@ impl Engine {
     /// admits requests at once; no endpoint is bound.
     #[cfg(unix)]
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let admission = canonic_process_kit::core::Admission::new();
+        let admission = canonic_supervisor_kit::core::Admission::new();
         admission.ready();
         Self::start(Store::open(path)?, id()?, admission)
     }
@@ -406,9 +406,9 @@ impl Engine {
     #[cfg(unix)]
     pub(crate) fn open_manager(
         path: &Path,
-        lease: &Arc<canonic_process_kit::endpoint::Lease>,
+        lease: &Arc<canonic_supervisor_kit::endpoint::Lease>,
         manager_id: String,
-        admission: canonic_process_kit::core::Admission,
+        admission: canonic_supervisor_kit::core::Admission,
     ) -> Result<Self> {
         Self::start(Store::open_leased(path, lease)?, manager_id, admission)
     }
@@ -420,7 +420,7 @@ impl Engine {
     fn start(
         mut store: Store,
         manager_id: String,
-        admission: canonic_process_kit::core::Admission,
+        admission: canonic_supervisor_kit::core::Admission,
     ) -> Result<Self> {
         // Marks a lost owner's unfinished work interrupted; startup with none
         // commits nothing.
@@ -496,7 +496,7 @@ impl Engine {
         Self::from_store(
             Store::inspection(path)?,
             id()?,
-            super::manager::admission::Pins::new(canonic_process_kit::core::Admission::new()),
+            super::manager::admission::Pins::new(canonic_supervisor_kit::core::Admission::new()),
         )
     }
 

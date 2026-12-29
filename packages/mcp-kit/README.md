@@ -24,7 +24,7 @@ toolchain; `nightly-2026-11-09` is known to work on macOS, Linux and Windows.
 
 On Windows, full protection of the
 [standard streams](docs/guides/stdio.md#protect-the-standard-streams) needs the
-`worker-process` feature, which brings in Process Kit.
+`worker-process` feature, which brings in Supervisor Kit.
 
 ```sh
 cargo add canonic-mcp-kit serde_json
@@ -64,7 +64,7 @@ See the [example source](examples/skills.rs), or follow the
   host capability checks and questions retained until answered or cancelled.
 - **Request handling:** worker lanes, ordering, cancellation, deadlines, progress
   and optional Tasks.
-- **Implementation updates:** opt-in stable frontends with Process Kit cutover,
+- **Implementation updates:** opt-in stable frontends with Supervisor Kit cutover,
   native adapter hooks and explicit resource holds; see [worker replacement](docs/guides/worker-replacement.md).
   [Draining generations](docs/guides/draining-generations.md) allow future calls
   to use a successor while earlier workflows retain their original process.

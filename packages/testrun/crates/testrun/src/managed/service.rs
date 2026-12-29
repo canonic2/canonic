@@ -5,7 +5,7 @@
 //! atomic re-check that closes admission first.
 use super::{CONTROL, Caller, PROTOCOL, storage, supervisor::Supervisor, wire};
 use crate::error::{Error, Result};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     connection::Connection,
     core::{Admission as Gate, Hold},
 };
@@ -769,14 +769,14 @@ impl Service {
         })
     }
 
-    fn maintenance(&self) -> Option<canonic_process_kit::core::Permit> {
+    fn maintenance(&self) -> Option<canonic_supervisor_kit::core::Permit> {
         let gate = &self.busy.get()?.gate;
         if gate.snapshot().quiescing {
             return None;
         }
         let mut permit = gate.control().ok()?;
         permit
-            .classify_control(canonic_process_kit::core::ControlRole::Cleanup)
+            .classify_control(canonic_supervisor_kit::core::ControlRole::Cleanup)
             .ok()?;
         Some(permit)
     }

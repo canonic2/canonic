@@ -10,7 +10,7 @@ repository = "https://github.com/canonic2/canonic"
 include = ["/src", "/tests", "/examples", "/fixtures", "/docs", "/README.md", "/DEVELOPMENT.md", "/LICENSE", "/CHANGELOG.md"]
 
 [dependencies]
-canonic-process-kit = { version = "0.12.0", path = "../process-kit", optional = true }
+canonic-supervisor-kit = { version = "0.12.0", path = "../supervisor-kit", optional = true }
 cap-std = { version = "4.0", optional = true }
 cap-fs-ext = { version = "4.0", optional = true }
 bytes = { version = "1", optional = true }
@@ -52,7 +52,7 @@ typed-tools = ["dep:schemars"]
 # Directory-relative resource reads and explicit skills snapshots.
 files = ["dep:cap-std", "dep:cap-fs-ext"]
 # Stable-frontends with explicitly supplied native implementation-process adapters.
-worker-process = ["dep:canonic-process-kit", "rustix/fs", "rustix/process"]
+worker-process = ["dep:canonic-supervisor-kit", "rustix/fs", "rustix/process"]
 # The documentation bundle builder, for consumers' build scripts. It reads files,
 # so ordinary runtime builds leave it out.
 docs-build = []

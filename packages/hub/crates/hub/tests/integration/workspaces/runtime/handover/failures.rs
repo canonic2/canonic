@@ -527,7 +527,7 @@ fn gateway_birth(runtime: &Runtime) -> Value {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
-    canonic_process_kit::frame::write_json(
+    canonic_supervisor_kit::frame::write_json(
         &mut stream,
         &json!({
             "version":1, "generation":receipt["generation"], "target":"gateway",
@@ -537,7 +537,7 @@ fn gateway_birth(runtime: &Runtime) -> Value {
         4096,
     )
     .unwrap();
-    let reply: Value = canonic_process_kit::frame::read_json(&mut stream, 4096).unwrap();
+    let reply: Value = canonic_supervisor_kit::frame::read_json(&mut stream, 4096).unwrap();
     assert_eq!(reply["accepted"], false);
     assert_eq!(reply["generation"], receipt["generation"]);
     let pid = i32::try_from(reply["guard"]["pid"].as_u64().unwrap()).unwrap();
@@ -561,9 +561,10 @@ fn gateway_crash_allows_new_launch_without_replacing_the_manager() {
             .clone();
     let old = gateway_birth(&runtime);
     kill_birth(&old);
-    let root =
-        canonic_process_kit::endpoint::Root::explicit(endpoints(&runtime.manager.root).join("g"))
-            .unwrap();
+    let root = canonic_supervisor_kit::endpoint::Root::explicit(
+        endpoints(&runtime.manager.root).join("g"),
+    )
+    .unwrap();
     let until = Instant::now() + Duration::from_secs(5);
     while root.leased().unwrap() {
         assert!(Instant::now() < until, "dead gateway retained its lease");

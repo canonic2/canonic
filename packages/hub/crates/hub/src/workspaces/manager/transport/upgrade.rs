@@ -12,7 +12,7 @@ use crate::workspaces::manager::handover::{
 };
 use crate::workspaces::manager::newer_build;
 use crate::workspaces::model::STATE_VERSION;
-use canonic_process_kit::protocol::IdentityObservation;
+use canonic_supervisor_kit::protocol::IdentityObservation;
 use std::fmt::Write as _;
 
 /// Both 35-second phases and a final readiness allowance. This budget is never

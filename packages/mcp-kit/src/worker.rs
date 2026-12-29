@@ -1,11 +1,11 @@
 //! Opt-in implementation processes behind the existing MCP drivers.
 //!
 //! The frontend retains MCP state. Consumers supply authenticated native process
-//! adapters implementing [`Implementation`]; Process Kit owns exclusive cutover.
+//! adapters implementing [`Implementation`]; Supervisor Kit owns exclusive cutover.
 //! Installing an executable alone does not trigger replacement.
 
 use crate::{Catalog, Change, SessionOptions, Tool, json, stdio};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     self as process, endpoint::Lease, protocol::Identity, worker as lifecycle,
 };
 use serde_json::Value;
@@ -136,7 +136,7 @@ impl Contract {
 /// exchange. Continuation closures are local proxies to the original
 /// process; resource ownership must be pinned with [`stdio::Context::worker_hold`].
 /// Native owner-loss, executable authorization and exact reaping follow the
-/// Process Kit `Worker` contract. This trait does not make a process a sandbox.
+/// Supervisor Kit `Worker` contract. This trait does not make a process a sandbox.
 pub trait Implementation: lifecycle::Worker {
     /// Complete immutable declaration authenticated with this actual process.
     fn contract(&self) -> &Contract;

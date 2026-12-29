@@ -4,7 +4,7 @@
 use super::super::{Arc, Mutex, Request, identify, runtime_root};
 use super::*;
 use crate::workspaces::manager::handover::{CandidateStamp, DeferredRetry};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     connection::Handoff,
     core::{Admission, ControlRole, Explicit},
     endpoint::Lease,
@@ -795,7 +795,7 @@ fn process_run_identity_query_failure_reports_safe_retry() {
             stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
             let request: Control =
-                canonic_process_kit::frame::read_json(&mut stream, 4096).unwrap();
+                canonic_supervisor_kit::frame::read_json(&mut stream, 4096).unwrap();
             assert_eq!(request.action, "identity");
             // Drop the probe after receiving it but before acknowledging it.
         });

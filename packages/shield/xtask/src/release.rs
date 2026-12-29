@@ -601,7 +601,7 @@ mod tests {
         let graph = json!({
             "packages": [
                 {"id": "root", "name": "canonic-shield", "version": "1.2.3", "source": null},
-                {"id": "process", "name": "canonic-process-kit", "version": "1.2.3", "source": null}
+                {"id": "process", "name": "canonic-supervisor-kit", "version": "1.2.3", "source": null}
             ],
             "resolve": {"root": "root", "nodes": [
                 {"id": "root", "deps": [{"pkg": "process", "dep_kinds": [{"kind": null}]}]},
@@ -665,7 +665,7 @@ mod tests {
             );
             assert_eq!(
                 build["first_party"],
-                json!(["canonic-process-kit 1.2.3", "canonic-shield 1.2.3"])
+                json!(["canonic-supervisor-kit 1.2.3", "canonic-shield 1.2.3"])
             );
             let archive_file = archive.file_name().unwrap().to_string_lossy().into_owned();
             assert_eq!(

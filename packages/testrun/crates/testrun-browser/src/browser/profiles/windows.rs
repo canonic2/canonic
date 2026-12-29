@@ -1,7 +1,7 @@
 //! Windows profile privacy and native lock inspection.
 use super::{incompatible, lease_error, native_lock_busy, profile_io};
 use crate::{artifacts, browser::contract::Engine, error::Result, lease::ControlLease};
-use canonic_process_kit::endpoint;
+use canonic_supervisor_kit::endpoint;
 use std::{
     fs::OpenOptions,
     io::ErrorKind,

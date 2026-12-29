@@ -24,7 +24,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-driver-kit-core",
     "canonic-driver-kit-device",
     "canonic-mcp-kit",
-    "canonic-process-kit",
+    "canonic-supervisor-kit",
     "canonic-workflow-kit",
     "canonic-workflow-kit-core",
     "canonic-workflow-kit-scripts",

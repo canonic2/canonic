@@ -11,7 +11,7 @@ use super::{
     store,
 };
 use anyhow::{Context, Result};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     Error as RuntimeError,
     core::{Admission, ExitPolicy},
     endpoint::{Lease, Root},
@@ -52,7 +52,7 @@ impl Handler for Manager {
         &self,
         request: &Request,
         context: &Dispatch<'_>,
-    ) -> Result<canonic_process_kit::connection::Handoff, ProductError> {
+    ) -> Result<canonic_supervisor_kit::connection::Handoff, ProductError> {
         if !request
             .requires
             .iter()
@@ -89,7 +89,7 @@ impl Handler for Manager {
                 .map_err(|_| refusal("Auth manager is stopping"))?,
         );
         let manager = self.clone();
-        Ok(canonic_process_kit::connection::Handoff::new(
+        Ok(canonic_supervisor_kit::connection::Handoff::new(
             json!({"accepted":true}),
             move |connection| {
                 let _ = std::thread::Builder::new()
@@ -118,15 +118,16 @@ impl Handler for Manager {
                         {
                             return;
                         }
-                        if let Ok(bytes) =
-                            canonic_process_kit::frame::encode_json(&result, super::access::FRAME)
-                        {
+                        if let Ok(bytes) = canonic_supervisor_kit::frame::encode_json(
+                            &result,
+                            super::access::FRAME,
+                        ) {
                             let bytes = zeroize::Zeroizing::new(bytes);
-                            let mut wire = canonic_process_kit::frame::Deadline::new(
+                            let mut wire = canonic_supervisor_kit::frame::Deadline::new(
                                 connection.stream(),
                                 until,
                             );
-                            let _ = canonic_process_kit::frame::write(
+                            let _ = canonic_supervisor_kit::frame::write(
                                 &mut wire,
                                 &bytes,
                                 super::access::FRAME,
@@ -144,8 +145,8 @@ impl Handler for Manager {
         ]
     }
 
-    fn control_role(&self, _: &Control) -> canonic_process_kit::core::ControlRole {
-        canonic_process_kit::core::ControlRole::Inspection
+    fn control_role(&self, _: &Control) -> canonic_supervisor_kit::core::ControlRole {
+        canonic_supervisor_kit::core::ControlRole::Inspection
     }
 
     fn control(&self, request: &Control, _: &Dispatch<'_>) -> Result<Value, ProductError> {
@@ -178,7 +179,7 @@ impl Handler for Manager {
         self.presence.pause();
         let settled = preparation
             .as_ref()
-            .is_ok_and(canonic_process_kit::core::Quiescence::ready);
+            .is_ok_and(canonic_supervisor_kit::core::Quiescence::ready);
         let retired = settled && self.sessions.retire_stored_if_empty();
         if retired {
             preparation
@@ -300,7 +301,7 @@ impl ExitPolicy for Stored {
 }
 
 /// The identity a manager of this build advertises.
-pub(crate) fn identity() -> canonic_process_kit::Result<Identity> {
+pub(crate) fn identity() -> canonic_supervisor_kit::Result<Identity> {
     Identity::new(
         env!("CARGO_PKG_VERSION").to_owned(),
         PROTOCOL,

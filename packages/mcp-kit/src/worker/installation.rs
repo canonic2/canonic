@@ -1,7 +1,7 @@
 //! Bounded installation receipts for product-owned executable image stores.
 
 use super::wire;
-use canonic_process_kit::version::Version;
+use canonic_supervisor_kit::version::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -164,7 +164,7 @@ fn digest_file(file: &File, until: Instant) -> io::Result<String> {
 /// # Errors
 /// Refuses redirected, modified and, on Unix, nonprivate executable images.
 pub fn verify(image: &Image, until: Instant) -> io::Result<()> {
-    use canonic_process_kit::endpoint::{local_path, prepare_directory};
+    use canonic_supervisor_kit::endpoint::{local_path, prepare_directory};
 
     let folder = parent(&image.image)?;
     prepare_directory(parent(folder)?).map_err(io::Error::other)?;
@@ -226,7 +226,7 @@ pub fn cache_selected(
     executable: &str,
     until: Instant,
 ) -> io::Result<CachedExecutable> {
-    use canonic_process_kit::endpoint::prepare_directory;
+    use canonic_supervisor_kit::endpoint::prepare_directory;
 
     if !matches!(Path::new(executable).components().next(), Some(std::path::Component::Normal(name)) if name == executable)
     {
@@ -331,7 +331,7 @@ fn publish_from(
     build: &str,
     resident: &str,
 ) -> io::Result<Image> {
-    use canonic_process_kit::endpoint::{local_path, prepare_directory};
+    use canonic_supervisor_kit::endpoint::{local_path, prepare_directory};
 
     Version::parse(build).map_err(io::Error::other)?;
     let anchor = local_path(anchor.canonicalize()?).map_err(io::Error::other)?;

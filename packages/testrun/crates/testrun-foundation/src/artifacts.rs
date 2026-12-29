@@ -231,7 +231,7 @@ pub fn replace_private(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(windows)]
 fn check_private_child(file: &fs::File) -> Result<()> {
-    canonic_process_kit::endpoint::check_private_child_file(file).map_err(|_| {
+    canonic_supervisor_kit::endpoint::check_private_child_file(file).map_err(|_| {
         Error::new(
             "EVIDENCE_IO",
             "Evidence file must be private and owned by this user",

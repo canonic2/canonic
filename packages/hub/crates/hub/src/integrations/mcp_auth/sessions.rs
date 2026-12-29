@@ -12,7 +12,7 @@ use super::{
     store::{CredentialStore, Secret},
 };
 use anyhow::{Context, Result};
-use canonic_process_kit::core::Admission;
+use canonic_supervisor_kit::core::Admission;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
@@ -51,7 +51,7 @@ struct Session {
 }
 
 struct Residence {
-    hold: Option<canonic_process_kit::core::Hold>,
+    hold: Option<canonic_supervisor_kit::core::Hold>,
     requests: usize,
 }
 pub(super) struct RpcScope(Arc<Sessions>);
@@ -225,7 +225,10 @@ impl Sessions {
         retired
     }
 
-    pub(super) fn begin_rpc(self: &Arc<Self>, hold: canonic_process_kit::core::Hold) -> RpcScope {
+    pub(super) fn begin_rpc(
+        self: &Arc<Self>,
+        hold: canonic_supervisor_kit::core::Hold,
+    ) -> RpcScope {
         let mut residence = lock(&self.stored_hold);
         residence.requests += 1;
         if residence.hold.is_none() {
@@ -238,7 +241,7 @@ impl Sessions {
         lock(&self.stored_hold).requests
     }
 
-    fn operation_hold(&self) -> canonic_process_kit::Result<canonic_process_kit::core::Hold> {
+    fn operation_hold(&self) -> canonic_supervisor_kit::Result<canonic_supervisor_kit::core::Hold> {
         let residence = lock(&self.stored_hold);
         residence
             .hold
@@ -901,7 +904,7 @@ impl Sessions {
         self: &Arc<Self>,
         record: Record,
         secret: Secret,
-        writer: canonic_process_kit::core::Permit,
+        writer: canonic_supervisor_kit::core::Permit,
     ) {
         let Ok(hold) = self.operation_hold() else {
             self.revoke(&record, &secret);

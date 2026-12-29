@@ -3,7 +3,7 @@ use canonic_mcp_kit::{
     stdio::{Context, Outcome, Request},
     worker::{Contract, Failure, Frontend, Implementation, SupervisorOptions, wire},
 };
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     self as process,
     endpoint::{Lease, Root},
     protocol::Identity,

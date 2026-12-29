@@ -7,7 +7,7 @@ updates:
       - /packages/driver-kit
       - /packages/hub
       - /packages/mcp-kit
-      - /packages/process-kit
+      - /packages/supervisor-kit
       - /packages/registry-kit
       - /packages/shield
       - /packages/testrun

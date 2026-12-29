@@ -70,7 +70,8 @@ mod tests {
     fn committed_guards_survive_pending_and_active_successor_loss() {
         let workspace = tempfile::tempdir_in("/tmp").unwrap();
         let root = host::root(&workspace.path().join("manager")).unwrap();
-        let _lease = canonic_process_kit::endpoint::Lease::acquire(&root, Duration::ZERO).unwrap();
+        let _lease =
+            canonic_supervisor_kit::endpoint::Lease::acquire(&root, Duration::ZERO).unwrap();
         let fresh = Coordinator::current(Uuid::new_v4().to_string()).unwrap();
         let mut gone = fresh.clone();
         gone.process.birth = gone.process.birth.wrapping_add(1);

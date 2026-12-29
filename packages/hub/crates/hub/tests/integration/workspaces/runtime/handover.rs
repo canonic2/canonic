@@ -141,7 +141,7 @@ fn stable(runtime: &Runtime) -> Value {
 }
 
 pub(super) fn progress(runtime: &Runtime) -> Option<Value> {
-    use canonic_process_kit::{client, endpoint::Root, protocol::Control};
+    use canonic_supervisor_kit::{client, endpoint::Root, protocol::Control};
     let root = Root::explicit(endpoints(&runtime.manager.root)).unwrap();
     let request = Control {
         control_version: 1,

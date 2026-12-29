@@ -1,7 +1,7 @@
 //! Credential-writer exclusion and the fence shared by foreground and scheduled effects.
 use super::home::Home;
 use anyhow::{Context, Result, ensure};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     core::{Admission, Permit, Quiescence},
     endpoint::{Lease, Root},
 };

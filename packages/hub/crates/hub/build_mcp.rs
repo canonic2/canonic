@@ -21,7 +21,7 @@ pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         // without changing the resident contract.
         "../../skills",
         "../../../mcp-kit/src",
-        "../../../process-kit/src",
+        "../../../supervisor-kit/src",
         "../../../connection-kit/crates/connection-kit-oauth/src",
         "../../../connection-kit/crates/connection-kit-oauth/Cargo.toml",
         "../../../connection-kit/crates/connection-kit-store/src",

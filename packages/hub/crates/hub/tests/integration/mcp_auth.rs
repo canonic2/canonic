@@ -351,7 +351,7 @@ impl Harness {
             builder.create(&user).expect("create the user directory");
         }
         #[cfg(windows)]
-        canonic_process_kit::endpoint::Root::explicit(&user)
+        canonic_supervisor_kit::endpoint::Root::explicit(&user)
             .expect("fixture new in")
             .prepare()
             .expect("fixture new in");
@@ -660,7 +660,7 @@ impl Harness {
     /// Drain only this fixture's current owners and retain their socket paths
     /// until every lease settles, including across transient source retirement.
     fn stop_manager(&self) -> Result<(), String> {
-        use canonic_process_kit::{client, endpoint::Root, protocol::Control};
+        use canonic_supervisor_kit::{client, endpoint::Root, protocol::Control};
         let until = Instant::now() + Duration::from_secs(40);
         loop {
             let remaining = until.saturating_duration_since(Instant::now());
@@ -1751,7 +1751,7 @@ fn the_helper_recovers_from_unusable_handover_records() {
         .create(&run)
         .expect("create the run directory");
     let binding = serde_json::to_value(
-        canonic_process_kit::endpoint::Root::explicit(&user)
+        canonic_supervisor_kit::endpoint::Root::explicit(&user)
             .expect("user root")
             .identity()
             .expect("user root identity"),
@@ -1804,7 +1804,7 @@ fn the_helper_attaches_to_a_running_manager_beside_an_unusable_handover_record()
     let record = json!({
         "version": 1,
         "home": user.canonicalize().expect("user directory"),
-        "binding": canonic_process_kit::endpoint::Root::explicit(&user)
+        "binding": canonic_supervisor_kit::endpoint::Root::explicit(&user)
             .expect("user root")
             .identity()
             .expect("user root identity"),

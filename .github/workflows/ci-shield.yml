@@ -13,7 +13,7 @@ on:
       - 'LICENSE'
       - 'packages/shield/**'
       - 'packages/mcp-kit/**'
-      - 'packages/process-kit/**'
+      - 'packages/supervisor-kit/**'
       - 'packages/registry-kit/**'
       - 'packages/tui-kit/**'
       - 'tools/docker/linux-release/**'

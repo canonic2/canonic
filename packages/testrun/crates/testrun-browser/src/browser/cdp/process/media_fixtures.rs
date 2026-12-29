@@ -138,7 +138,7 @@ fn stage(
         }) {
             return Err("MEDIA_FIXTURE_NOT_REGULAR");
         }
-        canonic_process_kit::endpoint::local_path(source).map_err(|_| "MEDIA_FIXTURE_IO")?
+        canonic_supervisor_kit::endpoint::local_path(source).map_err(|_| "MEDIA_FIXTURE_IO")?
     };
     #[cfg(windows)]
     let source = local_source.as_path();

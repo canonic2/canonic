@@ -14,7 +14,7 @@ const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 
 #[cfg(windows)]
 pub fn directory(path: &Path) -> Result<()> {
-    canonic_process_kit::endpoint::prepare_directory(path)
+    canonic_supervisor_kit::endpoint::prepare_directory(path)
         .map(drop)
         .map_err(|error| crate::runtime_error::failure(&error))
 }

@@ -54,7 +54,7 @@ pub(crate) use remote::Client;
 pub(crate) use service::registry::Kind;
 /// The private-record layout and device actor protocol.
 const WIRE: u32 = 7;
-/// The manager request protocol on `canonic-process-kit`.
+/// The manager request protocol on `canonic-supervisor-kit`.
 const PROTOCOL: u32 = 8;
 /// The separately versioned product control subset, reported in identity.
 const CONTROL: u32 = 1;

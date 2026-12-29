@@ -5,7 +5,7 @@ The `canonic-hub` Cargo package provides the `hub` executable.
 Cargo.lock pins the dependencies; rustfmt uses its defaults. Run Cargo from
 this package, where rustup selects the pinned toolchain. Every build
 needs nightly, because `.cargo/config.toml` passes `-Zthreads`. On Windows, Hub
-also enables Process Kit's `owned-command` feature, which uses an unstable
+also enables Supervisor Kit's `owned-command` feature, which uses an unstable
 standard-library API to run stdio MCP servers in a job.
 
 The root `Cargo.toml` defines the Cargo workspace, including its members,
@@ -516,7 +516,7 @@ and `mcp_auth/` own the refresh schedule, login policy and
 loopback HTTP passthrough (`integrations/mcp_auth/passthrough/`: the local authorization
 server agents log in to, request forwarding and the same-user peer check),
 local grants, the `hub mcp auth headers` helper and the per-user credential
-manager on Process Kit. `src/integrations/mcp_config.rs` and `mcp_config/` own passthrough
+manager on Supervisor Kit. `src/integrations/mcp_config.rs` and `mcp_config/` own passthrough
 entries, including reading earlier stdio bridge entries. They use Agent Kit's
 native configuration and login helpers. `src/integrations/mcp_project.rs` owns bounded project file publication, flushes
 and writer leases. `src/integrations/native_client.rs` names the clients app provisioning

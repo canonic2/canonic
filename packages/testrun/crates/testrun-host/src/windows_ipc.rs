@@ -1,7 +1,7 @@
 //! Ephemeral roots for Windows private side-channel listeners.
 pub mod socket;
 
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     Error, Result,
     endpoint::{Lease, Root, RootIdentity},
 };

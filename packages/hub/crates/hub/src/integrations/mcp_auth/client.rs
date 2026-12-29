@@ -7,7 +7,7 @@ use super::{
     protocol::{CAPABILITY, Call, PROTOCOL},
 };
 use anyhow::{Context, Result, bail};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     Error as RuntimeError, client,
     endpoint::Root,
     protocol::{Code, Control, Identity, Reply, Request},
@@ -44,7 +44,7 @@ fn request(payload: Value) -> Request {
 /// Refuse on a platform where the manager cannot run, before a command writes
 /// agent configuration that only the manager could serve.
 pub(crate) fn available() -> Result<()> {
-    canonic_process_kit::supported().context("Hub's manager is unavailable on this platform")
+    canonic_supervisor_kit::supported().context("Hub's manager is unavailable on this platform")
 }
 
 /// Connect, starting the manager or replacing an idle older one.
@@ -110,7 +110,7 @@ pub(crate) fn ensure(
 }
 
 pub(super) fn trigger_update(root: &Root, identity: &Identity, until: Instant) {
-    use canonic_process_kit::version::Version;
+    use canonic_supervisor_kit::version::Version;
     if !identity
         .capabilities
         .iter()
@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn first_rollout_retains_a_compatible_old_reader_with_unmodelled_obligations() {
-        use canonic_process_kit::{
+        use canonic_supervisor_kit::{
             core::{Admission, Explicit},
             endpoint::Lease,
             protocol::ProductError,
@@ -310,7 +310,8 @@ mod tests {
         assert_eq!(identity.manager_id, expected);
         assert!(!matches!(
             gate.snapshot().state,
-            canonic_process_kit::core::State::Draining | canonic_process_kit::core::State::Exiting
+            canonic_supervisor_kit::core::State::Draining
+                | canonic_supervisor_kit::core::State::Exiting
         ));
         let _ = gate.drain();
         task.join().unwrap();

@@ -33,6 +33,15 @@ allow = ["MIT-0"]
 name = "subtle"
 allow = ["BSD-3-Clause"]
 
+# libproc uses these tools to generate macOS process bindings at build time.
+[[licenses.exceptions]]
+name = "bindgen"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "libloading"
+allow = ["ISC"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

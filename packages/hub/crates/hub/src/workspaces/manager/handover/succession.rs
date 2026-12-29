@@ -1,4 +1,4 @@
-//! Product orchestration around Process Kit's one-way ownership boundary.
+//! Product orchestration around Supervisor Kit's one-way ownership boundary.
 use super::{CandidateStamp, DeferredRetry, Entry, OwnerEntry, Phase, Progress, Record};
 use crate::{
     execution::process::{
@@ -13,7 +13,7 @@ use crate::{
         storage::{self, Store},
     },
 };
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     core::Admission,
     endpoint::{Lease, Root},
     frame,
@@ -126,7 +126,7 @@ fn send(stream: &mut UnixStream, value: &impl Serialize) -> Result<()> {
     .map_err(|error| failure(&format!("candidate channel failed: {error}")))
 }
 fn stream(path: &Path) -> Result<UnixStream> {
-    canonic_process_kit::endpoint::connect_local(path, Duration::from_secs(3))
+    canonic_supervisor_kit::endpoint::connect_local(path, Duration::from_secs(3))
         .map_err(|e| runtime_error(&e))
 }
 fn accept(listener: &UnixListener, deadline: Instant) -> Result<UnixStream> {
@@ -140,7 +140,7 @@ fn accept(listener: &UnixListener, deadline: Instant) -> Result<UnixStream> {
                         .max(Duration::from_millis(1)),
                 ))?;
                 s.set_write_timeout(Some(Duration::from_secs(3)))?;
-                canonic_process_kit::endpoint::check_peer(&s).map_err(|e| runtime_error(&e))?;
+                canonic_supervisor_kit::endpoint::check_peer(&s).map_err(|e| runtime_error(&e))?;
                 return Ok(s);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}

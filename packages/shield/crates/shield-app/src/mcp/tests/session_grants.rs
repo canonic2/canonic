@@ -114,7 +114,7 @@ fn explicit_session_policy_names_an_installed_shield_that_will_not_apply_it() {
     use crate::mcp_io::update::install_fixture;
     let directory = assert_fs::TempDir::new().unwrap();
     let command =
-        canonic_process_kit::endpoint::local_path(directory.path().canonicalize().unwrap())
+        canonic_supervisor_kit::endpoint::local_path(directory.path().canonicalize().unwrap())
             .unwrap()
             .join(if cfg!(windows) {
                 "shield.exe"

@@ -31,7 +31,7 @@ pub(super) use native::available;
 pub(super) fn private_directory(parent: &Path) -> Result<PathBuf> {
     let directory = parent.join("recordings");
     #[cfg(windows)]
-    return canonic_process_kit::endpoint::prepare_directory(&directory)
+    return canonic_supervisor_kit::endpoint::prepare_directory(&directory)
         .map_err(|_| Error::new("EVIDENCE_IO", "Cannot prepare private recording directory"));
     #[cfg(not(windows))]
     {

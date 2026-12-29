@@ -233,7 +233,7 @@ fn endpoint(root: &Path, control: bool) -> UnixStream {
 
 /// Sends one runtime frame and returns the refusal or the final result frame.
 fn exchange(mut stream: &UnixStream, envelope: &Value) -> Value {
-    use canonic_process_kit::frame::{DEFAULT_LIMIT, read_json, write_json};
+    use canonic_supervisor_kit::frame::{DEFAULT_LIMIT, read_json, write_json};
     write_json(&mut stream, envelope, DEFAULT_LIMIT).expect("write fixture request");
     let ack: Value = read_json(&mut stream, DEFAULT_LIMIT).expect("read admission");
     if ack["accepted"] != true {
@@ -365,7 +365,7 @@ fn wait_ready(root: &Path, mut child: Option<&mut Child>) {
 /// Waits until `root`'s manager lease is seen free; false if it is not by
 /// `deadline`.
 fn released(root: &Path, deadline: Instant) -> bool {
-    let Ok(endpoint) = canonic_process_kit::endpoint::Root::explicit(endpoints(root)) else {
+    let Ok(endpoint) = canonic_supervisor_kit::endpoint::Root::explicit(endpoints(root)) else {
         return false;
     };
     while !endpoint.leased().is_ok_and(|leased| !leased) {
@@ -424,7 +424,7 @@ impl Manager {
         let checkout = temp.path().join("checkout with spaces");
         fs::create_dir(&checkout).expect("create checkout fixture");
         fs::write(checkout.join("sentinel"), "user changes").expect("write user sentinel");
-        canonic_process_kit::endpoint::prepare_directory(user_dir(&root)).unwrap();
+        canonic_supervisor_kit::endpoint::prepare_directory(user_dir(&root)).unwrap();
         let fixture_owner = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1361,8 +1361,8 @@ fn racing_in_process_registrations_and_disconnected_requests_keep_one_durable_ow
     // An admitted request outlives a client that disconnects before its result.
     let mut stream = endpoint(&manager.root, false);
     let message = json!({"protocol":IPC,"request_id":request,"requires":[raw_control(&manager.root, "details", Value::Null, None)["data"]["state_capability"]],"payload":{"action":{"command":"attach","name":"detached-client","project":manager.project,"checkout":other,"request_id":request}}});
-    canonic_process_kit::frame::write_json(&mut stream, &message, 1024 * 1024).unwrap();
-    let ack: Value = canonic_process_kit::frame::read_json(&mut stream, 1024 * 1024).unwrap();
+    canonic_supervisor_kit::frame::write_json(&mut stream, &message, 1024 * 1024).unwrap();
+    let ack: Value = canonic_supervisor_kit::frame::read_json(&mut stream, 1024 * 1024).unwrap();
     assert_eq!(ack["accepted"], true, "{ack}");
     drop(stream);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1395,7 +1395,8 @@ fn invalid_project_state_and_oversized_protocol_refuse_with_safe_errors() {
     let mut stream = endpoint(&manager.root, false);
     let length = u32::try_from(1024 * 1024 + 1).unwrap();
     stream.write_all(&length.to_be_bytes()).unwrap();
-    let refused: Value = canonic_process_kit::frame::read_json(&mut stream, 1024 * 1024).unwrap();
+    let refused: Value =
+        canonic_supervisor_kit::frame::read_json(&mut stream, 1024 * 1024).unwrap();
     assert_eq!(refused["code"], "frame_too_large", "{refused}");
     manager.stop();
     // Manager endpoints that would exceed the Unix socket path bound refuse.

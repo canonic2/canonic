@@ -14,7 +14,7 @@ use canonic_mcp_kit::{
     stdio::{Context, Handler, Outcome, Request},
     worker::{self as mcp, Contract, Diagnostics, Implementation, wire},
 };
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     self as process,
     endpoint::{Lease, Root},
     frame::Channel,
@@ -187,7 +187,7 @@ pub(super) struct Native {
     frontend: String,
     root: Root,
     child: Mutex<Option<Child>>,
-    owner: Mutex<Option<canonic_process_kit::net::Stream>>,
+    owner: Mutex<Option<canonic_supervisor_kit::net::Stream>>,
     sequence: AtomicU64,
     uncertain: AtomicBool,
     _image_lease: std::fs::File,

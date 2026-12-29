@@ -1040,7 +1040,7 @@ async fn browser_status_returns_one_result_even_when_history_exceeds_the_reply_l
         contract::{Engine, LaunchOptions, Mode, Reference},
         lifecycle::{Outcome, Phase, State},
     };
-    use canonic_process_kit::frame::encode_json;
+    use canonic_supervisor_kit::frame::encode_json;
     use uuid::Uuid;
 
     let fixture = Fixture::new();
@@ -1091,7 +1091,7 @@ async fn browser_status_returns_one_result_even_when_history_exceeds_the_reply_l
     state.begin(next_pending, "page_wait".into()).unwrap();
     assert!(matches!(
         encode_json(&state.operations, budget),
-        Err(canonic_process_kit::Error::FrameTooLarge)
+        Err(canonic_supervisor_kit::Error::FrameTooLarge)
     ));
 
     let artifacts = fixture.root.path().join("browser");
@@ -1191,7 +1191,7 @@ async fn assert_browser_status_replies(
     latest_page: Value,
     total: usize,
 ) {
-    use canonic_process_kit::{
+    use canonic_supervisor_kit::{
         frame::encode_json,
         protocol::{CONTROL_VERSION, Reply},
     };
@@ -2435,7 +2435,7 @@ async fn polling_does_not_hold_an_empty_manager_but_an_open_attachment_does() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn manager_release_retires_after_the_device_is_released_with_mcp_still_open() {
-    use canonic_process_kit::{client, protocol};
+    use canonic_supervisor_kit::{client, protocol};
 
     let fixture = Fixture::new();
     let (running, _stop, startup_hold) = host::fixture_held(fixture.service.clone()).await;

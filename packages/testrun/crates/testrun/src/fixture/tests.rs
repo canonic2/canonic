@@ -8,7 +8,7 @@ fn fixture_preparation_leaves_a_fresh_data_root_private_for_goals() {
     let cache = cache_root_at(&data).unwrap();
     fs::create_dir_all(&cache).unwrap();
     crate::artifacts::check_private_directory(&data).unwrap();
-    canonic_process_kit::endpoint::prepare_directory(&data).unwrap();
+    canonic_supervisor_kit::endpoint::prepare_directory(&data).unwrap();
     assert_eq!(cache_root_at(&data).unwrap(), cache);
 }
 

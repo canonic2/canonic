@@ -104,7 +104,7 @@ fn fixture_owner_loss_drains_busy_managers_started_directly_or_by_a_client() {
         let worker = fs::read_to_string(runtime.manager.checkout.join("worker-pid")).unwrap();
         let worker = Pid::from_raw(worker.trim().parse().unwrap());
         let endpoint = endpoint(&runtime.manager.root, true);
-        let pid = canonic_process_kit::endpoint::peer_pid(&endpoint).unwrap();
+        let pid = canonic_supervisor_kit::endpoint::peer_pid(&endpoint).unwrap();
         let pid = Pid::from_raw(i32::try_from(pid).unwrap());
         drop(endpoint);
         assert!(kill(worker, None).is_ok());

@@ -4,7 +4,7 @@ use canonic_mcp_kit::{
     stdio::{Confirm, Context, Options, Outcome, Request},
     worker::{self, Contract, Frontend, Implementation},
 };
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     self as process,
     endpoint::{Lease, Root},
     protocol::Identity,

@@ -6,7 +6,7 @@ use super::{
     host, wire,
 };
 use crate::error::{Error, Result};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     Error as TransportError,
     client::{self, Options},
     core::{Admission, ControlRole, Explicit},
@@ -85,7 +85,7 @@ pub(super) fn supported(root: &Path) -> bool {
 fn reply(reply: Reply) -> Result<Value> {
     match reply.code {
         None => Ok(reply.data),
-        Some(canonic_process_kit::protocol::Code::Product) => Err(wire::error(&reply.data)),
+        Some(canonic_supervisor_kit::protocol::Code::Product) => Err(wire::error(&reply.data)),
         Some(_) => Err(unavailable()),
     }
 }
@@ -97,11 +97,11 @@ fn unavailable() -> Error {
     )
 }
 
-fn stream_process(stream: &Stream) -> canonic_process_kit::Result<Process> {
+fn stream_process(stream: &Stream) -> canonic_supervisor_kit::Result<Process> {
     Process::observe(endpoint::peer_pid(stream)?).ok_or(TransportError::Peer)
 }
 
-fn verify_peer(stream: &Stream, expected: &Process) -> canonic_process_kit::Result<()> {
+fn verify_peer(stream: &Stream, expected: &Process) -> canonic_supervisor_kit::Result<()> {
     if stream_process(stream)? != *expected {
         return Err(TransportError::Peer);
     }

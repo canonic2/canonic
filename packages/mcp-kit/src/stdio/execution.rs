@@ -219,9 +219,9 @@ impl Execution {
                 .reserve(request)
                 .map_err(|error| match error {
                     crate::worker::Error::Busy
-                    | crate::worker::Error::Process(canonic_process_kit::Error::Capacity) =>
+                    | crate::worker::Error::Process(canonic_supervisor_kit::Error::Capacity) =>
                         "Server request capacity reached",
-                    crate::worker::Error::Process(canonic_process_kit::Error::Draining) =>
+                    crate::worker::Error::Process(canonic_supervisor_kit::Error::Draining) =>
                         "Worker admission is paused or closed",
                     crate::worker::Error::Contract => "Cannot encode process assignment",
                     crate::worker::Error::Process(_) => "Worker generation is unavailable; reconcile cleanup, then replace the worker or restart the frontend",

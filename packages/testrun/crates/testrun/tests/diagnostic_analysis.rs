@@ -3270,7 +3270,7 @@ impl InvestigationFixture {
         let stopped = self.call(&["manager", "stop"]).await;
         assert_eq!(stopped["retired"], true, "{stopped}");
         let root =
-            canonic_process_kit::endpoint::Root::explicit(self.0.path().join("state")).unwrap();
+            canonic_supervisor_kit::endpoint::Root::explicit(self.0.path().join("state")).unwrap();
         // Stop acknowledges retirement before the manager releases its lease.
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let mut delay = std::time::Duration::from_millis(5);

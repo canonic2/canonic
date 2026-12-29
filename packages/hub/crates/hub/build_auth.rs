@@ -36,7 +36,7 @@ pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         "src/integrations/mcp_auth/handover.rs",
         "src/integrations/mcp_auth/key.rs",
         "src/integrations/mcp_auth/protocol.rs",
-        "../../../process-kit/src",
+        "../../../supervisor-kit/src",
         // Account wire types and challenge parsing are part of the resident contract.
         "../../../connection-kit/crates/connection-kit-oauth/src",
         "../../../connection-kit/crates/connection-kit-oauth/Cargo.toml",

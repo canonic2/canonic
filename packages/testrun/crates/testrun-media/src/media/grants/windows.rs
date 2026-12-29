@@ -4,7 +4,7 @@ use crate::{
     error::{Error, Result},
     windows_ipc::{IdleBackoff, ScratchRoot},
 };
-use canonic_process_kit::{endpoint, frame::Channel, net::Listener};
+use canonic_supervisor_kit::{endpoint, frame::Channel, net::Listener};
 use std::{
     path::PathBuf,
     sync::{

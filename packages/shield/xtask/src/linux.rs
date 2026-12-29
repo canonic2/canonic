@@ -41,7 +41,7 @@ pub const SOURCES: &[&str] = &[
     "mcp-kit",
     "registry-kit",
     "tui-kit",
-    "process-kit",
+    "supervisor-kit",
 ];
 const SOURCE_NAMES: &[&str] = &[
     ".cargo",

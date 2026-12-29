@@ -1,6 +1,6 @@
 //! The shipping Tokio transport drives shared admission without device resources.
 #[cfg(unix)]
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     core::{Admission, IdleGrace},
     endpoint::{Lease, Root},
     protocol::{Control, Identity, ProductError, Request},

@@ -5,7 +5,7 @@ mod resources;
 #[cfg(windows)]
 mod windows_store;
 use super::*;
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     client,
     core::{Admission, Explicit},
     endpoint::{Lease, Root},
@@ -141,7 +141,7 @@ fn control_reply(
     identity: &Identity,
     action: &str,
     args: Value,
-) -> canonic_process_kit::Result<canonic_process_kit::protocol::Reply> {
+) -> canonic_supervisor_kit::Result<canonic_supervisor_kit::protocol::Reply> {
     let root = Root::explicit(h.user_dir().join("run")).expect("fixture control reply");
     client::control(
         &root,
@@ -453,8 +453,8 @@ fn continuity_successor(h: &Harness, predecessor: &Identity) -> Identity {
             }
             match control_reply(h, &current, "auth_handover_status", Value::Null) {
                 Ok(reply)
-                    if reply.code == Some(canonic_process_kit::protocol::Code::StaleManager)
-                        || reply.code == Some(canonic_process_kit::protocol::Code::Product)
+                    if reply.code == Some(canonic_supervisor_kit::protocol::Code::StaleManager)
+                        || reply.code == Some(canonic_supervisor_kit::protocol::Code::Product)
                             && reply.data["code"] == "stale_manager" => {}
                 Ok(reply) => {
                     assert!(reply.code.is_none(), "{reply:?}");
@@ -467,10 +467,10 @@ fn continuity_successor(h: &Harness, predecessor: &Identity) -> Identity {
                     assert_ne!(latest["phase"], "deferred", "{state}");
                 }
                 Err(
-                    canonic_process_kit::Error::Absent
-                    | canonic_process_kit::Error::Starting
-                    | canonic_process_kit::Error::Draining
-                    | canonic_process_kit::Error::OutcomeUnknown(_),
+                    canonic_supervisor_kit::Error::Absent
+                    | canonic_supervisor_kit::Error::Starting
+                    | canonic_supervisor_kit::Error::Draining
+                    | canonic_supervisor_kit::Error::OutcomeUnknown(_),
                 ) => {}
                 Err(error) => panic!("Auth handover inspection failed: {error}"),
             }
@@ -711,9 +711,9 @@ fn transport_loss(stage: &str) {
         let _ = wait_checkpoint(&h, &id, stage);
     }
     let root = Root::explicit(h.user_dir().join("run/t")).expect("fixture transport loss");
-    let peer =
-        canonic_process_kit::endpoint::connect(&root, true, WAIT).expect("fixture transport loss");
-    let pid = canonic_process_kit::endpoint::peer_pid(&peer).expect("fixture transport loss");
+    let peer = canonic_supervisor_kit::endpoint::connect(&root, true, WAIT)
+        .expect("fixture transport loss");
+    let pid = canonic_supervisor_kit::endpoint::peer_pid(&peer).expect("fixture transport loss");
     kill(pid);
     drop(peer);
     if stage != "serving" {
@@ -957,8 +957,8 @@ fn auth_handover_independent_releases_successor_loss_respects_commit_deadline() 
         let mut pid = wait_checkpoint(&h, &id, initial);
         if stage == "committed" {
             let candidate = Root::explicit(h.user_dir().join("run/c")).unwrap();
-            let wire = canonic_process_kit::endpoint::connect(&candidate, true, WAIT).unwrap();
-            pid = canonic_process_kit::endpoint::peer_pid(&wire).unwrap();
+            let wire = canonic_supervisor_kit::endpoint::connect(&candidate, true, WAIT).unwrap();
+            pid = canonic_supervisor_kit::endpoint::peer_pid(&wire).unwrap();
             drop(wire);
             checkpoint(&h, &id, stage, "pause");
             wait_checkpoint(&h, &id, stage);

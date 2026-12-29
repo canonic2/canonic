@@ -9,7 +9,7 @@ use canonic_mcp_kit::{
     stdio::{Handler, Outcome, Request},
     worker::wire::{self, Assignment, Call, Decoder, Reply},
 };
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     endpoint::{self, Root},
     frame::Channel,
 };
@@ -53,7 +53,7 @@ fn test_exchange(
     let catalog = mcp::catalog(super::catalog_agent(review))?;
     let options = mcp::project_options(&mcp::options(None), String::new())?;
     let decoder = Decoder::new(Arc::new(catalog), options.session)?;
-    let (resident, worker) = canonic_process_kit::net::Stream::pair()?;
+    let (resident, worker) = canonic_supervisor_kit::net::Stream::pair()?;
     let mut resident = Channel::new(resident, FRAME)?;
     let mut worker = Channel::new(worker, FRAME)?;
     std::thread::scope(|scope| {

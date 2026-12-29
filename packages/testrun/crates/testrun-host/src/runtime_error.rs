@@ -1,6 +1,6 @@
 //! Preserve mapping from process runtime failures to product errors.
 use crate::error::Error;
-use canonic_process_kit as runtime;
+use canonic_supervisor_kit as runtime;
 use serde_json::{Value, json};
 use std::path::Path;
 pub fn absent() -> Error {

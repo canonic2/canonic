@@ -1,11 +1,11 @@
-//! The manager process on `canonic-process-kit`: the data root's lease
+//! The manager process on `canonic-supervisor-kit`: the data root's lease
 //! and sockets, peer checks, framing, admission, retirement and drain come
 //! from the library. Testrun supplies request routing, the control
 //! extensions, MCP attachments and the busy hold that mirrors its own
 //! emptiness decision.
 use super::{RELEASE, service::Service, storage, wire};
 use crate::error::{Error, Result};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     self as runtime,
     connection::{Connection, Handoff},
     core::{Admission, ControlRole, Event, ExitReason, IdleGrace},
@@ -608,7 +608,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn inspection_cannot_mutate_or_change_the_handover_history() {
-        use canonic_process_kit::{client, protocol::Code};
+        use canonic_supervisor_kit::{client, protocol::Code};
 
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let path = directory.path().join("owner");
@@ -618,7 +618,7 @@ mod tests {
         let hold = gate.hold().unwrap();
         let (running, stop) = start(service.clone(), gate.clone()).await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while gate.snapshot().state == canonic_process_kit::core::State::Starting
+            while gate.snapshot().state == canonic_supervisor_kit::core::State::Starting
                 || gate.snapshot().held != 1
             {
                 tokio::time::sleep(Duration::from_millis(5)).await;
