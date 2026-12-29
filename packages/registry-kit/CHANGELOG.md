@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- **Breaking:** Every HTTPS registry must support TLS 1.3 with X25519MLKEM768. `Fetcher::allow_classical_tls` and `Fetcher::require_hybrid_tls` are removed; delete calls to `require_hybrid_tls`, and upgrade any registry that relied on `allow_classical_tls` before you update.
+- **Breaking:** Versioned trust accepts only schema 2 roots and `registry-signatures` documents. Each role needs a threshold of at least two and valid signatures from both Ed25519 and ML-DSA-65 keys. Schema 1 roots are refused, including those in saved checkpoints.
+- To migrate versioned trust, publish a dual-signed schema 2 root, verify its key fingerprints independently and review it before replacing older state. Keep your existing revocation records.
+- Use `testing::versioned` to create dual-signed roots and signature documents in your tests.
+
 ## 0.10.0
 
 - HTTPS downloads now require TLS 1.3 with X25519MLKEM768. A registry that only supports conventional key exchange will fail to connect by default.
