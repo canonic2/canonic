@@ -1,7 +1,10 @@
 //! Owned HTTPS fixtures verify review, immutable metadata CAS and final handoff.
 use super::*;
 use canonic_registry_kit::{
-    testing::{Response, Server, SigningKey},
+    testing::{
+        Response, Server,
+        versioned::{TrustKey, payload, signatures},
+    },
     trust::TrustedRoot,
 };
 use std::{cell::Cell, time::Duration};
@@ -11,27 +14,17 @@ struct Fixture {
     project: assert_fs::TempDir,
     context: Context,
     server: Server,
-    key: SigningKey,
+    key: TrustKey,
     source: Source,
     pack: String,
-}
-fn key_id(key: &SigningKey) -> String {
-    crate::policy::fingerprint(
-        &canonic_registry_kit::digest::decode(&key.public_hex(), 32).unwrap(),
-    )
-}
-fn signatures(keys: &[&SigningKey], bytes: &[u8]) -> Vec<u8> {
-    json!({"schema_version":1,"kind":"registry-signatures","signatures":keys.iter().map(|key|json!({"key_id":key_id(key),"signature":key.sign_hex(bytes)})).collect::<Vec<_>>()} ).to_string().into_bytes()
 }
 impl Fixture {
     fn new() -> Self {
         let server = Server::new();
-        let anchor = SigningKey::generate();
-        let key = SigningKey::generate();
+        let anchor = TrustKey::generate();
+        let key = TrustKey::generate();
         let source = Source::signed(server.url(), &anchor.public_hex(), "acme-trust").unwrap();
-        let id = key_id(&key);
-        let role = json!({"key_ids":[id],"threshold":1});
-        let payload=json!({"schema_version":1,"kind":"registry-root","source_identity":source.identity(),"location":source.location(),"registry_id":source.registry_id(),"version":1,"expires_at":"2100-01-01T00:00:00Z","keys":{id:key.public_hex()},"roles":{"root":role,"catalog":role,"revocations":role}}).to_string().into_bytes();
+        let payload = payload(&source, 1, &[&key], 2);
         let signed = signatures(&[&anchor, &key], &payload);
         TrustedRoot::bootstrap(&source, &payload, &signed).unwrap();
         server.set("trust/roots/1.json", Response::ok(payload));
@@ -267,7 +260,7 @@ fn versioned_adoption_is_frozen_explicit_and_preserves_policy() {
     );
     let shown = plan.review();
     assert_eq!(shown["scope"], "user");
-    assert_eq!(shown["root"]["catalog"]["key_ids"][0], key_id(&fixture.key));
+    assert_eq!(shown["root"]["catalog"]["key_ids"][0], fixture.key.id());
     // Acceptance uses retained verified bytes, not a new network response.
     fixture.server.set(
         "trust/roots/1.json",

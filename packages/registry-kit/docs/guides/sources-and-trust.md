@@ -134,11 +134,15 @@ fn update(
 
 `versioned_catalog` follows `trust/roots/N.json` successors from the last root
 you admitted (or version 1 on adoption), then reads `trust/revocations.json` and
-`catalog.json`, each beside a `.sig` file: JSON
-`{"schema_version":1,"kind":"registry-signatures","signatures":[{"key_id","signature"}]}`
-over the exact payload bytes. Version 1 must be signed by the enrolled key and
-its own root keys; each later root by the threshold of both the previous and new
-root keys. All reads share one deadline and a 4 MiB budget, and a missing or
+`catalog.json`, each beside a `.sig` file. Use schema 2 for roots and
+`registry-signatures` documents. Each signature entry includes a `key_id`
+and a lowercase hex `signature` over the exact payload. Each role needs at
+least two valid signatures, including both Ed25519 and ML-DSA-65. The
+enrolled Ed25519 key must also sign root version 1. Verify its root key
+fingerprints independently. Each successor must satisfy both the previous
+and new root thresholds. Readers reject schema 1 roots, including those in
+saved checkpoints. Preserve revocation records and review a fresh dual-signed
+root before replacing older state. All reads share one deadline and a 4 MiB budget, and a missing or
 invalid file refuses the whole update.
 
 The returned `VerifiedUpdate` changes nothing on disk. Persist its root
@@ -166,11 +170,9 @@ discovery makes several requests, so that timeout is not a whole-discovery budge
 Connection setup has a separate 3-second cap. The timeout is capped at 24 hours.
 See [Limits](../reference/limits.md).
 
-HTTPS requires TLS 1.3 with hybrid key exchange (X25519MLKEM768). If a
-registry only supports conventional key exchange, use a separate
-`Fetcher::new(timeout).allow_classical_tls()` for that registry. This still
-verifies certificates and hostnames. Call `require_hybrid_tls()` to restore
-the default. Fetchers use their own rustls provider.
+HTTPS requires TLS 1.3 with hybrid key exchange (X25519MLKEM768).
+Fetchers use their own rustls provider and verify certificates and hostnames.
+A server that cannot negotiate this group fails before the HTTP request.
 
 `Fetcher::read` returns bounded bytes without a digest check. Use `artifact` for
 release content: it reads and checks against the supplied entry's SHA-256. Pass

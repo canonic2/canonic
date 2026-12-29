@@ -1,16 +1,19 @@
 //! Owned TLS fixtures exercise explicit adoption, continuity and fail-closed reads.
 use super::*;
 use crate::{
-    testing::{Response, Server, SigningKey},
-    trust::tests::{now, payload, revocations, signatures},
+    testing::{
+        Response, Server,
+        versioned::{TrustKey, payload, signatures},
+    },
+    trust::tests::{now, revocations},
 };
 use serde_json::json;
 use std::{cell::Cell, time::Duration};
 
 struct Fixture {
     server: Server,
-    anchor: SigningKey,
-    key: SigningKey,
+    anchor: TrustKey,
+    key: TrustKey,
     source: Source,
     fetcher: Fetcher,
     checkpoints: Checkpoints,
@@ -19,8 +22,8 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let server = Server::new();
-        let anchor = SigningKey::generate();
-        let key = SigningKey::generate();
+        let anchor = TrustKey::generate();
+        let key = TrustKey::generate();
         let source = Source::signed(server.url(), &anchor.public_hex(), "acme-registry")
             .expect("valid owned registry source");
         let fixture = Self {
@@ -32,7 +35,7 @@ impl Fixture {
             checkpoints: Checkpoints::default(),
             protected: BTreeMap::new(),
         };
-        let bytes = payload(&fixture.source, 1, &[&fixture.key], 1);
+        let bytes = payload(&fixture.source, 1, &[&fixture.key], 2);
         fixture
             .server
             .set("trust/roots/1.json", Response::ok(bytes.clone()));
@@ -53,7 +56,7 @@ impl Fixture {
         &self,
         root: &TrustedRoot,
         sequence: u64,
-        key: &SigningKey,
+        key: &TrustKey,
         revoked: serde_json::Value,
         digest: &str,
     ) {
@@ -66,7 +69,7 @@ impl Fixture {
         );
         self.catalog(sequence, key, digest, "2100-01-01T00:00:00Z");
     }
-    fn catalog(&self, sequence: u64, key: &SigningKey, digest: &str, expires_at: &str) {
+    fn catalog(&self, sequence: u64, key: &TrustKey, digest: &str, expires_at: &str) {
         let catalog=json!({"schema_version":1,"registry_id":"acme-registry","sequence":sequence,"expires_at":expires_at,"packs":[{"id":"acme/tool","version":"1.0.0","path":"packs/tool.yml","sha256":digest.repeat(64)}]}).to_string().into_bytes();
         self.server
             .set("catalog.json", Response::ok(catalog.clone()));
@@ -96,8 +99,8 @@ fn versioned_rotation_keeps_anchor_identity_and_catalog_rollback_protection() {
     let first = fixture.update(None).unwrap();
     assert_eq!(first.catalog().source_identity(), fixture.source.identity());
     assert!(first.expected_head_revision().is_none());
-    let new = SigningKey::generate();
-    let bytes = payload(&fixture.source, 2, &[&new], 1);
+    let new = TrustKey::generate();
+    let bytes = payload(&fixture.source, 2, &[&new], 2);
     fixture
         .server
         .set("trust/roots/2.json", Response::ok(bytes.clone()));
@@ -187,7 +190,7 @@ fn missing_or_bad_required_sidecars_never_fall_back_to_legacy() {
     ));
     fixture.server.set(
         "trust/roots/2.json",
-        Response::ok(payload(&fixture.source, 2, &[&fixture.key], 1)),
+        Response::ok(payload(&fixture.source, 2, &[&fixture.key], 2)),
     );
     // A document with a missing signature is not an end-of-chain response.
     assert!(matches!(
@@ -321,7 +324,7 @@ fn too_many_authenticated_root_successors_refuse_before_any_admission() {
     let fixture = Fixture::new();
     // Every document is individually valid; only the aggregate step cap refuses.
     for version in 1..=(MAX_ROOT_STEPS as u64 + 1) {
-        let bytes = payload(&fixture.source, version, &[&fixture.key], 1);
+        let bytes = payload(&fixture.source, version, &[&fixture.key], 2);
         let keys = if version == 1 {
             vec![&fixture.anchor, &fixture.key]
         } else {

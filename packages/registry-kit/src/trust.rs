@@ -172,16 +172,13 @@ impl TrustedRoot {
         let signatures_document = signatures_document(signatures)?;
         let key = source.key().ok_or(TrustError::Identity)?;
         let id = key_id(key)?;
-        let keys = BTreeMap::from([(id.clone(), key.to_owned())]);
-        verify(
-            payload,
-            &signatures_document,
-            &keys,
-            &Role {
-                key_ids: vec![id],
-                threshold: 1,
-            },
-        )?;
+        let anchor = signatures_document
+            .entries
+            .iter()
+            .find(|entry| entry.key_id == id)
+            .ok_or(TrustError::Signature)?;
+        catalog::verify_signature(key, payload, anchor.signature.as_bytes())
+            .map_err(|_| TrustError::Signature)?;
         let root = root(source, payload)?;
         if root.version != 1 {
             return Err(TrustError::Rollback);
@@ -210,9 +207,7 @@ impl TrustedRoot {
             &self.root.roles.root,
         )?;
         let root = root(&self.source, payload)?;
-        if root.schema_version < self.root.schema_version
-            || self.root.version.checked_add(1) != Some(root.version)
-        {
+        if self.root.version.checked_add(1) != Some(root.version) {
             return Err(TrustError::Rollback);
         }
         verify(payload, &signatures_document, &root.keys, &root.roles.root)?;
@@ -346,7 +341,7 @@ impl TrustedRoot {
 
 fn root(source: &Source, bytes: &[u8]) -> Result<Root, TrustError> {
     let root: Root = parse(bytes, MAX_ROOT_BYTES)?;
-    if !matches!(root.schema_version, 1 | 2)
+    if root.schema_version != 2
         || root.kind != "registry-root"
         || root.version == 0
         || !timestamp::is_utc_seconds(&root.expires_at)
@@ -364,7 +359,7 @@ fn root(source: &Source, bytes: &[u8]) -> Result<Root, TrustError> {
         return Err(TrustError::Limit);
     }
     for (id, key) in &root.keys {
-        if (root.schema_version == 1 && key.starts_with(ML_DSA_PREFIX)) || key_id(key)? != *id {
+        if key_id(key)? != *id {
             return Err(TrustError::Malformed);
         }
     }
@@ -374,16 +369,6 @@ fn root(source: &Source, bytes: &[u8]) -> Result<Root, TrustError> {
         &root.roles.revocations,
     ] {
         validate_role(role, &root.keys)?;
-        if root.schema_version == 2 {
-            let pq = role
-                .key_ids
-                .iter()
-                .filter(|id| root.keys[*id].starts_with(ML_DSA_PREFIX))
-                .count();
-            if role.threshold < 2 || pq == 0 || pq == role.key_ids.len() {
-                return Err(TrustError::Malformed);
-            }
-        }
     }
     Ok(root)
 }
@@ -393,7 +378,7 @@ fn validate_role(role: &Role, keys: &BTreeMap<String, String>) -> Result<(), Tru
         return Err(TrustError::Limit);
     }
     let mut seen = std::collections::BTreeSet::new();
-    if role.threshold == 0
+    if role.threshold < 2
         || role.threshold > role.key_ids.len()
         || role
             .key_ids
@@ -402,16 +387,21 @@ fn validate_role(role: &Role, keys: &BTreeMap<String, String>) -> Result<(), Tru
     {
         return Err(TrustError::Malformed);
     }
+    let pq = role
+        .key_ids
+        .iter()
+        .filter(|id| keys[*id].starts_with(ML_DSA_PREFIX))
+        .count();
+    if pq == 0 || pq == role.key_ids.len() {
+        return Err(TrustError::Malformed);
+    }
     Ok(())
 }
 
 fn signatures_document(bytes: &[u8]) -> Result<Signatures, TrustError> {
     let document: Signatures = parse(bytes, MAX_SIGNATURE_BYTES)?;
-    if !matches!(document.schema_version, 1 | 2) || document.kind != "registry-signatures" {
+    if document.schema_version != 2 || document.kind != "registry-signatures" {
         return Err(TrustError::Malformed);
-    }
-    if document.schema_version == 1 {
-        bounded(bytes, 16 * 1024)?;
     }
     if document.entries.is_empty() || document.entries.len() > MAX_KEYS {
         return Err(TrustError::Limit);
@@ -420,8 +410,7 @@ fn signatures_document(bytes: &[u8]) -> Result<Signatures, TrustError> {
     if document.entries.iter().any(|signature| {
         !digest::is_sha256_hex(&signature.key_id)
             || !(canonical_hex(&signature.signature, 64)
-                || document.schema_version == 2
-                    && canonical_hex(&signature.signature, catalog::ML_DSA_SIGNATURE_BYTES))
+                || canonical_hex(&signature.signature, catalog::ML_DSA_SIGNATURE_BYTES))
             || !seen.insert(&signature.key_id)
     }) {
         return Err(TrustError::Malformed);
@@ -449,11 +438,7 @@ fn verify(
             classical += usize::from(catalog::verify_signature(key, bytes, signature).is_ok());
         }
     }
-    let dual = role
-        .key_ids
-        .iter()
-        .any(|id| keys[id].starts_with(ML_DSA_PREFIX));
-    if classical + pq < role.threshold || classical == 0 || (dual && pq == 0) {
+    if classical + pq < role.threshold || classical == 0 || pq == 0 {
         Err(TrustError::Signature)
     } else {
         Ok(())
