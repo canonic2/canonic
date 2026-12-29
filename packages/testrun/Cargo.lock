@@ -601,7 +601,7 @@ dependencies = [
  "canonic-testrun-native",
  "image",
  "libc",
- "quick-xml",
+ "quick-xml 0.43.0",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -705,7 +705,7 @@ dependencies = [
  "canonic-mcp-kit",
  "canonic-testrun-foundation",
  "flate2",
- "quick-xml",
+ "quick-xml 0.43.0",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2532,7 +2532,7 @@ checksum = "cb7a42747bbcc4374e6922a15040dccacf720e4ce48a77e668f7116b9aa19a0a"
 dependencies = [
  "base64 0.23.1",
  "indexmap",
- "quick-xml",
+ "quick-xml 0.42.0",
  "serde",
  "time",
 ]
@@ -2641,6 +2641,15 @@ name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
 dependencies = [
  "memchr",
 ]
