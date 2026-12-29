@@ -78,9 +78,10 @@ test('only a successful main qualification for the requested commit supplies rel
   const passed = check();
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.output, /^ci_run=77$/m);
+  const skippedMac = jobs.map(job => job.name === 'Test / macOS' ? { ...job, conclusion: 'skipped' } : job);
   for (const failed of [check({ head_sha: 'b'.repeat(40) }), check({ event: 'push' }),
     check({ head_branch: 'other' }), check({ head_repository: { full_name: 'fork/canonic' } }),
-    check({ conclusion: 'failure' }), check({}, jobs.slice(0, -1)), check({}, jobs, '')]) {
+    check({ conclusion: 'failure' }), check({}, skippedMac), check({}, jobs.slice(0, -1)), check({}, jobs, '')]) {
     assert.notEqual(failed.status, 0);
     assert.doesNotMatch(failed.output, /ci_run=/);
   }
@@ -104,16 +105,30 @@ test('macOS release jobs use clean NoMac VMs and retain Intel execution and prot
   assert.doesNotMatch(workflow, /macos-(?:latest|\d)|nomac-cache/);
 });
 
-test('macOS CI retains fork and manual Testrun coverage on clean NoMac VMs', () => {
+test('only dispatched CI runs macOS tests on clean NoMac VMs', () => {
   for (const name of ['ci-rust', 'ci-hub']) {
     const ci = fs.readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8');
     const macos = ci.slice(ci.indexOf('\n  macos:\n'));
+    const inputGuard = name === 'ci-rust' ? ' && inputs.macos' : '';
+    assert.equal(macos.match(/^    if: (.+)$/m)?.[1], "github.event_name == 'workflow_dispatch'" + inputGuard);
+    if (name === 'ci-hub') assert.match(ci, /^      macos: false$/m);
     assert.match(macos, /runs-on: nomac\n/);
     assert.doesNotMatch(macos, /macos-(?:latest|\d)|runs-on:.*head\.repo|runs-on:.*inputs\.package|runs-on: nomac-cache/);
     assert.match(macos, /uses: \.\/\.github\/actions\/setup-rust-macos/);
     assert.match(ci, /persist-credentials: false/);
     assert.doesNotMatch(ci, /pull_request_target|secrets\./);
   }
+});
+
+test('Testrun reserves both Mac archives and six-target qualification for dispatched CI', () => {
+  const ci = fs.readFileSync(new URL('../workflows/ci-testrun.yml', import.meta.url), 'utf8');
+  const archives = ci.slice(ci.indexOf('\n  archives-macos:\n'), ci.indexOf('\n  qualification:\n'));
+  const qualification = ci.slice(ci.indexOf('\n  qualification:\n'));
+  assert.match(archives, /^    if: github\.event_name == 'workflow_dispatch'$/m);
+  assert.match(archives, /runner: nomac, target: x86_64-apple-darwin/);
+  assert.match(archives, /runner: nomac, target: aarch64-apple-darwin/);
+  assert.match(qualification, /^    if: github\.event_name == 'workflow_dispatch'$/m);
+  assert.match(qualification, /^    needs: .*archives-linux, archives-windows, archives-macos/m);
 });
 
 test('release writes use a repository-scoped App token with workflow permission', () => {
