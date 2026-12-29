@@ -215,18 +215,38 @@ pub(crate) fn setup(root: &Path) -> Option<Report> {
     with_program(root, run_reported_setup)
 }
 
-/// A quiet repeat observes the same evidence as preview and agent startup.
-/// New publication still needs Shield to reconcile its own settings, and
-/// Shield's setup can settle an advisory once the main project allows it.
-pub(crate) fn after_publication(root: &Path, changed: bool) -> Option<(Report, bool)> {
+/// A healthy status cannot tell us which optional questions Shield will
+/// offer a person. Give it the terminal even on an unchanged publication.
+pub(crate) fn after_publication(
+    root: &Path,
+    changed: bool,
+    terminal: bool,
+) -> Option<(Report, bool)> {
+    #[cfg(unix)]
+    if terminal {
+        // Shield can itself ask Hub to publish while its setup is open.
+        // That parent owns the review. Never start a second setup here.
+        if std::env::var_os("SHIELD_SETUP_PROJECT").as_deref() == Some(root.as_os_str()) {
+            return readiness(root).map(|report| (report, false));
+        }
+        let before = if changed {
+            None
+        } else {
+            let current = readiness(root)?;
+            if current.outcome == Outcome::Disabled {
+                return Some((current, false));
+            }
+            Some(current)
+        };
+        let report = with_program(root, terminal_setup)?;
+        return Some(finish_setup(before, report, || readiness(root)));
+    }
+    #[cfg(not(unix))]
+    let _ = terminal;
     reconcile(changed, || readiness(root), || setup(root))
 }
 
-/// The same decision for publication and launch. Only report a repair if
-/// the final observation verifies it, never on the strength of a setup exit.
-/// When setup can't repair the folder, the status that asked for it stays the
-/// reported cause: setup often refuses only because a person must run it. A
-/// folder that worked before has no such cause, so there the refusal counts.
+/// Unattended publication and launch share the same readiness shortcut.
 fn reconcile(
     changed: bool,
     mut observe: impl FnMut() -> Option<Report>,
@@ -242,13 +262,23 @@ fn reconcile(
         }
         before = Some(current);
     }
-    let report = apply()?;
+    Some(finish_setup(before, apply()?, observe))
+}
+
+/// Only report a repair after verification. When setup can't repair the
+/// folder, keep the status that asked for it as the reported cause.
+fn finish_setup(
+    before: Option<Report>,
+    report: Report,
+    observe: impl FnOnce() -> Option<Report>,
+) -> (Report, bool) {
     if matches!(
         report.outcome,
         Outcome::SetupRequired | Outcome::Unavailable
     ) {
-        let Some(mut status) = before.filter(|status| !status.applied()) else {
-            return Some((report, false));
+        let Some(mut status) = before.filter(|status| status.outcome == Outcome::SetupRequired)
+        else {
+            return (report, false);
         };
         // Doctor only inspects. Where the status names no repair, the refused
         // setup is the one a person can run.
@@ -261,10 +291,10 @@ fn reconcile(
             status.recovery = report.recovery;
         }
         status.setup_error = report.error;
-        return Some((status, false));
+        return (status, false);
     }
     if report.outcome != Outcome::Configured {
-        return Some((report, false));
+        return (report, false);
     }
     let verified = observe().unwrap_or_else(|| Report::new(Outcome::Unavailable));
     let repaired = verified.outcome == Outcome::Configured
@@ -274,7 +304,7 @@ fn reconcile(
                     && !verified.unchecked
                     && before.advisories != verified.advisories
         });
-    Some((verified, repaired))
+    (verified, repaired)
 }
 
 /// Runs Shield's setup as [`setup`] does, for a caller that reports Shield's
@@ -290,7 +320,45 @@ pub(crate) fn setup_unreported(root: &Path) -> bool {
 /// repair with no agent connected, so this also wants Shield's own evidence
 /// that its hooks are published.
 fn run_reported_setup(program: &Path, root: &Path) -> Report {
-    let mut report = run_setup(program, root);
+    report_refusal(program, root, run_setup(program, root))
+}
+
+/// Inherit the foreground terminal so Shield owns the review. Waiting for a
+/// person is separate from the time limit on unattended JSON requests.
+#[cfg(unix)]
+fn terminal_setup(program: &Path, root: &Path) -> Report {
+    let _traced = crate::interface::trace::spawn(program.as_os_str());
+    let result = Command::new(program)
+        .arg("--project")
+        .arg(root)
+        .arg("setup")
+        .current_dir(root)
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .env("SHIELD_SETUP_PROJECT", root)
+        .status();
+    let Ok(status) = result else {
+        return unavailable("Hub couldn't start shield");
+    };
+    if status.success() {
+        // finish_setup verifies this with a fresh, project-bound status.
+        return Report::new(Outcome::Configured);
+    }
+    let mut report = Report::new(Outcome::SetupRequired);
+    report.error = Some(if status.code() == Some(130) {
+        (
+            "shield_setup_cancelled".into(),
+            "Shield setup was cancelled".into(),
+        )
+    } else {
+        (
+            "shield_setup_failed".into(),
+            format!("Shield setup stopped with {status}"),
+        )
+    });
+    report_refusal(program, root, report)
+}
+
+fn report_refusal(program: &Path, root: &Path, mut report: Report) -> Report {
     if report.error.is_some()
         && let Ok(status) = run_status(program, root)
         && status["enforcement_evidence"]["published_hooks"] == "configured"

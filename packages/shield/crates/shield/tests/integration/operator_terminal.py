@@ -24,10 +24,12 @@ def terminal():
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
 env = dict(os.environ, HOME=os.environ.get("SHIELD_TEST_HOME", project), TERM="xterm-256color", NO_COLOR="1", PATH="/usr/bin:/bin")
-if mode == "agents":
+onboarding = mode in ("agents", "agents-empty")
+if onboarding:
     cli_dir = root / "cli"
     cli_dir.mkdir()
-    for name in ("claude", "codex"):
+    detected = ("claude", "codex") if mode == "agents" else ()
+    for name in detected:
         executable = cli_dir / name
         executable.write_text("not a runnable program")
         executable.chmod(0o755)
@@ -38,8 +40,6 @@ if mode == "initial-tiny":
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 4, 15, 0, 0))
 worker = """import subprocess, sys, time
 mode, args = sys.argv[1], sys.argv[2:]
-if mode == 'agents':
-    args.remove('--no-setup')
 child = subprocess.Popen(args)
 print('SHIELD_CHILD_PID=' + str(child.pid), flush=True)
 code = child.wait()
@@ -55,7 +55,8 @@ time.sleep(60)
 # Keep the session owner alive after Shield exits so macOS retains the PTY for
 # mode inspection. Shield is the foreground child in that owned session.
 process = subprocess.Popen(
-    [sys.executable, "-c", worker, mode, binary, "init", "--no-baseline", "--no-setup",
+    [sys.executable, "-c", worker, mode, binary, "init", "--no-baseline",
+     *([] if onboarding else ["--no-setup"]),
      "--project", project, "--cache-dir", str(root / ".shield/cache")],
     stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=terminal,
 )
@@ -100,16 +101,21 @@ try:
         print(json.dumps(dict(code=child_code(), activated=False,
                               mode=mode, restored=termios.tcgetattr(slave) == original)))
         sys.exit(0)
-    if mode == "agents":
+    if onboarding:
         def visible():
             return re.sub(rb"\s+", b"", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", seen))
-        while b"Agentintegrations" not in visible():
+        while b"esccancel" not in visible():
             pump(0.05)
-            assert child_code() is None and time.monotonic() < deadline
-        assert b"Skipfornow" in visible()
-        assert b"Removeintegrations" not in visible()
-        # Both adapters detect the fixture CLIs; Enter accepts their defaults.
+            assert child_code() is None and time.monotonic() < deadline, visible()
+        page = visible()
+        assert b"Agentintegrations" in page and b"Leaveallunmarkedtoskip" in page, page
+        assert b"Removeintegrations" not in page, page
+        if detected:
+            assert b"2marked" in page and b"entercontinue" in page, page
+        else:
+            assert b"0marked" in page and b"enterSkipfornow" in page, page
         os.write(master, b"\r")
+    if mode == "agents":
         # Enter keeps the preselected tool permissions.
         while b"Toolpermissions" not in visible():
             pump(0.05)
@@ -122,7 +128,9 @@ try:
         assert time.monotonic() < deadline, seen.decode(errors="replace")
     assert not activated()
     result = {}
-    if mode == "agents":
+    if onboarding:
+        if not detected:
+            assert b"Toolpermissions" not in visible(), visible()
         assert b"CodexcommandsShieldwouldaskabout" not in visible()
         assert b"Codexdefaultmode" not in visible()
         os.write(master, b"2\r")

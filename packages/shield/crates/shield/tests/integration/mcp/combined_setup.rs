@@ -8,6 +8,82 @@ use std::{
     process::Command,
 };
 
+fn companion_hub() -> PathBuf {
+    std::env::var_os("SHIELD_TEST_HUB_BINARY")
+        .map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../hub/target/debug/hub"),
+            PathBuf::from,
+        )
+        .canonicalize()
+        .expect("build the companion Hub or set SHIELD_TEST_HUB_BINARY")
+}
+
+#[test]
+#[ignore = "requires a companion Hub build and a PTY"]
+fn combined_setup_hub_offers_shields_own_approval_for_agy_startup() {
+    if crate::isolated_home() {
+        return;
+    }
+    let hub = companion_hub();
+    let shield = assert_cmd::cargo::cargo_bin!("shield");
+    let temp = TempDir::new_in(if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    })
+    .unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let settings = crate::fixture_home(&root).join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(root.join(".hub")).unwrap();
+    fs::write(root.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    let initial = hub_cli(&hub, &root, &["setup", "--agent", "agy", "--yes", "--json"]);
+    assert_eq!(initial["ok"], true, "{initial}");
+    fs::create_dir_all(root.join(".shield")).unwrap();
+    fs::write(
+        root.join(".shield/config.yml"),
+        "schema_version: 1\npacks: []\n",
+    )
+    .unwrap();
+    let registered = interactive(&temp, &["setup", "--agent", "hub"], "yes\n");
+    assert_eq!(registered["code"], 0, "{registered}");
+    let path = std::env::join_paths([shield.parent().unwrap(), hub.parent().unwrap()]).unwrap();
+    let setup = |answers: Value| {
+        let result = successful_json(
+            hub_command(Path::new("python3"), &root)
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/operator_prompts.py"
+                ))
+                .arg(&hub)
+                .arg(json!(["--project", root, "setup"]).to_string())
+                .arg(format!("@{answers}"))
+                .arg("strict")
+                .arg(&path)
+                .env("TERM", "xterm-256color")
+                .env("NO_COLOR", "1"),
+        );
+        assert_eq!(result["code"], 0, "{result}");
+        result
+    };
+    let offer = "Antigravity CLI for all projects";
+    let first = setup(json!([
+        {"wait":"Set up these agents?", "keys":"\u{1b}[B\r"},
+        {"wait":offer, "keys":"\r"}
+    ]));
+    assert_eq!(query(&temp, &["status"])["state"], "configured", "{first}");
+    assert!(!settings.exists());
+    let hooks = root.join(".agents/hooks.json");
+    let installed = fs::read(&hooks).unwrap();
+    let approved = setup(json!([{"wait":offer, "keys":"2\r"}]));
+    assert!(settings.is_file(), "{approved}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&settings).unwrap()).unwrap(),
+        json!({"agentMode":"accept-edits","enableTerminalSandbox":true})
+    );
+    setup(json!([]));
+    assert_eq!(fs::read(&hooks).unwrap(), installed);
+}
+
 #[test]
 #[ignore = "requires a companion Hub build and a PTY"]
 #[expect(
@@ -18,13 +94,7 @@ fn combined_setup_uses_scoped_reviews_and_preserves_each_owner() {
     if crate::isolated_home() {
         return;
     }
-    let hub = std::env::var_os("SHIELD_TEST_HUB_BINARY").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../hub/target/debug/hub"),
-        PathBuf::from,
-    );
-    let hub = hub
-        .canonicalize()
-        .expect("build the companion Hub or set SHIELD_TEST_HUB_BINARY");
+    let hub = companion_hub();
     // Hub's per-user socket address must fit the Unix path limit.
     let temp = TempDir::new_in(if cfg!(target_os = "macos") {
         "/private/tmp"

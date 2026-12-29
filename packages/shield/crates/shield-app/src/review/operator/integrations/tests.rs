@@ -2281,7 +2281,7 @@ fn mcp_only_coexists_with_native_adapters_refuses_non_project_surfaces_and_hub_m
     }
     let cursor = choices.iter().find(|c| c.id == "cursor").unwrap();
     assert!(cursor.disabled.is_none());
-    assert!(cursor.detail.contains("configured"));
+    assert_eq!(cursor.detail, "Configured - MCP only, no hooks");
     let remove_choices =
         super::workflow::setup_choices(root.path(), &meta(&context), true).unwrap();
     for id in ["windsurf", "cline", "cline-cli", "augment", "goose"] {

@@ -19,6 +19,12 @@ echo "shield $* in $PWD" >> '{log}'
 # Like Shield, reject discovery under a different Claude session project.
 if [ -n "$CLAUDE_PROJECT_DIR" ] && [ "$CLAUDE_PROJECT_DIR" != "$PWD" ]; then exit 1; fi
 case "$*" in
+  "--project $PWD setup")
+    test -t 0 && test -t 1 && test "$SHIELD_SETUP_PROJECT" = "$PWD" || exit 2
+    echo "Shield's own review"
+    read -r answer
+    test "$answer" = accept || exit 130
+    touch .shield-fixture-ready ;;
   *" setup")
     if [ -f '{refuse}' ]; then
       echo '{{"schema_version":1,"error":{{"code":"invalid","message":"JSON is read-only; run this command interactively"}}}}'
@@ -164,6 +170,68 @@ fn hub_setup_runs_shield_setup_only_where_the_project_uses_shield() {
         assert!(result["data"].get("shield").is_none(), "{result}");
     }
     assert!(!log.exists(), "Hub ran Shield in a project without it");
+}
+
+#[test]
+fn terminal_setup_hands_the_review_to_shield_even_on_a_healthy_repeat() {
+    let manager = Manager::create(true);
+    let project = &manager.project;
+    let (path, log) = fixture_tools(project);
+    configure_hub_for_shield(project);
+    fs::create_dir_all(project.join(".shield")).unwrap();
+    fs::write(project.join(".shield/config.yml"), "schema_version: 1\n").unwrap();
+    git::initialize_using(project, || Command::new("git"));
+    assert_eq!(
+        hub_setup(&manager, &path, &[])["data"]["shield"]["status"],
+        "configured"
+    );
+
+    let run = |args: &[&str], keys: &str, nested: bool| {
+        fs::write(&log, "").unwrap();
+        let prompts = if keys.is_empty() {
+            &[][..]
+        } else {
+            &["Shield's own review"][..]
+        };
+        let (code, output) = crate::setup::confirm_paths_in_terminal_with(
+            project,
+            manager.home.as_ref().unwrap(),
+            keys,
+            args,
+            prompts,
+            |cmd| {
+                cmd.envs(scope_env(&manager.root))
+                    .env("PATH", &path)
+                    .env("CLAUDE_PROJECT_DIR", "/elsewhere")
+                    .env_remove("SHIELD_SETUP_PROJECT");
+                if nested {
+                    cmd.env("SHIELD_SETUP_PROJECT", project);
+                }
+            },
+        );
+        assert_eq!(code, 0, "{output}");
+        let calls = log_lines(&log);
+        let reviews = calls
+            .iter()
+            .filter(|line| line.starts_with("shield --project "))
+            .count();
+        assert_eq!(reviews, usize::from(!keys.is_empty()), "{calls:?} {output}");
+        if reviews > 0 {
+            assert!(calls.last().unwrap().contains("--json status"), "{calls:?}");
+        }
+        output
+    };
+    let cancelled = run(&["setup"], "decline\\r", false);
+    assert!(
+        cancelled.contains("Shield setup was cancelled"),
+        "{cancelled}"
+    );
+    run(&["setup"], "accept\\r", false);
+    run(&["setup", "--server", "shield"], "accept\\r", false);
+    run(&["setup"], "", true);
+    for option in ["--dry-run", "--yes", "--json"] {
+        run(&["setup", option], "", false);
+    }
 }
 
 /// A manager with an isolated home whose `PATH` holds [`fixture_tools`]:

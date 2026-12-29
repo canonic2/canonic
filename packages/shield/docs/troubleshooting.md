@@ -461,13 +461,17 @@ The [integration guide](claude-project.md) covers exceptions and saved default m
 
 ## Antigravity asks about a command that policy allows
 
-If `shield history show ENTRY` records the request as allowed, the prompt comes
-from Antigravity, not from Shield. Look in
-`~/.gemini/antigravity-cli/settings.json` for a `permissions.ask` rule that
-matches the command. Without one, Antigravity's auto mode is the likely cause:
-it reviews commands that leave Antigravity's own sandbox, such as a push. See
-[when auto mode still asks](google-agents.md#when-antigravitys-auto-mode-still-asks)
-for the setting that allows one.
+Use `shield history list` and `shield history show ENTRY` to check the
+whole request. An Ask for one part of a command chain can prompt for
+the entire chain. If Shield approved the whole request, check Antigravity's
+`/permissions` for an explicit Ask. Auto mode can also ask about a push
+or another command that leaves the terminal sandbox.
+
+To keep automatic workspace edits without that extra review, use
+[Antigravity's startup preference](google-agents.md#start-antigravity-with-plain-agy)
+in interactive Shield setup. It applies to every project and leaves your
+command rules unchanged. Start `agy` normally and check that the status
+bar shows `accept-edits`. Explicit Ask and Deny rules still apply.
 
 ## I edited a rule, but behavior did not change
 

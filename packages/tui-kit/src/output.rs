@@ -101,33 +101,44 @@ pub enum Role {
 }
 
 impl Role {
+    pub(crate) fn style(self, profile: Presentation) -> ratatui::style::Style {
+        match self {
+            Self::Heading => profile.heading(),
+            Self::Accent => profile.accent(),
+            Self::Muted => profile.muted(),
+            Self::Success => profile.success(),
+            Self::Warning => profile.warning(),
+            Self::Error => profile.error(),
+        }
+    }
+
     /// Paint one run for an interactive stream. No-color profiles emit no escapes.
     #[must_use]
     pub fn paint(self, profile: Presentation, text: &str) -> String {
-        use ratatui::style::Color;
         if profile.colors == ColorMode::NoColor || text.is_empty() {
             return text.to_owned();
         }
-        let tokens = profile.tokens();
-        let color = match self {
-            Self::Heading => return format!("\x1b[1m{text}\x1b[0m"),
-            Self::Accent => tokens.accent,
-            Self::Muted => tokens.dim,
-            Self::Success => tokens.success,
-            Self::Warning => tokens.warning,
-            Self::Error => tokens.error,
-        };
-        let code = match color {
-            Some(Color::Rgb(r, g, b)) => format!("38;2;{r};{g};{b}"),
-            Some(Color::Indexed(i)) => format!("38;5;{i}"),
-            Some(Color::Cyan) => "36".into(),
-            Some(Color::Green) => "32".into(),
-            Some(Color::Yellow) => "33".into(),
-            Some(Color::Red) => "31".into(),
-            _ => "2".into(),
-        };
-        format!("\x1b[{code}m{text}\x1b[0m")
+        if matches!(self, Self::Heading) {
+            return format!("\x1b[1m{text}\x1b[0m");
+        }
+        paint_ink(self.style(profile).fg, text, false)
     }
+}
+
+pub(crate) fn paint_ink(color: Option<ratatui::style::Color>, text: &str, bold: bool) -> String {
+    use ratatui::style::Color;
+    let code = match color {
+        Some(Color::Rgb(r, g, b)) => format!("38;2;{r};{g};{b}"),
+        Some(Color::Indexed(i)) => format!("38;5;{i}"),
+        Some(Color::Cyan) => "36".into(),
+        Some(Color::Blue) => "34".into(),
+        Some(Color::Green) => "32".into(),
+        Some(Color::Yellow) => "33".into(),
+        Some(Color::Red) => "31".into(),
+        _ => "2".into(),
+    };
+    let weight = if bold { "1;" } else { "" };
+    format!("\x1b[{weight}{code}m{text}\x1b[0m")
 }
 
 /// One settled output block. Hosts supply facts and decide when to print them.

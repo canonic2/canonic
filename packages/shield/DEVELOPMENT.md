@@ -509,13 +509,15 @@ To exercise Shield setup and Hub publication together on macOS, build Hub with
 `packages/shield`:
 
 ```sh
-cargo nextest run --locked --test integration --run-ignored only combined_setup_uses_scoped_reviews
+cargo nextest run --locked --test integration --run-ignored only combined_setup_
 ```
 
 The fixture uses the companion `packages/hub/target/debug/hub` by default.
 Set `SHIELD_TEST_HUB_BINARY` to an absolute build path for a different target
 directory. It uses the Python PTY harness, private temporary homes, and
-the two CLI binaries and their MCP connections.
+the two CLI binaries and their MCP connections. The fixtures cover
+publication from Shield and the reverse handoff from Hub, including the
+separate Antigravity preference on repeat setup.
 
 `cargo llvm-cov nextest --locked --html` writes a browsable report under
 target/llvm-cov/html/. Generated API documentation is written to target/doc/. Reports and generated

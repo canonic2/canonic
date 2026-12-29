@@ -16,10 +16,11 @@ use serde_json::{Value, json};
 #[cfg(test)]
 use std::fs;
 use std::path::Path;
+pub(super) mod agy_startup;
 mod workflow;
 
 /// Offer Hub's own interactive publication only after releasing every Shield
-/// lease. Hub may call back through JSON, which never enters this path.
+/// lease. Let Hub know Shield already owns the setup review for this root.
 pub(super) fn publish_hub(root: &Path, receipt: Value) -> Result<Value, Error> {
     let Some(program) = canonic_agent_kit::search_path()
         .into_iter()
@@ -62,6 +63,7 @@ pub(super) fn publish_hub(root: &Path, receipt: Value) -> Result<Value, Error> {
     let mut command = std::process::Command::new(program);
     command
         .current_dir(root)
+        .env("SHIELD_SETUP_PROJECT", root)
         .arg("--project")
         .arg(root)
         .arg("setup");

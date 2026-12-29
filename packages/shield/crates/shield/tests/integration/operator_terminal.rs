@@ -74,6 +74,13 @@ fn inline_suspension_releases_modes_and_retains_the_selected_choice_on_continue(
     assert_eq!(result["restored"], true, "{result}");
 }
 #[test]
+fn inline_onboarding_offers_skip_without_detected_agents() {
+    let result = probe("agents-empty");
+    assert_eq!(result["code"], 0, "{result}");
+    assert_eq!(result["activated"], true, "{result}");
+    assert_eq!(result["restored"], true, "{result}");
+}
+#[test]
 fn inline_onboarding_marks_both_agents_and_keeps_removal_out_of_the_flow() {
     let result = probe("agents");
     assert_eq!(result["code"], 0, "{result}");

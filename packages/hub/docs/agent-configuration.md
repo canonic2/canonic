@@ -228,11 +228,19 @@ Shield continues to own policy and enforcement.
 
 When the folder holds Shield's configuration (`.shield/config.yml` or
 `.config/shield/config.yml`), and `shield` is on Hub's `PATH` or your
-configuration selects Shield as the permission authority, `hub setup` and MCP
-`setup` check Shield after publication. An unchanged setup reuses a healthy
-status and respects disabled enforcement. After changes, Hub runs Shield
-setup and checks its status again. The result reports it under
-`shield`:
+configuration selects Shield as the permission authority, `hub setup` checks
+Shield after publishing the agent files.
+
+In a terminal on macOS or Linux, `hub setup` runs `shield setup` for the
+same folder. Shield handles its own review, even when Hub has nothing to
+update. For example, with working Antigravity CLI hooks, Shield can offer
+to save startup preferences for plain `agy` across all projects. Keeping
+your current preferences leaves the project hooks in place. You can also
+reach Shield's review with `hub setup --server shield`.
+
+If you started in Shield and chose to publish through Hub, you return to
+the original Shield review. Hub checks Shield's status after setup. The
+result reports it under `shield`:
 
 | `shield.status` | Meaning | What to do |
 | --- | --- | --- |
@@ -251,12 +259,11 @@ An agent launch that Shield isn't ready for refuses with
 another checkout than your session, `next` is a command for you to run in a
 terminal, because your session's Shield tools only act on its own checkout.
 
-If Shield needs interactive confirmation, Hub shows the command to run
-in a terminal for this project. Review the changes there before relying on
-Shield's enforcement.
-
-Shield's routine updates need no new decision, so a repeated `hub setup`
-settles them quietly. Hub never answers Shield's review for you. A dry run
+MCP `setup`, `--json`, `--yes`, redirected runs and automatic workspace
+setup never answer Shield's questions or change your personal preferences.
+Unattended project setup can reuse healthy status and respects disabled
+enforcement. If a project change needs your review, Hub shows the command
+to run in a terminal. A dry run
 reports `shield.setup: after_publication` and runs no setup. When a preview has
 no Hub changes, it also reports Shield's current status and any next action, so
 an unfinished Shield step remains visible. Other folders have no `shield`

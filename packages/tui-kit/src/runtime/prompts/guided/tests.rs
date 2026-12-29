@@ -529,6 +529,121 @@ fn digits_highlight_and_only_visible_deliberate_enter_confirms() {
     );
 }
 #[test]
+fn setup_picker_reflows_on_resize_and_keeps_mark_and_cancel_keys() {
+    let mut prompt = super::super::setup::agent_prompt(
+        vec![
+            Choice::new("agy", "Antigravity CLI"),
+            Choice::new("codex", "Codex"),
+        ],
+        &["agy"],
+        false,
+    )
+    .unwrap();
+    let profile = Presentation {
+        colors: ColorMode::NoColor,
+        symbols: crate::theme::Symbols::Ascii,
+        ..Presentation::default()
+    };
+    for width in [80, 40, 80] {
+        let mut terminal =
+            Terminal::new(TestBackend::new(width, prompt.height(width, profile))).unwrap();
+        terminal
+            .draw(|frame| prompt.render(frame, frame.area(), profile))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(crate::ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        for required in [
+            "* Select agents",
+            "1 marked",
+            "unchanged.",
+            "[x]",
+            "space select",
+            "enter",
+            "esc cancel",
+        ] {
+            assert!(
+                text.contains(required),
+                "{required} missing at {width}: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn setup_feedback_never_changes_the_default_or_uses_the_selection_color() {
+    use crate::ratatui::style::Color;
+    for colors in [
+        ColorMode::TrueColor,
+        ColorMode::Ansi256,
+        ColorMode::Ansi16,
+        ColorMode::NoColor,
+    ] {
+        let profile = Presentation {
+            colors,
+            ..Presentation::default()
+        };
+        let palette = profile.tokens();
+        for (role, ink) in [
+            (Role::Warning, palette.warning),
+            (Role::Error, palette.error),
+            (Role::Success, palette.success),
+        ] {
+            let mut prompt = super::super::setup::confirmation_prompt("Message")
+                .unwrap()
+                .context_role(role);
+            let mut terminal = Terminal::new(TestBackend::new(64, 12)).unwrap();
+            terminal
+                .draw(|frame| prompt.render(frame, frame.area(), profile))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let message = &buffer[(2, 1)];
+            assert_eq!(message.symbol(), "M");
+            assert_eq!(message.fg, ink.unwrap_or(Color::Reset));
+            assert_eq!(prompt.picker.selected(), Some("cancel"));
+            let title = &buffer[(2, 0)];
+            if colors == ColorMode::NoColor {
+                assert_eq!(title.fg, Color::Reset);
+            } else {
+                let distinct = std::collections::HashSet::from([
+                    title.fg,
+                    palette.info.unwrap(),
+                    palette.accent.unwrap(),
+                    message.fg,
+                ]);
+                assert_eq!(distinct.len(), 4);
+            }
+        }
+    }
+}
+
+#[test]
+fn setup_review_preserves_evidence_and_strips_embedded_controls() {
+    let review = super::super::setup::review_with;
+    let text = "Setup\n  \x1b[31mWrite\x1b[0m config\n    explicit consent\n";
+    let colored = review(text, 22, Presentation::default());
+    assert!(colored.contains("\x1b[1;34mSetup"));
+    assert!(!colored.contains("\x1b[31m"));
+    assert_eq!(
+        crate::output::sanitize(&colored),
+        "Setup\n• Write config\n    explicit consent\n"
+    );
+    let plain = review(
+        text,
+        22,
+        Presentation {
+            colors: ColorMode::NoColor,
+            ..Presentation::default()
+        },
+    );
+    assert_eq!(plain, "Setup\n  Write config\n    explicit consent\n");
+}
+
+#[test]
 fn narrow_monochrome_review_keeps_safe_choice_and_explicit_apply_label() {
     let mut terminal = Terminal::new(TestBackend::new(32, 10)).unwrap();
     let mut picker = ChoicePicker::new(

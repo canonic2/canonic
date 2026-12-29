@@ -142,9 +142,9 @@ fn permissions(session: &PreparationSession<'_>, options: &Options) -> Result<Op
     let context = session.context;
     let (marked, saved) = session.picker_defaults(options);
     let source = if saved {
-        "Saved selection. Use --reset-tool-permissions to restore current defaults."
+        "Saved selection"
     } else {
-        "Current product defaults."
+        "Default selection"
     };
     let marked: Vec<&str> = marked.iter().map(String::as_str).collect();
     let choices = context
@@ -160,7 +160,7 @@ fn permissions(session: &PreparationSession<'_>, options: &Options) -> Result<Op
     Ok(canonic_tui_kit::runtime::prompts::choose_many(
         "Tool permissions",
         &format!(
-            "{source} Marked tools run without asking in Claude Code, Codex and the agents Hub publishes to; unmarked tools ask each time. Other agents keep their own approval settings."
+            "{source} for Claude Code, Codex and Hub agents\nMarked tools run without asking. Others ask each time."
         ),
         choices,
         &marked,
@@ -235,10 +235,12 @@ pub fn run_with_policy(
         ));
     }
     if ask {
-        writeln!(io::stdout().lock(), "{}", summary(&plan.review()))?;
-        if !canonic_tui_kit::runtime::prompts::setup::confirm(
-            "Apply this setup? Cancel keeps your configuration.",
-        )? {
+        write!(
+            io::stdout().lock(),
+            "{}",
+            canonic_tui_kit::runtime::prompts::setup::review(&summary(&plan.review()))
+        )?;
+        if !canonic_tui_kit::runtime::prompts::setup::confirm_changes()? {
             return Ok(json!({"cancelled_by_user":true}));
         }
     }
