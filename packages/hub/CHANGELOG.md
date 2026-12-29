@@ -5,6 +5,8 @@
 - Breaking change: hosted Hub Proxy connectors now require a customer controlled HTTPS hostname, a local certificate and key, and one explicitly selected service. The foreground Unix CLI terminates sender TLS in the local Hub process. Hosted MCP connector setup asks the user to use this CLI. Existing hosted proxy connections need migration and a matching edge deployment before use.
 - Breaking change: move each personal `mcp.<id>` override from `.hub/local/config.yml` into `.hub/local/mcp/<id>.yml` with `schema_version: 1`. Hub setup now presents source and target details, groups MCP servers that need the same access review, and reports invalid project tool approvals consistently.
 - Improve setup previews by showing inherited values and each agent's overrides, and let users edit one personal MCP server at a time.
+- In a terminal on macOS or Linux, `hub setup` runs `shield setup` for projects that use Shield, even when Hub has nothing to update, so you can answer Shield's own questions there. `hub setup --server shield` reaches the same review. MCP `setup`, `--json`, `--yes` and redirected runs never answer Shield's questions for you.
+- Guided setup shows its review with an emphasized heading, one bullet per change and wrapped details. Prompts use distinct colors for the question, selected choices and keyboard shortcuts.
 
 ## 0.95.0
 
