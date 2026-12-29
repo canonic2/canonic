@@ -1,0 +1,202 @@
+use super::{Action, Command, Duration, Native, Platform, Session, Strategy, json, plan, selector};
+use canonic_driver_kit::desktop::native::{MACOS_AGENT, MACOS_OWNER};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+
+    fn build(&self, name: &str, source: &str, file: &Path) {
+        let script = self.0.join(format!("{name}.swift"));
+        fs::write(&script, source).unwrap();
+        let output = Command::new("swiftc")
+            .args(["-swift-version", "5", "-module-cache-path"])
+            .arg(self.0.join("cache"))
+            .arg(&script)
+            .arg("-o")
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn bundle(&self, name: &str, source: &str, properties: &str) -> PathBuf {
+        let bundle = self.0.join(format!("{name}.app"));
+        let bin = bundle.join("Contents/MacOS");
+        fs::create_dir_all(&bin).unwrap();
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>{name}</string>
+<key>CFBundleIdentifier</key><string>com.example.{name}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+{properties}
+</dict></plist>"#
+        );
+        fs::write(bundle.join("Contents/Info.plist"), plist).unwrap();
+        self.build(name, source, &bin.join(name));
+        bundle
+    }
+
+    fn agent(&self, target: &Path) -> PathBuf {
+        self.bundle(
+            "Agent",
+            MACOS_AGENT,
+            &format!(
+                "<key>LSUIElement</key><true/><key>DriverKitJavaBackground</key><true/>
+             <key>DriverKitTargetPath</key><string>{}</string>
+             <key>DriverKitTargetID</key><string>com.example.Acme</string>",
+                target.display()
+            ),
+        )
+    }
+
+    fn native(&self, executable: &Path) -> Native {
+        Native::new(
+            Platform::Mac,
+            Command::new(executable),
+            self.0.join("lease"),
+            Duration::from_secs(20),
+        )
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn desktop_agent_replaces_itself_with_the_pinned_executable() {
+    let fixture = Fixture::new();
+    let target = fixture.bundle(
+        "Acme",
+        r#"import Foundation
+print(ProcessInfo.processInfo.processIdentifier)
+print(ProcessInfo.processInfo.environment["JAVA_TOOL_OPTIONS"] ?? "missing")
+print(ProcessInfo.processInfo.environment["ACME_UNRELATED"] ?? "absent")
+print(CommandLine.arguments.count)"#,
+        "",
+    );
+    let agent = fixture.agent(&target);
+    let executable = agent.join("Contents/MacOS/Agent");
+    let child = Command::new(&executable)
+        .env("ACME_UNRELATED", "private")
+        .arg("ignored")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{pid}\n-Dapple.awt.BackgroundOnly=true\nabsent\n1\n")
+    );
+    let binary = target.join("Contents/MacOS/Acme");
+    let outside = fixture.0.join("redirected");
+    fs::rename(&binary, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &binary).unwrap();
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(30));
+    fs::rename(&target, fixture.0.join("Moved.app")).unwrap();
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(30));
+}
+
+#[test]
+fn desktop_native_owner_rejects_a_missing_bundle_before_accessibility() {
+    use std::io::Write;
+    let fixture = Fixture::new();
+    let owner = fixture.0.join("owner");
+    let probe = r#"
+if CommandLine.arguments.last == "--test-pending" {
+    let pending = Owner()
+    pending.launching = true
+    guard !pending.close() else { exit(1) }
+    pending.budget = 1
+    DispatchQueue.main.async { pending.launching = false }
+    exit(pending.close() ? 0 : 1)
+}
+"#;
+    fixture.build("Owner", &format!("{probe}\n{MACOS_OWNER}"), &owner);
+    assert!(
+        Command::new(&owner)
+            .arg("--test-pending")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut request = plan();
+    request.path = fixture.0.join("Missing.app");
+    assert_eq!(
+        super::refused(fixture.native(&owner), request),
+        "INVALID_ARGUMENT"
+    );
+    let mut child = Command::new(&owner)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"op\":\"open\"}\n")
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires an explicitly selected live macOS test desktop and Accessibility"]
+fn desktop_live_acme_handoff() {
+    let fixture = Fixture::new();
+    let owner = fixture.0.join("owner");
+    fixture.build("Owner", MACOS_OWNER, &owner);
+    let target = fixture.bundle("Acme", include_str!("Acme.swift"), "");
+    let agent = fixture.agent(&target);
+    let mut request = plan();
+    request.path = target;
+    request.application = "com.example.Acme".into();
+    request.strategy = Strategy::AgentHandoff { agent };
+    let mut session = Session::open(fixture.native(&owner), request.clone()).unwrap();
+    assert_eq!(
+        super::refused(fixture.native(&owner), request),
+        "TARGET_BUSY"
+    );
+    let button = selector(json!({"role":"button","name":"Test"}));
+    let until = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        match session.read(&button) {
+            Ok(_) => break,
+            Err(error)
+                if matches!(error.code.as_str(), "ELEMENT_NOT_FOUND" | "INCONCLUSIVE")
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(75))
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+    session.act(&button, &Action::Press {}).unwrap();
+    let advanced = selector(json!({"role":"button","name":"Done"}));
+    let after = std::time::Instant::now() + Duration::from_secs(4);
+    while session.read(&advanced).is_err() {
+        assert!(std::time::Instant::now() < after, "button did not advance");
+        std::thread::sleep(Duration::from_millis(75));
+    }
+    session.close().unwrap();
+}

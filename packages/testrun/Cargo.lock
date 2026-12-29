@@ -436,6 +436,7 @@ version = "0.3.0"
 dependencies = [
  "canonic-driver-kit-browser",
  "canonic-driver-kit-core",
+ "canonic-driver-kit-desktop",
  "canonic-driver-kit-device",
 ]
 
@@ -458,6 +459,16 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-desktop"
+version = "0.3.0"
+dependencies = [
+ "canonic-driver-kit-core",
+ "data-encoding",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

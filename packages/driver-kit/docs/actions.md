@@ -1,5 +1,9 @@
 # Actions and selectors
 
+[Desktop sessions](desktop.md) accept the same structured selector through
+`Selector::element()` and use a dedicated `desktop::Action` for input.
+The operation table below covers browser and mobile workflows.
+
 Use `Surface::supports` to check an operation name before evaluating its
 arguments. Pass the resolved JSON object to `Surface::decode`. Dispatch the
 returned `Command` with the authorized session. Decoding has no side effects.

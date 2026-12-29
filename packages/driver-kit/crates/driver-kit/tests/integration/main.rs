@@ -1,5 +1,6 @@
 //! Driver contracts exercised without a simulator or browser installation.
 #![allow(clippy::unwrap_used)]
+mod desktop;
 use canonic_driver_kit::{
     browser::{
         self, Browsers, Dialog, Outcome, Page, Reading, Refusal, Reply, Request, Response,

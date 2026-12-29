@@ -1,5 +1,8 @@
 # Connect a driver
 
+For application launch, attachment and background controls on a desktop,
+see [Desktop sessions](desktop.md).
+
 A host supplies a trusted transport. Driver Kit keeps the current page or
 app, scopes requests to that session and translates [structured selectors
 and operations](actions.md). Use a Tokio runtime. The host must authorize

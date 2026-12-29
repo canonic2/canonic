@@ -7,7 +7,7 @@ publish.workspace = true
 license-file.workspace = true
 repository.workspace = true
 readme = "../../README.md"
-description = "Browser and device sessions, actions and observations"
+description = "Browser, desktop and mobile sessions, actions and observations"
 
 [features]
 mcp = ["canonic-driver-kit-core/mcp"]
@@ -15,6 +15,7 @@ mcp = ["canonic-driver-kit-core/mcp"]
 [dependencies]
 canonic-driver-kit-browser.workspace = true
 canonic-driver-kit-core.workspace = true
+canonic-driver-kit-desktop.workspace = true
 canonic-driver-kit-device.workspace = true
 
 [dev-dependencies]

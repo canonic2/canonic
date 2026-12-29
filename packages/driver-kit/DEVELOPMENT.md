@@ -16,6 +16,8 @@ Each member lives in `crates/` and inherits the version and lints.
   [Playwright attribution](crates/driver-kit-core/third-party/playwright/)
   beside the selector code. The optional `mcp` feature adds error conversion.
 - `driver-kit-browser` owns pages, input and connection cleanup.
+- `driver-kit-desktop` owns policy admission, process leases, tree selection,
+  transport and the native helper sources in `native/`.
 - `driver-kit-device` owns mobile apps, device cleanup, UI observations
   and semantic matching.
 
@@ -27,12 +29,31 @@ Choose commands for the behavior under development.
 cargo nextest run --locked -p canonic-driver-kit --all-features --test integration popups
 cargo nextest run --locked -p canonic-driver-kit --test integration devices_serialize
 cargo nextest run --locked -p canonic-driver-kit-device --lib ui::semantic
+cargo nextest run --locked -p canonic-driver-kit --test integration desktop
 ```
 
-The integration suite uses in-process backends with synthetic observations.
+The desktop tests use fake transports and real file leases. Unix tests
+exercise private pipes with a Python 3 fixture. On macOS they
+also build Swift helpers with the host SDK and execute a non-graphical
+fixed-target relay. The other integration tests use
+in-process backends with synthetic observations.
 No browser, simulator or attached device is needed. Check native launch,
 signing, installation and screenshot delivery separately in a host with
 an explicitly selected target.
+
+On an explicitly authorized interactive macOS 15+ test desktop with Accessibility,
+`cargo nextest run --locked -p canonic-driver-kit --test integration --run-ignored only desktop_live_acme_handoff`
+creates temporary app and agent bundles, activates a test button through AX
+and checks shutdown. A failed test may show a window or Dock entry. A passing
+run cannot prove the absence of sub-sample flashes or compatibility with other apps.
+
+To prepare the macOS helpers for a host, compile the two sources separately
+with the macOS 15+ SDK and Swift 5 language mode. From the package root run
+`swiftc -swift-version 5 crates/driver-kit-desktop/native/macos/Owner.swift -o target/desktop-owner`
+and `swiftc -swift-version 5 crates/driver-kit-desktop/native/macos/Agent.swift -o target/desktop-agent`.
+Package the latter as the executable of a dedicated agent bundle with
+the keys in the [host guide](docs/desktop.md). Sign the completed helper bundles
+under the host's own identity before distribution. Leave the target untouched.
 
 ## Build and verify
 
