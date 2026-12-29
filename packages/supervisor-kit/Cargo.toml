@@ -1,0 +1,77 @@
+[package]
+name = "canonic-supervisor-kit"
+version = "0.12.0"
+edition = "2024"
+rust-version = "1.102"
+publish = ["crates-io"]
+license-file = "LICENSE"
+description = "Supervise local applications and per-user background managers with private IPC"
+repository = "https://github.com/canonic2/canonic"
+include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+
+[features]
+# Windows `launch::spawn_owned_command`. It uses an unstable standard-library
+# API, so enabling it requires a nightly toolchain on Windows.
+owned-command = []
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+getrandom = "0.4"
+semver = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", features = ["user", "socket", "process", "fs", "poll", "signal"] }
+# 1.1.6 bounds truncated SCM_RIGHTS control messages on Darwin.
+rustix = { version = "1.1.6", features = ["net", "fs", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Distinguish a zombie-only process group from a real signal denial.
+libproc = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+tempfile = "3.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+# Console events and kill-on-close jobs for the detached-start fixtures.
+windows-sys = { version = "0.101", features = ["Win32_System_Console", "Win32_System_JobObjects"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+mod_module_files = "warn"
+
+[profile.dev]
+debug = false

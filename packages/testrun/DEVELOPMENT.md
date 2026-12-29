@@ -478,7 +478,7 @@ the native controller boundary; they do not establish physical-device delivery.
 CLI commands and MCP servers are clients (`crates/testrun/src/managed/remote.rs`) of one
 manager per user and data root (`crates/testrun/src/managed/service.rs`, started on demand
 through the hidden `testrun managed-owner --root` entry point). The manager
-runs on `canonic-process-kit` (`crates/testrun/src/managed/host.rs`,
+runs on `canonic-supervisor-kit` (`crates/testrun/src/managed/host.rs`,
 `crates/testrun/src/managed/remote/manager.rs`): the library owns the data root's lease and
 private sockets, peer checks, framing, detached startup, admission,
 retirement, drain and MCP attachments as handed-off connections. Each client sends

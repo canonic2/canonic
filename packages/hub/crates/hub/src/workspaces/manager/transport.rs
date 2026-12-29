@@ -9,7 +9,7 @@ use crate::workspaces::engine::Engine;
 use crate::workspaces::model::{Action, Error, IPC_VERSION as VERSION, Result};
 use crate::workspaces::storage;
 use crate::workspaces::storage::STARTUP_LOG;
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     Error as RuntimeError, client,
     endpoint::Root,
     launch::{Launcher, Spawn},
@@ -363,7 +363,7 @@ fn newer_manager(newer: &Identity) -> Error {
 /// reach a manager from any Hub build.
 fn built_in_request(action: &str, manager: Option<&str>) -> Result<Control> {
     Ok(Control {
-        control_version: canonic_process_kit::protocol::CONTROL_VERSION,
+        control_version: canonic_supervisor_kit::protocol::CONTROL_VERSION,
         request_id: crate::workspaces::model::id()?,
         action: action.into(),
         requires: Vec::new(),
@@ -454,7 +454,7 @@ fn replaced_older<T>(
 /// manager is serving: absent, draining or exiting, or an in-process owner
 /// holds project state. Inspection then reads committed records, and launches
 /// wait for the retiring manager to exit.
-fn running(root: &Root) -> Result<Option<canonic_process_kit::protocol::Identity>> {
+fn running(root: &Root) -> Result<Option<canonic_supervisor_kit::protocol::Identity>> {
     // Without an endpoint no manager serves; a directory Hub never prepared
     // (not owner-private) is then simply absent, not a refused endpoint.
     if !root.socket(true).exists() {
@@ -1587,7 +1587,7 @@ impl Launcher for Helper<'_> {
     /// A helper that loses the lease exits successfully. Wait for the winner's
     /// endpoint; when the winner was an in-process owner that has since
     /// released project state, start again instead of waiting out readiness.
-    fn start(&self) -> canonic_process_kit::Result<()> {
+    fn start(&self) -> canonic_supervisor_kit::Result<()> {
         let _traced = crate::interface::trace::span("manager.start");
         let deadline = Instant::now() + PROVIDER_ADMISSION;
         while !self.launch(deadline)? {
@@ -1609,7 +1609,7 @@ impl Helper<'_> {
     /// Starts one helper: `true` once its endpoint exists or the deadline
     /// passes, `false` when it lost the lease to another owner. A refused
     /// startup fails at once with the manager's own error.
-    fn launch(&self, deadline: Instant) -> canonic_process_kit::Result<bool> {
+    fn launch(&self, deadline: Instant) -> canonic_supervisor_kit::Result<bool> {
         use std::os::unix::fs::OpenOptionsExt;
         crate::interface::trace::spawned("hub".as_ref());
         let log_path = self.root.join(STARTUP_LOG);
@@ -1848,7 +1848,7 @@ fn control_request(
         }
     };
     Ok(Control {
-        control_version: canonic_process_kit::protocol::CONTROL_VERSION,
+        control_version: canonic_supervisor_kit::protocol::CONTROL_VERSION,
         request_id,
         action: name,
         requires: vec![requirement],
@@ -1940,7 +1940,7 @@ pub(crate) fn observe_manager(
 pub(crate) fn drain(root: &Path, manager: &str) -> Result<Value> {
     let runtime = runtime_root(&std::path::absolute(root)?)?;
     let mut request = Control {
-        control_version: canonic_process_kit::protocol::CONTROL_VERSION,
+        control_version: canonic_supervisor_kit::protocol::CONTROL_VERSION,
         request_id: crate::workspaces::model::id()?,
         action: "drain".into(),
         requires: vec![state_requirement(root)?],

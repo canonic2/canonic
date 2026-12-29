@@ -8,7 +8,7 @@ use crate::workspaces::{
     model::{Error, Result},
     storage,
 };
-use canonic_process_kit::endpoint::{Lease, Root};
+use canonic_supervisor_kit::endpoint::{Lease, Root};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

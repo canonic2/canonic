@@ -587,7 +587,7 @@ pub async fn connect_test(path: PathBuf) -> io::Result<impl AsyncRead + AsyncWri
     #[cfg(windows)]
     {
         let stream = tokio::task::spawn_blocking(move || {
-            canonic_process_kit::endpoint::connect_local(&path, Duration::from_secs(2))
+            canonic_supervisor_kit::endpoint::connect_local(&path, Duration::from_secs(2))
                 .map_err(io::Error::other)
         })
         .await??;

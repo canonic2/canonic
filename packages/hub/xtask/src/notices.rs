@@ -27,7 +27,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-connection-kit-oauth",
     "canonic-connection-kit-store",
     "canonic-mcp-kit",
-    "canonic-process-kit",
+    "canonic-supervisor-kit",
     "canonic-tui-kit",
 ];
 const MAX_NOTICE_BYTES: u64 = 8_388_608;

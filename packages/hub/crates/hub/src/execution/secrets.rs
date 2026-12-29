@@ -854,7 +854,7 @@ fn check_settings_directory(path: &Path) -> Result<()> {
         }
     }
     #[cfg(windows)]
-    canonic_process_kit::endpoint::check_private_directory(path)
+    canonic_supervisor_kit::endpoint::check_private_directory(path)
         .map_err(|_| settings_error("~/.hub must be an owner-private local directory"))?;
     Ok(())
 }
@@ -945,7 +945,7 @@ pub(crate) fn private_bytes(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u
         }
     }
     #[cfg(windows)]
-    canonic_process_kit::endpoint::check_private_child_file(&file)
+    canonic_supervisor_kit::endpoint::check_private_child_file(&file)
         .map_err(|_| Error::new("secret_input", "the file must be owner-private"))?;
     let mut bytes = Zeroizing::new(Vec::new());
     file.take((limit + 1) as u64)

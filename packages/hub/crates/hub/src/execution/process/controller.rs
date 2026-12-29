@@ -102,7 +102,7 @@ pub(crate) struct Reply {
 
 #[cfg(unix)]
 fn encode_reply(mut reply: Reply) -> Result<Vec<u8>> {
-    use canonic_process_kit::frame;
+    use canonic_supervisor_kit::frame;
     if let Ok(bytes) = frame::encode_json(&reply, REPLY_LIMIT) {
         Ok(bytes)
     } else {
@@ -339,7 +339,7 @@ pub(crate) fn call_until(
     command: Action,
     until: Instant,
 ) -> Result<Reply> {
-    use canonic_process_kit::{endpoint, frame};
+    use canonic_supervisor_kit::{endpoint, frame};
     let until = until.min(Instant::now() + Duration::from_secs(3));
     let remaining = until
         .checked_duration_since(Instant::now())
@@ -375,7 +375,7 @@ pub(crate) fn call_until(
 }
 
 #[cfg(unix)]
-pub(crate) use canonic_process_kit::frame::Deadline as Wire;
+pub(crate) use canonic_supervisor_kit::frame::Deadline as Wire;
 
 #[cfg(unix)]
 pub(crate) mod server;

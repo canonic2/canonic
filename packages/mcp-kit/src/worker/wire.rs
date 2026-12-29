@@ -6,7 +6,7 @@ use crate::{
     rpc::RpcError,
     stdio::{Context, Outcome, Request},
 };
-use canonic_process_kit::frame::Channel;
+use canonic_supervisor_kit::frame::Channel;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{

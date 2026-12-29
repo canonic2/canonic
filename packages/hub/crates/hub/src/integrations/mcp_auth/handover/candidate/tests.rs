@@ -10,7 +10,7 @@ fn inventory_reader_refuses_unknown_truncated_and_oversized_frames_before_activa
     .unwrap();
     home.private_dir(&home.run()).unwrap();
     let mut valid = Vec::new();
-    canonic_process_kit::frame::write_json(
+    canonic_supervisor_kit::frame::write_json(
         &mut valid,
         &json!({"sessions":[],"challenges":{}}),
         private_state::LIMIT,
@@ -22,7 +22,8 @@ fn inventory_reader_refuses_unknown_truncated_and_oversized_frames_before_activa
         json!({"sessions":[],"challenges":{},"extra":true}),
     ] {
         let mut frame = Vec::new();
-        canonic_process_kit::frame::write_json(&mut frame, &input, private_state::LIMIT).unwrap();
+        canonic_supervisor_kit::frame::write_json(&mut frame, &input, private_state::LIMIT)
+            .unwrap();
         assert!(read_inventory(&home, &mut frame.as_slice()).is_err());
     }
     for length in [0, 1, valid.len() - 1] {

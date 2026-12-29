@@ -10,7 +10,7 @@ use super::{
     private_state,
 };
 use anyhow::{Context, Result, ensure};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     client,
     connection::Handoff,
     core::{Admission, ControlRole, Explicit, Quiescence},
@@ -355,8 +355,8 @@ impl Client {
                     if snapshot.handover_fenced
                         || matches!(
                             snapshot.state,
-                            canonic_process_kit::core::State::Draining
-                                | canonic_process_kit::core::State::Exiting
+                            canonic_supervisor_kit::core::State::Draining
+                                | canonic_supervisor_kit::core::State::Exiting
                         )
                     {
                         presence.pause();
@@ -556,8 +556,8 @@ impl State {
         loop {
             if matches!(
                 self.gate.snapshot().state,
-                canonic_process_kit::core::State::Draining
-                    | canonic_process_kit::core::State::Exiting
+                canonic_supervisor_kit::core::State::Draining
+                    | canonic_supervisor_kit::core::State::Exiting
             ) {
                 return;
             }

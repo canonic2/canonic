@@ -56,11 +56,11 @@ impl Home {
     pub(crate) fn locate(overrides: &Overrides) -> Result<Self> {
         if let Some(dir) = &overrides.user_dir {
             return Ok(Self {
-                dir: canonic_process_kit::endpoint::local_path(dir)?,
+                dir: canonic_supervisor_kit::endpoint::local_path(dir)?,
             });
         }
         Ok(Self {
-            dir: canonic_process_kit::endpoint::local_path(account_home()?.join(".hub"))?,
+            dir: canonic_supervisor_kit::endpoint::local_path(account_home()?.join(".hub"))?,
         })
     }
 
@@ -154,7 +154,7 @@ impl Home {
 
     #[cfg(windows)]
     pub(crate) fn private_dir(&self, path: &Path) -> Result<()> {
-        use canonic_process_kit::endpoint::Root;
+        use canonic_supervisor_kit::endpoint::Root;
         ensure!(path.starts_with(&self.dir), "Path outside Hub's directory");
         let parent = self.dir.parent().context("Hub's directory has no parent")?;
         let mut current = parent.to_path_buf();
@@ -211,7 +211,7 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            use canonic_process_kit::endpoint::Root;
+            use canonic_supervisor_kit::endpoint::Root;
             Root::explicit(home.dir()).unwrap().prepare().unwrap();
             Root::explicit(home.records()).unwrap().prepare().unwrap();
             let inherited = Home {

@@ -1,4 +1,4 @@
-//! The project manager on Process Kit: the IPC client and server, owned-work
+//! The project manager on Supervisor Kit: the IPC client and server, owned-work
 //! admission, Hub's control extensions and manager processes.
 pub(crate) mod admission;
 pub(crate) mod control;
@@ -9,7 +9,7 @@ pub(crate) mod transport;
 
 #[cfg(unix)]
 pub(in crate::workspaces) fn newer_build(candidate: &str, running: &str) -> bool {
-    use canonic_process_kit::version::Version;
+    use canonic_supervisor_kit::version::Version;
     Version::parse(candidate)
         .ok()
         .zip(Version::parse(running).ok())

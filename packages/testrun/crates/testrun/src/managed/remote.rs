@@ -8,7 +8,7 @@ use super::{
     CONTROL, Caller, Kind, PROTOCOL, data_root, host, identity, storage, transition, wire,
 };
 use crate::error::{Error, Result};
-use canonic_process_kit::net::Stream;
+use canonic_supervisor_kit::net::Stream;
 use manager::Target;
 use serde_json::{Value, json};
 use std::{
@@ -20,7 +20,7 @@ use std::{
 mod manager;
 
 /// Abandons an admitted request when its caller's future is dropped.
-struct Abandon(canonic_process_kit::client::Abandon);
+struct Abandon(canonic_supervisor_kit::client::Abandon);
 impl Drop for Abandon {
     fn drop(&mut self) {
         self.0.abandon();
@@ -639,7 +639,7 @@ impl Client {
         let reply = tokio::task::spawn_blocking(move || admitted.result_with_timeout(timeout))
             .await
             .map_err(|_| Error::new("INTERNAL", "The manager exchange stopped unexpectedly"))?;
-        if matches!(reply, Err(canonic_process_kit::Error::OutcomeUnknown(_))) {
+        if matches!(reply, Err(canonic_supervisor_kit::Error::OutcomeUnknown(_))) {
             let request_id = message["requestId"].clone();
             return exchange(&self.root, false, move |target| {
                 Err(target.lost_reply(&request_id))
@@ -984,7 +984,7 @@ mod tests {
 
     #[test]
     fn browser_status_and_native_trace_requirements_match_manager_generation() {
-        use canonic_process_kit::protocol::Identity as ManagerIdentity;
+        use canonic_supervisor_kit::protocol::Identity as ManagerIdentity;
 
         let capabilities: Vec<String> = wire::CAPABILITIES
             .iter()
@@ -1179,7 +1179,7 @@ mod tests {
 
     #[test]
     fn arm_browser_connect_requires_a_native_manager_capability() {
-        use canonic_process_kit::protocol::Identity;
+        use canonic_supervisor_kit::protocol::Identity;
 
         let mut message = json!({});
         prepare_browser_call(
@@ -1274,7 +1274,7 @@ mod tests {
                 );
                 message["args"] = args;
                 assert!(
-                    canonic_process_kit::frame::encode_json(&message, wire::MAX_REQUEST_FRAME)
+                    canonic_supervisor_kit::frame::encode_json(&message, wire::MAX_REQUEST_FRAME)
                         .is_ok()
                 );
             }
@@ -1313,7 +1313,7 @@ mod tests {
 
     #[tokio::test]
     async fn browser_connect_sends_mode_to_a_manager_that_requires_it() {
-        use canonic_process_kit::{
+        use canonic_supervisor_kit::{
             core::{Admission, IdleGrace},
             endpoint::Lease,
             protocol::{Identity, ProductError, Request},
@@ -1391,7 +1391,7 @@ mod tests {
 
     #[tokio::test]
     async fn older_manager_preserves_live_capabilities_and_uppercase_browser_selectors() {
-        use canonic_process_kit::{
+        use canonic_supervisor_kit::{
             core::{Admission, IdleGrace},
             endpoint::Lease,
             protocol::{Control, Identity, ProductError, Request},

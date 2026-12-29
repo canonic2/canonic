@@ -220,7 +220,7 @@ fn wait_for(directory: &std::path::Path, event: &str, count: usize) -> Vec<Value
 
 fn fault(directory: &std::path::Path, action: &str, id: &str) {
     let folder =
-        canonic_process_kit::endpoint::prepare_directory(directory.join("user/mcp-faults"))
+        canonic_supervisor_kit::endpoint::prepare_directory(directory.join("user/mcp-faults"))
             .expect("fixture fault");
     fs::write(folder.join(format!("{action}-{id}")), b"once").expect("fixture fault");
 }
@@ -1404,8 +1404,9 @@ fn mcp_updates_frontend_death_releases_the_exact_worker_lease() {
     install(std::path::Path::new(env!("CARGO_BIN_EXE_hub")), &anchor);
     let mut host = Host::start(&anchor, temp.path());
     let serving = wait_for(temp.path(), "serving", 1);
-    let root = canonic_process_kit::endpoint::Root::explicit(serving[0]["root"].as_str().unwrap())
-        .unwrap();
+    let root =
+        canonic_supervisor_kit::endpoint::Root::explicit(serving[0]["root"].as_str().unwrap())
+            .unwrap();
     assert!(root.leased().unwrap());
     host.child.kill().unwrap();
     host.child.wait().unwrap();

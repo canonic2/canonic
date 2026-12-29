@@ -110,7 +110,7 @@ impl Engine {
     /// log stays locked while events are taken, so concurrent callers persist
     /// them in the order the runtime emitted them.
     pub(crate) fn record_lifecycle(&self) {
-        use canonic_process_kit::core::{Event, ExitReason};
+        use canonic_supervisor_kit::core::{Event, ExitReason};
         // Diagnostic callbacks retained by the old server cannot write after
         // the ownership publication, including after its locks are released.
         let Ok(store) = lock(&self.store) else { return };

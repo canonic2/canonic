@@ -223,7 +223,7 @@ fn approved_file(root: &Path, path: &Path) -> Result<PathBuf, &'static str> {
         return Err(error);
     }
     #[cfg(windows)]
-    canonic_process_kit::endpoint::check_private_directory(root).map_err(|_| error)?;
+    canonic_supervisor_kit::endpoint::check_private_directory(root).map_err(|_| error)?;
     #[cfg(not(windows))]
     crate::artifacts::check_private_directory(root).map_err(|_| error)?;
     Ok(root.join(path.file_name().ok_or(error)?))
@@ -240,7 +240,7 @@ fn read_approved_file(
     let bytes = crate::artifacts::read_private_file(&path, max);
     #[cfg(windows)]
     let bytes = crate::artifacts::read_private_file_with(&path, max, |file| {
-        canonic_process_kit::endpoint::check_private_child_file(file).map_err(|_| {
+        canonic_supervisor_kit::endpoint::check_private_child_file(file).map_err(|_| {
             crate::error::Error::invalid("Attachment file must be private to this user")
         })
     });
@@ -316,7 +316,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("attachments");
         #[cfg(windows)]
-        canonic_process_kit::endpoint::prepare_directory(&root).unwrap();
+        canonic_supervisor_kit::endpoint::prepare_directory(&root).unwrap();
         #[cfg(not(windows))]
         crate::artifacts::directory(&root).unwrap();
         let path = root.join("token");

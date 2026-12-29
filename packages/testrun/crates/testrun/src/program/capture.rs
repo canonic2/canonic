@@ -310,10 +310,12 @@ impl Frame {
             "width":width, "height":height});
         let picture = self.encode()?;
         result["missingGlyphs"] = json!(picture.missing);
-        let root = canonic_process_kit::endpoint::prepare_directory(&crate::managed::data_root()?)
-            .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
-        let dir = canonic_process_kit::endpoint::prepare_directory(root.join("terminal-captures"))
-            .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
+        let root =
+            canonic_supervisor_kit::endpoint::prepare_directory(&crate::managed::data_root()?)
+                .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
+        let dir =
+            canonic_supervisor_kit::endpoint::prepare_directory(root.join("terminal-captures"))
+                .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
         expire(&dir, std::time::Duration::from_secs(7 * 86400));
         let base = dir.join(format!("terminal-{}", uuid::Uuid::new_v4()));
         let path = base.with_extension("png");

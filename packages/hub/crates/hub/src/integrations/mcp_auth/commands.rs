@@ -79,9 +79,9 @@ pub(crate) fn ensure_headers_listener(expected: Option<u16>, catalog: bool) -> R
             remaining >= Duration::from_millis(4),
             "Auth headers deadline expired"
         );
-        let inspected = canonic_process_kit::client::control(
+        let inspected = canonic_supervisor_kit::client::control(
             &root,
-            &canonic_process_kit::protocol::Control {
+            &canonic_supervisor_kit::protocol::Control {
                 control_version: 1,
                 request_id: super::sessions::grants_token()
                     .map_err(|_| anyhow::anyhow!("No headers inspection identity"))?
@@ -91,14 +91,14 @@ pub(crate) fn ensure_headers_listener(expected: Option<u16>, catalog: bool) -> R
                 action: "status".into(),
                 arguments: Value::Null,
             },
-            &canonic_process_kit::client::Options {
+            &canonic_supervisor_kit::client::Options {
                 io: Duration::from_secs(1).min(remaining / 4),
-                ..canonic_process_kit::client::Options::default()
+                ..canonic_supervisor_kit::client::Options::default()
             },
         );
         let reply = match inspected {
             Ok(reply)
-                if reply.code == Some(canonic_process_kit::protocol::Code::StaleManager)
+                if reply.code == Some(canonic_supervisor_kit::protocol::Code::StaleManager)
                     || reply.manager_id != identity.manager_id =>
             {
                 std::thread::sleep(Duration::from_millis(10));
@@ -106,10 +106,10 @@ pub(crate) fn ensure_headers_listener(expected: Option<u16>, catalog: bool) -> R
             }
             Ok(reply) => reply,
             Err(
-                canonic_process_kit::Error::Absent
-                | canonic_process_kit::Error::Starting
-                | canonic_process_kit::Error::Draining
-                | canonic_process_kit::Error::OutcomeUnknown(_),
+                canonic_supervisor_kit::Error::Absent
+                | canonic_supervisor_kit::Error::Starting
+                | canonic_supervisor_kit::Error::Draining
+                | canonic_supervisor_kit::Error::OutcomeUnknown(_),
             ) => {
                 std::thread::sleep(Duration::from_millis(10));
                 continue;

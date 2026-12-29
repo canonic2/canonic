@@ -264,7 +264,7 @@ jobs:
             driver-kit) title="Driver Kit" ;;
             workflow-kit) title="Workflow Kit" ;;
             mcp-kit) title="MCP Kit" ;;
-            process-kit) title="Process Kit" ;;
+            supervisor-kit) title="Supervisor Kit" ;;
             registry-kit) title="Registry Kit" ;;
             tui-kit) title="TUI Kit" ;;
             lattice) title="Lattice" ;;

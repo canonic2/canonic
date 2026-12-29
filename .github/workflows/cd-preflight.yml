@@ -8,7 +8,7 @@ on:
         value: ${{ jobs.ci.outputs.ci_run }}
     inputs:
       product:
-        description: Package folder name, such as shield or process-kit
+        description: Package folder name, such as shield or supervisor-kit
         required: true
         type: string
       commit:

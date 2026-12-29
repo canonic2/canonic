@@ -1,6 +1,6 @@
 //! Playwright's private stdio and Windows job ownership.
 
-use canonic_process_kit::launch::{OwnedTree, spawn_owned_stdio_tree};
+use canonic_supervisor_kit::launch::{OwnedTree, spawn_owned_stdio_tree};
 use std::{
     io,
     os::windows::io::{AsHandle, OwnedHandle},

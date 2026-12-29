@@ -56,7 +56,7 @@ pub(crate) fn cache_root() -> Result<PathBuf> {
 fn cache_root_at(root: &Path) -> Result<PathBuf> {
     // Fixtures can run before any goal or manager. Create their shared data
     // root privately so later connections do not refuse state we created.
-    let root = canonic_process_kit::endpoint::prepare_directory(root)
+    let root = canonic_supervisor_kit::endpoint::prepare_directory(root)
         .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
     Ok(root.join("cli").join("fixtures"))
 }

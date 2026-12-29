@@ -95,7 +95,7 @@ policy-files format.
 
 GNU/Linux builds support x64 and ARM64 with the pinned Rust toolchain, a GNU C
 compiler and ordinary Unix file permissions, terminal leases and native hooks.
-Shield includes MCP Kit, Registry Kit and TUI Kit; Process Kit is not used.
+Shield includes MCP Kit, Registry Kit and TUI Kit; Supervisor Kit is not used.
 The CLI needs no Node installation. Interactive commands require terminal
 stdin/stdout and a cursor-capable `TERM`; hooks and MCP stdio remain noninteractive.
 
@@ -223,7 +223,7 @@ powershell -NoProfile -File scripts/build-windows.ps1 -Architecture arm64
 
 An x64 Windows host can cross-build ARM64; it does not need to run the ARM64
 executable. Native ARM64 development hosts can use an ARM64 developer terminal.
-Both builds include MCP Kit, Process Kit, Registry Kit and TUI Kit.
+Both builds include MCP Kit, Supervisor Kit, Registry Kit and TUI Kit.
 
 The outputs are `target/x86_64-pc-windows-msvc/release/shield.exe` and
 `target/aarch64-pc-windows-msvc/release/shield.exe`, respectively. The checked-in

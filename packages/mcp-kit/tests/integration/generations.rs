@@ -9,7 +9,7 @@ use canonic_mcp_kit::{
         generations::{Frontend, Implementation, Origin, Protocol, Router},
     },
 };
-use canonic_process_kit::{self as process, generations::Backend, protocol::Identity};
+use canonic_supervisor_kit::{self as process, generations::Backend, protocol::Identity};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

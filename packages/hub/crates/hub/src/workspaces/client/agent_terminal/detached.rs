@@ -1,7 +1,7 @@
 //! The private relay process for a terminal started by the one-shot CLI.
 
 use super::{CLOSED_GRACE, Error, Launch, Result, Start, Terminal, relay_operator, replay};
-use canonic_process_kit::frame;
+use canonic_supervisor_kit::frame;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::Value;
 use std::{
@@ -33,7 +33,7 @@ pub(super) fn serve_completed(terminal: &Terminal, listener: &UnixListener) {
         }
         match listener.accept() {
             Ok((stream, _)) => {
-                if canonic_process_kit::endpoint::check_peer(&stream).is_ok() {
+                if canonic_supervisor_kit::endpoint::check_peer(&stream).is_ok() {
                     let _ = relay_operator(terminal, stream, None);
                 }
             }
@@ -132,6 +132,6 @@ fn send(client: &mut UnixStream, reply: &Result<Value>) -> Result<()> {
     frame::write_json(client, reply, frame::DEFAULT_LIMIT).map_err(|error| protocol(&error))
 }
 
-fn protocol(error: &canonic_process_kit::Error) -> Error {
+fn protocol(error: &canonic_supervisor_kit::Error) -> Error {
     Error::new("terminal_owner", error.to_string())
 }

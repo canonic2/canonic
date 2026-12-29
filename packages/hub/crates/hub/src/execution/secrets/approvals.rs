@@ -145,7 +145,7 @@ impl Record {
         #[cfg(windows)]
         let mut candidate = tempfile::Builder::new()
             .make_in(self.directory(), |path| {
-                canonic_process_kit::endpoint::lock_private_file(path)
+                canonic_supervisor_kit::endpoint::lock_private_file(path)
                     .map_err(std::io::Error::other)
             })
             .map_err(invalid_record)?;
@@ -176,7 +176,7 @@ fn check_directory(path: &Path) -> Result<()> {
         }
     }
     #[cfg(windows)]
-    canonic_process_kit::endpoint::check_private_directory(path).map_err(invalid_record)?;
+    canonic_supervisor_kit::endpoint::check_private_directory(path).map_err(invalid_record)?;
     Ok(())
 }
 

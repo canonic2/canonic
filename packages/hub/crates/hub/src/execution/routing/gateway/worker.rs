@@ -112,7 +112,7 @@ pub(crate) enum Command {
 #[cfg(unix)]
 pub(crate) fn serve(root: &Path) -> Result<()> {
     use crate::execution::process::{controller, native};
-    use canonic_process_kit::endpoint::{Lease, Root};
+    use canonic_supervisor_kit::endpoint::{Lease, Root};
     use std::{
         sync::{
             Arc,

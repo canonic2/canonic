@@ -1,6 +1,6 @@
 //! Windows ownership and pipe setup for native Chrome processes.
 use super::{Connection, Result};
-use canonic_process_kit::launch::{OwnedTree, spawn_owned_pipe_tree};
+use canonic_supervisor_kit::launch::{OwnedTree, spawn_owned_pipe_tree};
 use std::{
     io,
     os::windows::io::{AsHandle, OwnedHandle},

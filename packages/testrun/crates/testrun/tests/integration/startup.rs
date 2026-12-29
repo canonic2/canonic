@@ -667,7 +667,7 @@ impl Drop for AndroidFixture {
 #[cfg(unix)]
 #[tokio::test]
 async fn manager_release_replaces_a_predecessor_with_only_mcp_presence() {
-    use canonic_process_kit::{
+    use canonic_supervisor_kit::{
         client,
         connection::Handoff,
         core::{Admission, IdleGrace},

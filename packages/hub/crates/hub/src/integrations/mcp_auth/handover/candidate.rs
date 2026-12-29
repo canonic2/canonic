@@ -4,7 +4,7 @@ mod tests;
 use super::super::{home::Home, private_state, transport};
 use super::{Phase, Transfer, binding, candidate_root, digest, point, read, same};
 use anyhow::{Context, Result, ensure};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     core::{Admission, Explicit},
     endpoint::Lease,
     protocol::{Control, ProductError, Request},
@@ -57,7 +57,7 @@ fn read_inventory(
     home: &Home,
     wire: &mut impl std::io::Read,
 ) -> Result<super::super::sessions::Inventory> {
-    let bytes = canonic_process_kit::frame::read(wire, private_state::LIMIT)?;
+    let bytes = canonic_supervisor_kit::frame::read(wire, private_state::LIMIT)?;
     let inventory = serde_json::from_slice(&bytes)?;
     super::super::sessions::Sessions::validate_inventory(home, &inventory)?;
     Ok(inventory)
@@ -67,7 +67,7 @@ impl Handler for Standby {
         &self,
         r: &Request,
         _: &server::Context<'_>,
-    ) -> Result<canonic_process_kit::connection::Handoff, ProductError> {
+    ) -> Result<canonic_supervisor_kit::connection::Handoff, ProductError> {
         if r.payload["id"] != self.record.id || r.payload["nonce"] != self.record.authority_nonce {
             return Err(ProductError(
                 json!({"error":"Invalid auth inventory authority"}),
@@ -75,11 +75,11 @@ impl Handler for Standby {
         }
         let slot = Arc::clone(&self.inventory);
         let home = self.home.clone();
-        Ok(canonic_process_kit::connection::Handoff::new(
+        Ok(canonic_supervisor_kit::connection::Handoff::new(
             Value::Null,
             move |connection| {
                 let _ = std::thread::spawn(move || {
-                    let mut wire = canonic_process_kit::frame::Deadline::new(
+                    let mut wire = canonic_supervisor_kit::frame::Deadline::new(
                         connection.stream(),
                         Instant::now() + Duration::from_secs(3),
                     );
@@ -93,7 +93,7 @@ impl Handler for Standby {
                         Ok(())
                     })()
                     .is_ok();
-                    let _ = canonic_process_kit::frame::write_json(
+                    let _ = canonic_supervisor_kit::frame::write_json(
                         &mut wire,
                         &json!({"accepted":accepted}),
                         1024,
@@ -110,8 +110,8 @@ impl Handler for Standby {
     fn extensions(&self) -> &[&str] {
         &["auth_standby"]
     }
-    fn control_role(&self, _: &Control) -> canonic_process_kit::core::ControlRole {
-        canonic_process_kit::core::ControlRole::Inspection
+    fn control_role(&self, _: &Control) -> canonic_supervisor_kit::core::ControlRole {
+        canonic_supervisor_kit::core::ControlRole::Inspection
     }
     fn control(&self, r: &Control, _: &server::Context<'_>) -> Result<Value, ProductError> {
         if r.action != "auth_standby"
@@ -255,7 +255,7 @@ pub(in crate::integrations::mcp_auth) fn serve(path: &Path) -> Result<()> {
                     Some(activation),
                 );
             }
-            Err(canonic_process_kit::Error::AlreadyRunning) => {
+            Err(canonic_supervisor_kit::Error::AlreadyRunning) => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => return Err(error).context("Acquire the committed auth manager lease"),

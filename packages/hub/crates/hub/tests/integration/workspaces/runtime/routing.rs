@@ -532,12 +532,12 @@ fn two_workspaces_route_stable_hosts_with_streaming_websockets_and_independent_h
 
 /// The lease the project's gateway process holds until after it has closed
 /// its listener.
-fn gateway_lease(root: &Path) -> canonic_process_kit::endpoint::Root {
-    canonic_process_kit::endpoint::Root::explicit(endpoints(root).join("g")).unwrap()
+fn gateway_lease(root: &Path) -> canonic_supervisor_kit::endpoint::Root {
+    canonic_supervisor_kit::endpoint::Root::explicit(endpoints(root).join("g")).unwrap()
 }
 
 /// Waits for the project's gateway process to exit.
-fn await_gateway_exit(lease: &canonic_process_kit::endpoint::Root) {
+fn await_gateway_exit(lease: &canonic_supervisor_kit::endpoint::Root) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while lease.leased().unwrap() {
         assert!(

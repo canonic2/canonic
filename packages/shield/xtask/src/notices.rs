@@ -23,7 +23,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit",
     "canonic-agent-kit-core",
     "canonic-mcp-kit",
-    "canonic-process-kit",
+    "canonic-supervisor-kit",
     "canonic-registry-kit",
     "canonic-tui-kit",
 ];

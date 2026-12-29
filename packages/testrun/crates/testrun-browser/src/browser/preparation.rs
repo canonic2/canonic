@@ -360,7 +360,7 @@ fn bundle_host_for(host: Option<Host>) -> Result<Host> {
 
 #[cfg(windows)]
 pub(super) fn private_tree(path: &Path) -> Result<()> {
-    canonic_process_kit::endpoint::prepare_directory(path)
+    canonic_supervisor_kit::endpoint::prepare_directory(path)
         .map(drop)
         .map_err(|_| Error::new("BUNDLE_IO", "Browser cache must be private to this user"))
 }

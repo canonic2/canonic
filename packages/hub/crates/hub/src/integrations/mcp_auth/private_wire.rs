@@ -36,7 +36,7 @@ pub(crate) struct Remote {
     pub(in crate::integrations::mcp_auth) client: Client,
     pub(in crate::integrations::mcp_auth) discovery: Discovery,
     pub(in crate::integrations::mcp_auth) pkce: Pkce,
-    pub(in crate::integrations::mcp_auth) _hold: canonic_process_kit::core::Hold,
+    pub(in crate::integrations::mcp_auth) _hold: canonic_supervisor_kit::core::Hold,
 }
 impl Remote {
     pub(crate) fn data(&self) -> RemoteData {
@@ -52,7 +52,7 @@ impl Remote {
     }
     pub(crate) fn from_data(
         data: RemoteData,
-        admission: &canonic_process_kit::core::Admission,
+        admission: &canonic_supervisor_kit::core::Admission,
     ) -> Result<Self, String> {
         // `expires_at` exists for builds that end a login after an hour; a
         // login read here waits for its browser however long it has waited.

@@ -1,6 +1,6 @@
 //! Nonblocking Windows AF_UNIX I/O for retained sessions and the shared viewer protocol.
 use super::IdleBackoff;
-use canonic_process_kit::{endpoint, net::Stream};
+use canonic_supervisor_kit::{endpoint, net::Stream};
 use std::{
     future::Future,
     io::{self, Read, Write},

@@ -19,7 +19,7 @@ fn request(url: &str, method: &str) -> Request {
 
 fn create_export_directory(path: &std::path::Path) {
     #[cfg(windows)]
-    canonic_process_kit::endpoint::prepare_directory(path).unwrap();
+    canonic_supervisor_kit::endpoint::prepare_directory(path).unwrap();
     #[cfg(not(windows))]
     crate::artifacts::directory(path).unwrap();
 }
@@ -105,7 +105,7 @@ fn caller_exports_validate_private_new_paths_and_reimport() {
             let entry = entry.unwrap();
             if entry.file_type().unwrap().is_file() {
                 let file = std::fs::File::open(entry.path()).unwrap();
-                canonic_process_kit::endpoint::check_private_child_file(&file).unwrap();
+                canonic_supervisor_kit::endpoint::check_private_child_file(&file).unwrap();
             }
         }
     }

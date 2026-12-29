@@ -23,7 +23,7 @@ fn image_name() -> &'static str {
     if cfg!(windows) { "hub.exe" } else { "hub" }
 }
 pub(super) fn current_executable() -> Result<PathBuf> {
-    Ok(canonic_process_kit::endpoint::local_path(
+    Ok(canonic_supervisor_kit::endpoint::local_path(
         std::env::current_exe()?.canonicalize()?,
     )?)
 }
@@ -222,14 +222,14 @@ pub(super) fn verify(image: &Image, until: Instant) -> Result<()> {
         .image
         .parent()
         .ok_or_else(|| anyhow::anyhow!("missing image folder"))?;
-    canonic_process_kit::endpoint::prepare_directory(
+    canonic_supervisor_kit::endpoint::prepare_directory(
         folder
             .parent()
             .ok_or_else(|| anyhow::anyhow!("missing image store"))?,
     )?;
-    canonic_process_kit::endpoint::prepare_directory(folder)?;
+    canonic_supervisor_kit::endpoint::prepare_directory(folder)?;
     anyhow::ensure!(
-        canonic_process_kit::endpoint::local_path(image.image.canonicalize()?)? == image.image,
+        canonic_supervisor_kit::endpoint::local_path(image.image.canonicalize()?)? == image.image,
         "redirected executable image"
     );
     anyhow::ensure!(
@@ -250,7 +250,7 @@ pub(super) fn verify(image: &Image, until: Instant) -> Result<()> {
 }
 
 pub(super) fn publish(anchor: &Path) -> Result<Image> {
-    let anchor = canonic_process_kit::endpoint::local_path(anchor.canonicalize()?)?;
+    let anchor = canonic_supervisor_kit::endpoint::local_path(anchor.canonicalize()?)?;
     let until = Instant::now() + Duration::from_secs(30);
     let checksum = digest(&anchor, until)?;
     anyhow::ensure!(
@@ -260,7 +260,7 @@ pub(super) fn publish(anchor: &Path) -> Result<Image> {
     let parent = anchor
         .parent()
         .ok_or_else(|| anyhow::anyhow!("installation parent missing"))?;
-    let store = canonic_process_kit::endpoint::prepare_directory(parent.join(IMAGE_STORE))?;
+    let store = canonic_supervisor_kit::endpoint::prepare_directory(parent.join(IMAGE_STORE))?;
     let writer = crate::workspaces::storage::options()
         .read(true)
         .write(true)
@@ -269,7 +269,7 @@ pub(super) fn publish(anchor: &Path) -> Result<Image> {
         .open(store.join("publication.lock"))?;
     FileExt::try_lock_exclusive(&writer)
         .map_err(|_| anyhow::anyhow!("installation publication busy; retry publication"))?;
-    let root = canonic_process_kit::endpoint::prepare_directory(store.join(&checksum))?;
+    let root = canonic_supervisor_kit::endpoint::prepare_directory(store.join(&checksum))?;
     let lease_path = root.join("use.lock");
     crate::workspaces::storage::options()
         .read(true)

@@ -5,7 +5,7 @@
 use super::*;
 use crate::features::{pagination::Arguments, task::filter::Filters};
 use crate::workspaces::model::id;
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     core::{Admission, ControlRole, Explicit},
     endpoint::Lease,
     protocol::{Identity, ProductError},
@@ -323,7 +323,7 @@ impl Handler for Fake {
 struct FakeManager {
     runtime: Root,
     manager: String,
-    serving: Option<JoinHandle<canonic_process_kit::Result<()>>>,
+    serving: Option<JoinHandle<canonic_supervisor_kit::Result<()>>>,
 }
 
 impl FakeManager {
@@ -715,9 +715,9 @@ fn receive_control(listener: &std::os::unix::net::UnixListener) -> (UnixStream, 
     stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
     stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
-    let request = canonic_process_kit::frame::read_json(
+    let request = canonic_supervisor_kit::frame::read_json(
         &mut stream,
-        canonic_process_kit::frame::DEFAULT_LIMIT,
+        canonic_supervisor_kit::frame::DEFAULT_LIMIT,
     )
     .unwrap();
     (stream, request)
@@ -736,7 +736,7 @@ fn control_listener(root: &Path) -> (std::path::PathBuf, std::os::unix::net::Uni
 /// Answers status, then either removes the endpoint or refuses controls while
 /// exiting. A drain also sees one draining identity before endpoint removal.
 fn depart_after_status(root: &Path, draining: bool, drain: bool) -> JoinHandle<()> {
-    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    use canonic_supervisor_kit::frame::{DEFAULT_LIMIT, write_json};
     let (socket, listener) = control_listener(root);
     std::thread::spawn(move || {
         let (mut stream, request) = receive_control(&listener);
@@ -781,7 +781,7 @@ fn upon_drain_blocker_probe(
     root: &Path,
     probe: impl FnOnce(UnixStream, Reply) + Send + 'static,
 ) -> JoinHandle<()> {
-    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    use canonic_supervisor_kit::frame::{DEFAULT_LIMIT, write_json};
     let (_, listener) = control_listener(root);
     let manager = id().unwrap();
     std::thread::spawn(move || {
@@ -814,7 +814,7 @@ fn upon_drain_blocker_probe(
 
 #[test]
 fn drain_cancellation_ends_a_stalled_blocker_probe_within_the_wait_budget() {
-    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    use canonic_supervisor_kit::frame::{DEFAULT_LIMIT, write_json};
     use std::{
         io::Read,
         sync::atomic::{AtomicBool, Ordering},
@@ -842,7 +842,7 @@ fn drain_cancellation_ends_a_stalled_blocker_probe_within_the_wait_budget() {
 
 #[test]
 fn drain_progress_ignores_the_successor_that_answers_the_blocker_probe() {
-    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    use canonic_supervisor_kit::frame::{DEFAULT_LIMIT, write_json};
     let (_temp, root) = profile();
     let manager = upon_drain_blocker_probe(&root, |mut stream, mut reply| {
         reply.manager_id = id().unwrap();
@@ -865,7 +865,7 @@ fn drain_progress_ignores_the_successor_that_answers_the_blocker_probe() {
 
 #[test]
 fn drain_progress_reports_the_observed_blocker_count_and_cleanup_error() {
-    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    use canonic_supervisor_kit::frame::{DEFAULT_LIMIT, write_json};
     let (_temp, root) = profile();
     let socket = root.join("control.sock");
     let manager = upon_drain_blocker_probe(&root, move |mut stream, mut reply| {
@@ -916,7 +916,7 @@ fn stop_and_drain_tolerate_an_exit_between_status_and_the_control_request() {
 /// Answers `manager stop`: status, then a refused retirement and the blockers
 /// for each of `refusals`, then an accepted retirement when `retires`.
 fn refuse_retirement(root: &Path, refusals: Vec<Value>, retires: bool) -> JoinHandle<()> {
-    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    use canonic_supervisor_kit::frame::{DEFAULT_LIMIT, write_json};
     let (_, listener) = control_listener(root);
     let manager = id().unwrap();
     let busy = json!({"retired":false,"blockers":{"message":"manager owns work"}});

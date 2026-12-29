@@ -43,7 +43,7 @@ fn collect_until(mut command: Command, until: Instant) -> Result<Vec<Page>> {
     let start_failed = |error| failed(&format!("could not start the server ({error})"));
     #[cfg(windows)]
     let (mut child, job) =
-        canonic_process_kit::launch::spawn_owned_command(&mut command).map_err(start_failed)?;
+        canonic_supervisor_kit::launch::spawn_owned_command(&mut command).map_err(start_failed)?;
     #[cfg(not(windows))]
     let mut child = command.spawn().map_err(start_failed)?;
     let stdin = child.stdin.take().expect("piped input");
@@ -68,7 +68,7 @@ fn collect_until(mut command: Command, until: Instant) -> Result<Vec<Page>> {
 struct Server {
     child: Child,
     #[cfg(windows)]
-    _job: canonic_process_kit::launch::OwnedJob,
+    _job: canonic_supervisor_kit::launch::OwnedJob,
     input: Option<SyncSender<Vec<u8>>>,
     writes: Receiver<std::io::Result<()>>,
     lines: Receiver<Line>,

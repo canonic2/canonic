@@ -81,7 +81,7 @@ fn validates_frame_bounds_before_allocation() {
 }
 
 fn preview_grant_with_stalled_peer(broker: &std::path::Path) -> String {
-    use canonic_process_kit::{endpoint::connect_local, frame};
+    use canonic_supervisor_kit::{endpoint::connect_local, frame};
     let timeout = Duration::from_secs(2);
     let mut stalled = connect_local(broker, timeout).unwrap();
     std::io::Write::write_all(&mut stalled, &[0, 0]).unwrap();

@@ -10,14 +10,14 @@ impl Fixture {
         let mut id = [0; 16];
         getrandom::fill(&mut id).unwrap();
         let folder = std::env::temp_dir().join(format!("mcp-install-{}", crate::content::hex(&id)));
-        Self(canonic_process_kit::endpoint::prepare_directory(folder).unwrap())
+        Self(canonic_supervisor_kit::endpoint::prepare_directory(folder).unwrap())
     }
 
     fn image(&self, build: &str) -> Image {
         let anchor = self.0.join(EXECUTABLE);
         let digest = crate::content::hex(&Sha256::digest(build.as_bytes()));
         let folder = self.0.join(STORE).join(&digest);
-        let folder = canonic_process_kit::endpoint::prepare_directory(folder).unwrap();
+        let folder = canonic_supervisor_kit::endpoint::prepare_directory(folder).unwrap();
         let image = folder.join(EXECUTABLE);
         fs::write(&image, build).unwrap();
         #[cfg(unix)]
@@ -82,7 +82,7 @@ fn selection_reuses_the_cached_image_and_preserves_an_executing_lease() {
 #[test]
 fn selecting_an_executable_waits_for_another_cache_publisher() {
     let fixture = Fixture::new();
-    let store = canonic_process_kit::endpoint::prepare_directory(fixture.0.join(STORE)).unwrap();
+    let store = canonic_supervisor_kit::endpoint::prepare_directory(fixture.0.join(STORE)).unwrap();
     let source = fixture.0.join("selected");
     fs::write(&source, "release").unwrap();
     let publisher = private_options()
@@ -145,7 +145,7 @@ fn publishing_requires_the_running_executable_and_writes_a_verified_receipt() {
 #[test]
 fn publication_selects_a_newer_version_and_keeps_a_leased_image() {
     let fixture = Fixture::new();
-    canonic_process_kit::endpoint::prepare_directory(fixture.0.join(STORE)).unwrap();
+    canonic_supervisor_kit::endpoint::prepare_directory(fixture.0.join(STORE)).unwrap();
     let old = fixture.image("1.2.0");
     let mut new = fixture.image("1.2.1");
     new.wire = 3;

@@ -6,7 +6,7 @@
 
 use super::{Contract, Error, Failure, wire};
 use crate::{Catalog, stdio};
-use canonic_process_kit::{self as process, generations as lifetime, protocol::Identity};
+use canonic_supervisor_kit::{self as process, generations as lifetime, protocol::Identity};
 use std::{
     collections::BTreeMap,
     sync::{

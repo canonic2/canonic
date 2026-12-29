@@ -8,7 +8,7 @@ original process; installing a file does not automatically initiate a switch.
 
 ```sh
 cargo add canonic-mcp-kit --features worker-process
-cargo add canonic-process-kit
+cargo add canonic-supervisor-kit
 ```
 
 The API is available on macOS, Linux and Windows. Your native process adapter
@@ -19,7 +19,7 @@ it does not supply a universal process launcher or resource migration service.
 ## Prepare the frontend
 
 Implement `worker::Implementation` for your authenticated native adapter. It
-extends Process Kit's `worker::Worker`: lifecycle callbacks have absolute
+extends Supervisor Kit's `worker::Worker`: lifecycle callbacks have absolute
 deadlines and candidates remain inert until activation. Its additional methods
 provide a complete `worker::Contract` and execute one typed `stdio::Request`
 with the originating `stdio::Context`.
@@ -33,7 +33,7 @@ formats. Use the same declarations in the frontend and candidate. Rust
 callbacks cannot be compared automatically; your adapter must authenticate the
 candidate's declaration and ensure it represents the actual implementation.
 
-Acquire a Process Kit domain `Lease`, then create `Frontend::new` with the
+Acquire a Supervisor Kit domain `Lease`, then create `Frontend::new` with the
 frontend identity, already active implementation, explicit `SupervisorOptions`,
 aggregate retained-input byte capacity and resource-hold capacity. Supervisor
 dispatch capacity must cover the sum of configured lane capacities. There is
@@ -69,7 +69,7 @@ originating assignment. The latter rejects foreign responses and rebuilds core
 types; the scheduler then applies the original producer schema and revision
 encoder. Never forward a worker's raw JSON-RPC bytes to host output.
 
-Bound frame lengths before allocation with Process Kit framing, then call
+Bound frame lengths before allocation with Supervisor Kit framing, then call
 `wire::decode` for duplicate-key and typed-envelope checks. Supply finite
 aggregate channel/manifest budgets and absolute I/O deadlines. Explicitly flush
 buffered private writers after complete frames. A partial exchange is uncertain;

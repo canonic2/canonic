@@ -23,7 +23,7 @@ use crate::integrations::{
     agent_config::{managed_catalog, model::RouteReference},
     workspace_mcp,
 };
-use canonic_process_kit::core::Admission;
+use canonic_supervisor_kit::core::Admission;
 use std::{
     collections::HashMap,
     fmt::Write as _,
@@ -494,7 +494,7 @@ impl Passthrough {
 
     pub(super) fn prepare_authorization(
         &self,
-    ) -> anyhow::Result<canonic_process_kit::core::Quiescence> {
+    ) -> anyhow::Result<canonic_supervisor_kit::core::Quiescence> {
         let q = self.authorization_gate.quiesce()?;
         anyhow::ensure!(
             q.ready() && self.pending_logins() == 0,

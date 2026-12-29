@@ -6,7 +6,7 @@ use super::{
     protocol::{CAPABILITY, PROTOCOL},
     sessions::{Bearer, GrantError, Issued, Need, Remote, RemoteData, Sessions},
 };
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     client,
     core::{Admission, Quiescence},
     endpoint::Root,
@@ -206,7 +206,7 @@ impl Peer {
         // An accepted credential operation is sent once. Unknown delivery is
         // returned as temporary unavailability, never replayed at a new owner.
         let (reply, stream) = client::open(&self.root, &request, &options).map_err(|error| {
-            use canonic_process_kit::Error;
+            use canonic_supervisor_kit::Error;
             match error {
                 Error::Absent
                 | Error::Starting
@@ -228,9 +228,9 @@ impl Peer {
         if reply.manager_id != self.owner {
             return Err(AttemptError::Unknown("credential owner"));
         }
-        let mut wire = canonic_process_kit::frame::Deadline::new(&stream, until);
+        let mut wire = canonic_supervisor_kit::frame::Deadline::new(&stream, until);
         let bytes = zeroize::Zeroizing::new(
-            canonic_process_kit::frame::read(&mut wire, FRAME)
+            canonic_supervisor_kit::frame::read(&mut wire, FRAME)
                 .map_err(|_| AttemptError::Unknown("credential reply transport"))?,
         );
         let result: Result<T, DispatchError> = serde_json::from_slice(&bytes)

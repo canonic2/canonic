@@ -2,9 +2,9 @@
 //! background runtime's admission, plus the owner's empty-grace exit policy.
 
 use crate::workspaces::model::{Error, Result};
-use canonic_process_kit::core::{Admission, Hold};
+use canonic_supervisor_kit::core::{Admission, Hold};
 #[cfg(unix)]
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     Error as RuntimeError,
     core::{ExitPolicy, Permit},
     endpoint::{Lease, Root},

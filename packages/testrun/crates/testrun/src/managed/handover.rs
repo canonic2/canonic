@@ -2,7 +2,7 @@
 use super::{BUILD_ID, PROTOCOL, RELEASE, clock::Awake, host, service::Service, storage};
 use crate::error::{Error, Result};
 use canonic_mcp_kit::worker::installation::{self, Image};
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     core::Admission,
     endpoint::{Lease, RootIdentity},
     frame,

@@ -7,7 +7,7 @@ use crate::workspaces::engine::{ExecutionOwner, lock};
 use crate::workspaces::manager::admission::{EMPTY_GRACE, Grace, Pin, runtime_error};
 use crate::workspaces::manager::control;
 use crate::workspaces::storage;
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     Error as RuntimeError,
     connection::{Connection, Handoff},
     core::{Admission, ControlRole},

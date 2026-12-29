@@ -3,7 +3,7 @@
 use self::STATE_VERSION as VERSION;
 use super::manager::admission::{Pin, Pins};
 use super::model::{Binding, Error, Identity, MAX_STATE, Registry, Result, id};
-use canonic_process_kit::endpoint::Lease;
+use canonic_supervisor_kit::endpoint::Lease;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 pub(crate) mod assessment;

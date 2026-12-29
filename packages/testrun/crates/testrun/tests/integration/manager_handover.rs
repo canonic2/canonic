@@ -1,6 +1,6 @@
 //! Disposable binaries, manager roots, and command targets only.
 use super::Workspace;
-use canonic_process_kit::{
+use canonic_supervisor_kit::{
     client::{self, Options},
     endpoint::{self, Root},
     protocol::{Code, Control, Request},

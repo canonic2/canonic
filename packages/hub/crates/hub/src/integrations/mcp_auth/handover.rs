@@ -1,8 +1,8 @@
 //! Per-user auth succession: metadata is separate from credentials and transport bytes.
 use super::{home::Home, private_state, transport};
 use anyhow::{Context, Result, bail, ensure};
-use canonic_process_kit::endpoint::RootIdentity;
-use canonic_process_kit::protocol::Identity;
+use canonic_supervisor_kit::endpoint::RootIdentity;
+use canonic_supervisor_kit::protocol::Identity;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -33,9 +33,9 @@ fn same(a: &Identity, b: &Identity) -> bool {
             .filter(|capability| {
                 !matches!(
                     capability.as_str(),
-                    canonic_process_kit::protocol::VERSION_RETIREMENT
-                        | canonic_process_kit::protocol::CONNECTION_HANDOFF
-                        | canonic_process_kit::protocol::FORCE_STOP
+                    canonic_supervisor_kit::protocol::VERSION_RETIREMENT
+                        | canonic_supervisor_kit::protocol::CONNECTION_HANDOFF
+                        | canonic_supervisor_kit::protocol::FORCE_STOP
                 )
             })
             .cloned()
@@ -63,7 +63,7 @@ pub(super) enum Phase {
 pub(super) struct Transfer {
     pub(super) version: u32,
     pub(super) home: PathBuf,
-    pub(super) binding: canonic_process_kit::endpoint::RootIdentity,
+    pub(super) binding: canonic_supervisor_kit::endpoint::RootIdentity,
     pub(super) id: String,
     pub(super) source: String,
     pub(super) successor: Identity,
@@ -105,7 +105,7 @@ fn matches_home(home: &Home, path: &Path, identity: &RootIdentity) -> Result<boo
 }
 
 fn binding(home: &Home) -> Result<RootIdentity> {
-    Ok(canonic_process_kit::endpoint::Root::explicit(home.dir())?.identity()?)
+    Ok(canonic_supervisor_kit::endpoint::Root::explicit(home.dir())?.identity()?)
 }
 
 fn random() -> Result<String> {
@@ -114,8 +114,8 @@ fn random() -> Result<String> {
         .map_err(|_| anyhow::anyhow!("No auth handover identity"))
 }
 
-fn candidate_root(home: &Home) -> Result<canonic_process_kit::endpoint::Root> {
-    Ok(canonic_process_kit::endpoint::Root::explicit(
+fn candidate_root(home: &Home) -> Result<canonic_supervisor_kit::endpoint::Root> {
+    Ok(canonic_supervisor_kit::endpoint::Root::explicit(
         home.run().join("c"),
     )?)
 }
@@ -184,7 +184,7 @@ pub(super) fn admit_start(home: &Home) -> Result<()> {
 /// to this home that the strict reader rejects, grant no adoption authority:
 /// both move aside with their bytes intact.
 pub(super) fn recover_foreign_start(home: &Home) -> Result<()> {
-    use canonic_process_kit::endpoint::{Lease, Root};
+    use canonic_supervisor_kit::endpoint::{Lease, Root};
     let mut moved = Vec::new();
     for name in ["auth-handover.json", "auth-history.json"] {
         let path = home.run().join(name);

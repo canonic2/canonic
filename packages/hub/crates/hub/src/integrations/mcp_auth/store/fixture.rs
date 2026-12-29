@@ -1,6 +1,6 @@
 //! Debug-only fixture vault. Synthetic secrets remain in the test process's RAM.
 use super::{CredentialStore, Secret, StoreError};
-use canonic_process_kit::{client, endpoint::Root, protocol::Request};
+use canonic_supervisor_kit::{client, endpoint::Root, protocol::Request};
 use serde_json::{Value, json};
 pub(super) struct Store {
     pub(super) nonce: String,

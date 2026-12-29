@@ -6,8 +6,8 @@ use super::{
     write,
 };
 use anyhow::{Result, ensure};
-use canonic_process_kit::protocol::Identity;
-use canonic_process_kit::{client, protocol::Control, version::Version};
+use canonic_supervisor_kit::protocol::Identity;
+use canonic_supervisor_kit::{client, protocol::Control, version::Version};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -37,7 +37,7 @@ struct Outcome {
 struct Book {
     version: u32,
     home: PathBuf,
-    binding: canonic_process_kit::endpoint::RootIdentity,
+    binding: canonic_supervisor_kit::endpoint::RootIdentity,
     revision: u64,
     entries: Vec<Outcome>,
 }
@@ -45,7 +45,7 @@ pub(in crate::integrations::mcp_auth) struct Coordinator {
     home: Home,
     overrides: Overrides,
     book: Mutex<Book>,
-    residence: Mutex<Option<(String, canonic_process_kit::core::Hold)>>,
+    residence: Mutex<Option<(String, canonic_supervisor_kit::core::Hold)>>,
     retry: Mutex<Option<(Selection, Instant)>>,
 }
 impl Coordinator {
@@ -122,7 +122,7 @@ impl Coordinator {
     pub(in crate::integrations::mcp_auth) fn cancel(
         &self,
         source: &Identity,
-        gate: &canonic_process_kit::core::Admission,
+        gate: &canonic_supervisor_kit::core::Admission,
     ) {
         if gate.snapshot().handover_fenced {
             return;
@@ -258,8 +258,8 @@ impl Coordinator {
             !manager.admission.snapshot().quiescing
                 && matches!(
                     manager.admission.snapshot().state,
-                    canonic_process_kit::core::State::Serving
-                        | canonic_process_kit::core::State::Idle
+                    canonic_supervisor_kit::core::State::Serving
+                        | canonic_supervisor_kit::core::State::Idle
                 ),
             "Auth manager is already preparing retirement"
         );
@@ -495,13 +495,13 @@ impl Coordinator {
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let bytes = canonic_process_kit::frame::encode_json(
+            let bytes = canonic_supervisor_kit::frame::encode_json(
                 &manager.sessions.inventory(),
                 private_state::LIMIT,
             )?;
             let (_, channel) = client::open(
                 &root,
-                &canonic_process_kit::protocol::Request {
+                &canonic_supervisor_kit::protocol::Request {
                     protocol: super::super::protocol::PROTOCOL,
                     request_id: random()?,
                     requires: vec![CAP.into()],
@@ -509,9 +509,9 @@ impl Coordinator {
                 },
                 &options,
             )?;
-            let mut wire = canonic_process_kit::frame::Deadline::new(&channel, until);
-            canonic_process_kit::frame::write(&mut wire, &bytes, private_state::LIMIT)?;
-            let ack: Value = canonic_process_kit::frame::read_json(&mut wire, 1024)?;
+            let mut wire = canonic_supervisor_kit::frame::Deadline::new(&channel, until);
+            canonic_supervisor_kit::frame::write(&mut wire, &bytes, private_state::LIMIT)?;
+            let ack: Value = canonic_supervisor_kit::frame::read_json(&mut wire, 1024)?;
             ensure!(
                 ack["accepted"] == true,
                 "Auth standby refused the session inventory"
@@ -573,7 +573,7 @@ impl Coordinator {
             loop {
                 match preparation.commit() {
                     Ok(()) => break,
-                    Err(canonic_process_kit::Error::HandoverBusy)
+                    Err(canonic_supervisor_kit::Error::HandoverBusy)
                         if super::super::record::now() < record.expires =>
                     {
                         std::thread::sleep(Duration::from_millis(1));
@@ -656,7 +656,7 @@ mod tests {
     fn cancellation_releases_only_preparation_residence_and_respects_the_fence() {
         let (_directory, home, _book) = fixture();
         let coordinator = Coordinator::new(home, Overrides::default()).unwrap();
-        let gate = canonic_process_kit::core::Admission::new();
+        let gate = canonic_supervisor_kit::core::Admission::new();
         gate.ready();
         let unrelated = gate.hold().unwrap();
         *coordinator.residence.lock().unwrap() = Some(("new".into(), gate.hold().unwrap()));
@@ -770,12 +770,14 @@ mod tests {
         // separately and begin with history bound to the restored home.
         let manager_root = crate::integrations::mcp_auth::manager::root(&home, true).unwrap();
         let _manager =
-            canonic_process_kit::endpoint::Lease::acquire(&manager_root, Duration::ZERO).unwrap();
+            canonic_supervisor_kit::endpoint::Lease::acquire(&manager_root, Duration::ZERO)
+                .unwrap();
         let _writer = crate::integrations::mcp_auth::authority::Authority::acquire(&home).unwrap();
         let standby_root = super::super::candidate_root(&home).unwrap();
         standby_root.prepare().unwrap();
         let standby =
-            canonic_process_kit::endpoint::Lease::acquire(&standby_root, Duration::ZERO).unwrap();
+            canonic_supervisor_kit::endpoint::Lease::acquire(&standby_root, Duration::ZERO)
+                .unwrap();
         assert!(super::super::recover_foreign_start(&home).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), published);
         drop(standby);
@@ -817,7 +819,8 @@ mod tests {
         };
         let manager_root = crate::integrations::mcp_auth::manager::root(&home, true).unwrap();
         let _manager =
-            canonic_process_kit::endpoint::Lease::acquire(&manager_root, Duration::ZERO).unwrap();
+            canonic_supervisor_kit::endpoint::Lease::acquire(&manager_root, Duration::ZERO)
+                .unwrap();
         let _writer = crate::integrations::mcp_auth::authority::Authority::acquire(&home).unwrap();
         let foreign = Transfer {
             home: directory.path().join("previous-home"),
@@ -860,7 +863,8 @@ mod tests {
         let standby_root = super::super::candidate_root(&home).unwrap();
         standby_root.prepare().unwrap();
         let standby =
-            canonic_process_kit::endpoint::Lease::acquire(&standby_root, Duration::ZERO).unwrap();
+            canonic_supervisor_kit::endpoint::Lease::acquire(&standby_root, Duration::ZERO)
+                .unwrap();
         assert!(super::super::recover_foreign_start(&home).is_err());
         assert!(path.exists());
         drop(standby);
@@ -910,7 +914,8 @@ mod tests {
         };
         let manager_root = crate::integrations::mcp_auth::manager::root(&home, true).unwrap();
         let _manager =
-            canonic_process_kit::endpoint::Lease::acquire(&manager_root, Duration::ZERO).unwrap();
+            canonic_supervisor_kit::endpoint::Lease::acquire(&manager_root, Duration::ZERO)
+                .unwrap();
         let _writer = crate::integrations::mcp_auth::authority::Authority::acquire(&home).unwrap();
 
         // A repeated key the derived reader rejects is invalid, even though a

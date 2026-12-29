@@ -1,7 +1,7 @@
 //! Manager residence for work owned by the retained transport. A credential
 //! dispatch marks it busy before acknowledgement; only a newer empty resource
 //! observation releases that obligation. Failed observations retain it.
-use canonic_process_kit::core::{Admission, Hold};
+use canonic_supervisor_kit::core::{Admission, Hold};
 use std::sync::{Arc, Mutex};
 pub(super) struct Presence {
     gate: Admission,
@@ -14,7 +14,7 @@ struct State {
     paused: bool,
 }
 impl Presence {
-    pub(super) fn new(gate: &Admission) -> canonic_process_kit::Result<Arc<Self>> {
+    pub(super) fn new(gate: &Admission) -> canonic_supervisor_kit::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             gate: gate.clone(),
             state: Mutex::new(State {

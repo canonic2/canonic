@@ -168,8 +168,8 @@ fn auth_handover_independent_releases_foreign_listener_receives_no_probe_or_requ
     control(&h, &source, "auth_handover_prepare", selection(&h, id));
     wait_checkpoint(&h, id, "prepared");
     let root = Root::explicit(h.user_dir().join("run/t")).unwrap();
-    let wire = canonic_process_kit::endpoint::connect(&root, true, WAIT).unwrap();
-    kill(canonic_process_kit::endpoint::peer_pid(&wire).unwrap());
+    let wire = canonic_supervisor_kit::endpoint::connect(&root, true, WAIT).unwrap();
+    kill(canonic_supervisor_kit::endpoint::peer_pid(&wire).unwrap());
     drop(wire);
     let until = Instant::now() + WAIT;
     let squatter = loop {
@@ -222,7 +222,10 @@ fn auth_handover_independent_releases_drain_preempts_preparation_but_cannot_cros
         );
         fs::remove_file(h.user_dir().join("run/auth-fault.json")).unwrap();
         if stage == "fenced" {
-            assert!(matches!(reply, Err(canonic_process_kit::Error::Draining)));
+            assert!(matches!(
+                reply,
+                Err(canonic_supervisor_kit::Error::Draining)
+            ));
         } else {
             assert!(reply.unwrap().code.is_none());
         }
@@ -321,8 +324,8 @@ fn auth_handover_independent_releases_candidate_loss_before_commit_preserves_sou
         control(&h, &source, "auth_handover_prepare", selection(&h, &id));
         wait_checkpoint(&h, &id, stage);
         let candidate = Root::explicit(h.user_dir().join("run/c")).unwrap();
-        let wire = canonic_process_kit::endpoint::connect(&candidate, true, WAIT).unwrap();
-        kill(canonic_process_kit::endpoint::peer_pid(&wire).unwrap());
+        let wire = canonic_supervisor_kit::endpoint::connect(&candidate, true, WAIT).unwrap();
+        kill(canonic_supervisor_kit::endpoint::peer_pid(&wire).unwrap());
         drop(wire);
         fs::remove_file(h.user_dir().join("run/auth-fault.json")).unwrap();
         let until = Instant::now() + WAIT;

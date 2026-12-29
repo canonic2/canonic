@@ -145,7 +145,7 @@ mod owner {
         }
 
         pub(crate) fn control_identity(&self) -> Result<Value> {
-            use canonic_process_kit::core::State;
+            use canonic_supervisor_kit::core::State;
             let handover = crate::workspaces::manager::handover::succession::status(self, true)?;
             let store = lock(&self.store)?;
             let lifetime = self.pins.admission().snapshot();
@@ -252,8 +252,8 @@ mod owner {
             let requests = lifetime.work + lifetime.observers;
             let draining = matches!(
                 lifetime.state,
-                canonic_process_kit::core::State::Draining
-                    | canonic_process_kit::core::State::Exiting
+                canonic_supervisor_kit::core::State::Draining
+                    | canonic_supervisor_kit::core::State::Exiting
             );
             let workers = json!({"requests":requests,"recoveries":lock(&self.runtime_recoveries)?.len(),"execution_workers":lock(&self.execution_workers)?.len(),"node_workers":lock(&self.execution_node_workers)?.len(),"foreground_owners":lock(&self.execution_owners)?.len()});
             let stamp = process::digest(&(&self.manager_id, state.sequence, &records, &workers))?;

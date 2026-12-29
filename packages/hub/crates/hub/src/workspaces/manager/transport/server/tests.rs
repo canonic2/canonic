@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::workspaces::model::id;
-use canonic_process_kit::{client, frame, protocol::Reply};
+use canonic_supervisor_kit::{client, frame, protocol::Reply};
 use std::{fs, time::Instant};
 
 /// A manager's lease, identity and engine for `root`, ready to serve.
@@ -34,7 +34,7 @@ fn ready(root: &Path) {
     }
 }
 
-fn call(root: &Path, protocol: u32, action: Action) -> canonic_process_kit::Result<Reply> {
+fn call(root: &Path, protocol: u32, action: Action) -> canonic_supervisor_kit::Result<Reply> {
     client::call(
         &runtime_root(root).unwrap(),
         &Request {

@@ -215,7 +215,7 @@ fn run(feed: &Feed, listener: &Listener, closed: &UnixStream, task: &mut Option<
         }
         match listener.socket.accept() {
             Ok((stream, _)) => {
-                if canonic_process_kit::endpoint::check_peer(&stream).is_ok() {
+                if canonic_supervisor_kit::endpoint::check_peer(&stream).is_ok() {
                     let _ = answer(feed, &stream);
                 }
             }

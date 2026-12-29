@@ -126,7 +126,7 @@ impl Handler for Credentials {
             op => panic!("unexpected fixture operation: {op}"),
         };
         Ok(Handoff::new(Value::Null, move |connection| {
-            canonic_process_kit::frame::write_json(
+            canonic_supervisor_kit::frame::write_json(
                 &mut connection.stream(),
                 &reply,
                 super::super::super::access::FRAME,

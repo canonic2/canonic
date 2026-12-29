@@ -78,7 +78,7 @@ pub struct Export {
 
 fn private_export_directory(directory: &Path) -> Result<(), Error> {
     #[cfg(windows)]
-    let result = canonic_process_kit::endpoint::check_private_directory(directory);
+    let result = canonic_supervisor_kit::endpoint::check_private_directory(directory);
     #[cfg(not(windows))]
     let result = crate::artifacts::check_private_directory(directory);
     result.map_err(|_| Error::from("HAR_PRIVATE_FILE_REQUIRED"))

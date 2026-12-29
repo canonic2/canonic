@@ -5,7 +5,7 @@
 //! 1 at stderr: code that prints, and children that inherit the standard
 //! streams, can neither consume protocol input nor corrupt protocol output,
 //! and prompts find no terminal. Windows with `worker-process` also redirects
-//! native and CRT standard streams through Process Kit. Without that feature,
+//! native and CRT standard streams through Supervisor Kit. Without that feature,
 //! Windows returns private copies but leaves the standard handles in place.
 
 use std::{fs::File, io};
@@ -63,7 +63,7 @@ pub fn protect() -> io::Result<Protocol> {
 /// Returns native duplication or redirection failures before serving.
 #[cfg(all(windows, feature = "worker-process"))]
 pub fn protect() -> io::Result<Protocol> {
-    let (input, output) = canonic_process_kit::launch::protect_stdio()?;
+    let (input, output) = canonic_supervisor_kit::launch::protect_stdio()?;
     Ok(Protocol { input, output })
 }
 

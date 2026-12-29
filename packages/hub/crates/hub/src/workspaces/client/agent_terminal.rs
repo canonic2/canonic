@@ -1834,7 +1834,7 @@ fn serve_operator(
             }
             match listener.accept() {
                 Ok((stream, _)) => {
-                    if canonic_process_kit::endpoint::check_peer(&stream).is_err() {
+                    if canonic_supervisor_kit::endpoint::check_peer(&stream).is_err() {
                         continue;
                     }
                     // Attachments and deliveries run on their own threads, so
@@ -1919,7 +1919,7 @@ fn connect_operator(path: &Path, missing: &str) -> Result<UnixStream> {
             }
         }
     };
-    canonic_process_kit::endpoint::check_peer(&stream)
+    canonic_supervisor_kit::endpoint::check_peer(&stream)
         .map_err(|_| Error::new("terminal_peer", "could not verify the terminal owner"))?;
     Ok(stream)
 }

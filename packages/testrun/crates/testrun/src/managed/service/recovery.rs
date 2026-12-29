@@ -8,7 +8,7 @@ use crate::{
     error::{Error, Result},
     managed::{Caller, storage},
 };
-use canonic_process_kit::core::Hold;
+use canonic_supervisor_kit::core::Hold;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
