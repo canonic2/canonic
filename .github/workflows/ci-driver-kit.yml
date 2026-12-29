@@ -14,7 +14,7 @@ on:
       - 'LICENSE'
       - 'packages/driver-kit/**'
       - 'packages/mcp-kit/**'
-      - 'packages/process-kit/**'
+      - 'packages/supervisor-kit/**'
   workflow_dispatch:
 
 permissions:
