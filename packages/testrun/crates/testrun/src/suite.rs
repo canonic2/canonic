@@ -812,6 +812,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn secrets_never_reach_results_or_snapshots() {
+        // Neither line can occur in a random hexadecimal goal ID in the transcript.
+        const KEY: &str = "xy1\nzw2";
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let path = root.join("secret.md");
@@ -829,7 +831,7 @@ mod tests {
                 &[],
                 &[
                     ("TESTRUN_SECRET_TOKEN", "hunter2"),
-                    ("TESTRUN_SECRET_KEY", "ab1\ncd2"),
+                    ("TESTRUN_SECRET_KEY", KEY),
                 ],
             )),
         };
@@ -864,7 +866,7 @@ mod tests {
         .await;
         let diff = failed.failure.unwrap().diff.unwrap();
         assert!(diff.contains("[SECRET]"), "{diff}");
-        assert!(!diff.contains("ab1") && !diff.contains("cd2"), "{diff}");
+        assert!(KEY.lines().all(|line| !diff.contains(line)), "{diff}");
         // An MCP exchange holds the secret as JSON, in the request and here
         // also in the reply.
         let failed = goal(
@@ -892,7 +894,7 @@ done
         ];
         for text in shown {
             assert!(text.contains("[SECRET]"), "{text}");
-            assert!(!text.contains("ab1") && !text.contains("cd2"), "{text}");
+            assert!(KEY.lines().all(|line| !text.contains(line)), "{text}");
         }
         goal("snapshot /bin/sh -c 'echo $TOKEN' ${{ secrets.token }}\n").await;
         let mut pending = Vec::new();

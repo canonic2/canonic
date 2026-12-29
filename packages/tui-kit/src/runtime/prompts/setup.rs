@@ -1,7 +1,76 @@
 //! Common MCP setup interaction labels and safe final confirmation.
 use super::{Host, Outcome, PickerPrompt};
-use crate::picker::Choice;
+use crate::{
+    output::{Role, paint_ink, sanitize},
+    picker::Choice,
+    text::wrapped_prose,
+    theme::{ColorMode, Presentation, Symbols},
+};
 use std::io;
+
+/// Format a completed review for a terminal before opening its confirmation.
+/// The first line names the task. Indented evidence stays under its parent.
+/// Callers retain the original text for JSON, pipes and confirmation forms.
+#[must_use]
+pub fn review(text: &str) -> String {
+    let width = crate::runtime::terminal_size().map_or(80, |(width, _)| width);
+    review_with(text, width, super::presentation())
+}
+
+/// Render the same inert review at a specific width and color profile.
+#[must_use]
+pub fn review_with(text: &str, width: u16, profile: Presentation) -> String {
+    if profile.colors == ColorMode::NoColor {
+        let mut plain = sanitize(text);
+        if !plain.ends_with('\n') {
+            plain.push('\n');
+        }
+        return plain;
+    }
+    let mut result = String::new();
+    let width = width.clamp(12, 120);
+    let bullet = if profile.symbols == Symbols::Ascii {
+        "- "
+    } else {
+        "• "
+    };
+    for (index, line) in sanitize(text).lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let nested = indent > 2;
+        let prefix = if index == 0 {
+            String::new()
+        } else if nested {
+            " ".repeat(indent.min(8))
+        } else {
+            Role::Accent.paint(profile, bullet)
+        };
+        let cells = if index == 0 {
+            0
+        } else if nested {
+            indent.min(8)
+        } else {
+            2
+        };
+        let room = width.saturating_sub(u16::try_from(cells).unwrap_or(0));
+        for (row, part) in wrapped_prose(&line[indent..], room).iter().enumerate() {
+            if row == 0 {
+                result.push_str(&prefix);
+            } else {
+                result.push_str(&" ".repeat(cells));
+            }
+            if index == 0 {
+                result.push_str(&paint_ink(profile.tokens().info, part, true));
+            } else {
+                result.push_str(part);
+            }
+            result.push('\n');
+        }
+    }
+    result
+}
 
 /// The operation selected before choosing agents. This conveys intent only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +87,7 @@ pub enum Action {
 pub fn action_prompt() -> io::Result<PickerPrompt<'static>> {
     PickerPrompt::single(
         "MCP integration action",
-        "",
+        "Review changes before saving.",
         vec![
             Choice::new("install", "Install or repair"),
             Choice::new("remove", "Remove owned registrations"),
@@ -37,11 +106,9 @@ pub fn agent_prompt(
     remove: bool,
 ) -> io::Result<PickerPrompt<'static>> {
     let context = if remove {
-        "Space marks agents to remove; Enter continues to the review. Unmarked agents keep their configuration."
-    } else if marked.is_empty() {
-        "Space marks agents to install or repair; Enter continues. Unmarked agents keep their configuration."
+        "Remove only this tool's entries from marked agents."
     } else {
-        "Existing setup or detected CLIs supply the preselection. Space marks agents to install or repair; Enter continues. Unmarked agents keep their configuration."
+        "Connect or repair marked agents. Leave the others unchanged."
     };
     PickerPrompt::multiple(
         "Select agents",
@@ -81,6 +148,13 @@ pub fn action() -> io::Result<Option<Action>> {
         }
         _ => None,
     })
+}
+
+/// Confirm a printed setup plan with the common safe default.
+/// # Errors
+/// Returns terminal acquisition, input, rendering and restoration failures.
+pub fn confirm_changes() -> io::Result<bool> {
+    confirm("Only the changes above will be saved.")
 }
 
 /// Confirm an already printed complete review, defaulting to Cancel. The

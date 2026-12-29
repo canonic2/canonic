@@ -3,6 +3,7 @@ use super::{open, presentation, suspend};
 use crate::{
     editor::{Editor, EditorView},
     event::{Event, KeyCode, KeyEventKind, KeyModifiers},
+    output::Role,
     permission_review::{self, PermissionReview},
     picker::{Choice, ChoicePicker, Filter, Intent, PickerView, SelectionMode},
     question_form::{self as form, AnswerValue, QuestionForm},
@@ -52,6 +53,7 @@ impl<'a> PickerPrompt<'a> {
     ) -> io::Result<Self> {
         let mut picker = ChoicePicker::new(choices, default, SelectionMode::Single, Filter::Auto)
             .map_err(io::Error::other)?;
+        picker.guided(Role::Muted);
         if !picker.highlight(default) {
             picker.highlight(None);
         }
@@ -87,6 +89,7 @@ impl<'a> PickerPrompt<'a> {
         }
         let mut picker = ChoicePicker::new(choices, None, SelectionMode::Multiple, Filter::Auto)
             .map_err(io::Error::other)?;
+        picker.guided(Role::Muted);
         picker.set_selection_limits(minimum, None);
         picker.set_marked(marked);
         Ok(Self {
@@ -97,6 +100,13 @@ impl<'a> PickerPrompt<'a> {
             empty,
             mode: SelectionMode::Multiple,
         })
+    }
+    /// Assign a semantic role to the explanation, independently of the default choice.
+    /// Keep the meaning in the text for terminals without color.
+    #[must_use]
+    pub fn context_role(mut self, role: Role) -> Self {
+        self.picker.guided(role);
+        self
     }
     /// Name Escape as back when an earlier step exists. Results still distinguish
     /// Escape from interruption; the consumer chooses its first-step behavior.
@@ -136,10 +146,7 @@ impl<'a> PickerPrompt<'a> {
             height: area.height - u16::from(self.mode == SelectionMode::Multiple),
             ..area
         };
-        let mut view = self.view(profile);
-        if list.height < 8 {
-            view.context = "";
-        }
+        let view = self.view(profile);
         let used = self.picker.render(frame, list, view, true);
         if let Some(notice) = self.picker.notice() {
             frame.render_widget(

@@ -272,6 +272,22 @@ impl Presentation {
             .add_modifier(Modifier::BOLD)
             .remove_modifier(Modifier::DIM | Modifier::REVERSED)
     }
+    /// The current question stays distinct from the answer and keyboard hints.
+    pub(crate) fn prompt_heading(self) -> Style {
+        let color = match (self.colors, self.theme) {
+            (ColorMode::NoColor, _) => return self.heading(),
+            (ColorMode::Ansi16, _) => Color::Magenta,
+            (ColorMode::Ansi256, Theme::Dark) => Color::Indexed(212),
+            (ColorMode::Ansi256, Theme::Light) => Color::Indexed(125),
+            (ColorMode::TrueColor, Theme::Dark) => Color::Rgb(255, 153, 214),
+            (ColorMode::TrueColor, Theme::Light) => Color::Rgb(150, 32, 100),
+        };
+        self.heading().fg(color)
+    }
+
+    pub(crate) fn shortcut(self) -> Style {
+        self.heading().patch(self.info())
+    }
     /// Focused heading; reverse emphasis in no-color mode.
     #[must_use]
     pub fn focus(self) -> Style {

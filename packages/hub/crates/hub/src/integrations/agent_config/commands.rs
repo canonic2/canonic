@@ -59,11 +59,13 @@ pub(super) fn confirm(title: &str, review: &Value, json: bool) -> Result<()> {
         ));
     }
     let mut out = io::stdout().lock();
-    writeln!(out, "{}", summary::human(review)).map_err(|e| Error::Other(e.into()))?;
+    let summary =
+        canonic_tui_kit::runtime::prompts::setup::review(&summary::terminal_review(review));
+    write!(out, "{summary}").map_err(|e| Error::Other(e.into()))?;
     drop(out);
     let answer = canonic_tui_kit::runtime::prompts::choose_choices(
         title,
-        "Set up this project and its agent integrations. Use --dry-run --details to inspect configuration.",
+        "Use --dry-run --details to inspect the full plan.",
         vec![
             canonic_tui_kit::picker::Choice::new("cancel", "Cancel"),
             canonic_tui_kit::picker::Choice::new("apply", "Apply reviewed changes"),
@@ -436,10 +438,7 @@ fn pick(root: &Root, marked: &[String]) -> Result<Vec<String>> {
     let marked: Vec<&str> = marked.iter().map(String::as_str).collect();
     canonic_tui_kit::runtime::prompts::choose_many(
         "Choose your agents",
-        &format!(
-            "Space marks the agents you use; Enter continues to the review of {}.",
-            root.path.display()
-        ),
+        &format!("Connect the marked agents to {}.", root.path.display()),
         choices,
         &marked,
         1,
@@ -532,6 +531,10 @@ impl Publication {
 
     /// Apply after the person confirmed this exact review.
     pub(crate) fn apply(self, environment: &Environment) -> Result<Value> {
+        self.apply_with_terminal(environment, false)
+    }
+
+    fn apply_with_terminal(self, environment: &Environment, terminal: bool) -> Result<Value> {
         let mut changed = self.changes();
         let created = self.marker.as_ref().map(init::Plan::review);
         self.plan
@@ -542,35 +545,36 @@ impl Publication {
         if let Some(marker) = &self.marker {
             marker.apply()?;
         }
-        let onboarding = match &self.onboarding {
-            Some(plan) => Some((plan.root(), plan.apply()?)),
-            None => None,
-        };
+        let onboarding = self
+            .onboarding
+            .as_ref()
+            .map(onboarding::Plan::apply)
+            .transpose()?;
         let mut result = self.plan.apply(environment)?;
+        if let Some(onboarding) = onboarding {
+            result["onboarding"] = onboarding;
+        }
         // Before Shield's setup, so a handover to Shield withdraws Hub's
         // entries first and Shield never mistakes them for the user's.
-        let mut access_changed = false;
         if result["scope"] == "project"
             && let Some(root) = result["root"].as_str().map(std::path::PathBuf::from)
         {
             let report = super::directory_access::reconcile_checkout(&root);
-            access_changed = !report.changed.is_empty();
+            changed |= !report.changed.is_empty();
             if let Some(access) = super::directory_access::view(&report) {
                 result["directory_access"] = access;
             }
-        }
-        if let Some((root, onboarding)) = onboarding {
-            result["onboarding"] = onboarding;
-            // Hub's entries, including Shield's hooks, are now in place.
-            if let Some((report, repaired)) =
-                crate::integrations::shield::after_publication(root, changed || access_changed)
+            // People can target Shield explicitly without onboarding the project.
+            let selected = summary::strings(&result["selected_servers"]).any(|s| s == "shield");
+            if (self.onboarding.is_some() || terminal && selected)
+                && let Some((report, repaired)) =
+                    crate::integrations::shield::after_publication(&root, changed, terminal)
             {
                 changed |= repaired;
-                result["shield"] = report.view(root);
+                result["shield"] = report.view(&root);
             }
         }
-        // Directory access changes agent settings too, so it counts.
-        result["changed"] = json!(changed || access_changed);
+        result["changed"] = json!(changed);
         if let Some(created) = created {
             result["creates"] = created;
         }
@@ -1000,7 +1004,7 @@ pub(super) fn setup(cli: &Cli, args: &SetupArgs) -> Result<Value> {
         };
         confirm(question, &review, cli.json)?;
     }
-    let result = publication.apply(&environment)?;
+    let result = publication.apply_with_terminal(&environment, terminal)?;
     Ok(report(result))
 }
 

@@ -33,6 +33,34 @@ relative `--project .` launcher, Shield uses its parent when `.agents` is not
 itself a Shield project root, and refuses fail-closed if both `.agents` and its
 parent contain Shield project roots.
 
+## Start Antigravity with plain agy
+
+After the project hooks are installed, interactive `shield setup` and
+`shield mcp setup` can offer a separate **Antigravity CLI startup for all
+projects** choice. In a Hub project, interactive `hub setup` opens the
+same Shield review, even when the hooks are already up to date.
+Choose **Save for all projects** once. Then start
+`agy` as usual. Look for `accept-edits` in the status bar.
+
+This changes two personal defaults in
+`~/.gemini/antigravity-cli/settings.json`. It sets `agentMode` to
+`accept-edits` and `enableTerminalSandbox` to `true`. Antigravity accepts
+workspace edits automatically and uses ordinary command prompts that
+Shield can answer. This skips [auto mode's extra command review](#when-antigravitys-auto-mode-still-asks).
+Existing command rules stay in place. Each project's hook still decides
+according to that project's own Shield policy.
+
+These defaults also apply in folders **without Shield**, where Antigravity
+may ask about more commands. **Keep current settings** is selected by
+default. Removing Shield from a project leaves the personal preference
+alone. To change it, open `/config` in Antigravity and adjust **Agent
+Mode** and **Sandbox Mode**.
+
+Setup skips this offer if the settings already match, if you selected
+default or plan mode explicitly, or if you use a nonstandard **Tool
+Permission**. The offer requires a terminal and working project hooks.
+MCP tools and dry runs never change your personal settings.
+
 ## Request coverage
 
 Both integrations check mapped shell commands, file reads and writes, searches
@@ -148,44 +176,30 @@ asks when it judges the command risky or irreversible, such as `gate push` or
 If Shield's history shows Allow for the same command, a second Shield
 rule won't change that review.
 
-To let Shield answer the ordinary prompt, start Antigravity in its
-`default` mode with the terminal sandbox enabled. Use the same settings
-when resuming a conversation. Replace `ID` with the conversation ID.
+The [personal startup preference](#start-antigravity-with-plain-agy)
+keeps automatic workspace edits. To review workspace edits too, choose
+`default` in Antigravity's [Agent Mode setting](https://antigravity.google/docs/cli/modes/)
+and keep Sandbox Mode on. Both choices skip auto mode's extra command
+review. If a Shield rule allows all forms of `git push`, a force push can
+run without confirmation. Use a narrow Allow or an explicit Ask for
+commands you want to confirm.
 
-```sh
-agy --settings '{"agentMode":"","enableTerminalSandbox":true}'
-agy --settings '{"agentMode":"","enableTerminalSandbox":true}' --conversation ID
-```
+On macOS with Antigravity CLI 1.6.4, a push approved by Shield ran without
+another prompt in fresh and resumed `accept-edits` sessions. Shield Ask
+and native Ask still prompted. Either source of Deny blocked the command.
+Antigravity can still ask about a call Shield leaves to it.
 
-These [session settings](https://antigravity.google/docs/settings/?tab=cli)
-apply only to that launch. On macOS with Antigravity CLI 1.6.4, commands
-approved by Shield ran without a second prompt in fresh and resumed
-conversations. Explicit native Ask and Deny rules still applied. Antigravity
-can ask about commands Shield leaves to it.
+If you stay in auto mode, a matching [native command rule](https://antigravity.google/docs/permissions/)
+can settle that review. Check its scope before saving it. Global rules
+in `~/.gemini/antigravity-cli/settings.json` apply to every project.
+Antigravity's default CLI project can also span several folders,
+including ones without Shield. Shield leaves those lists unchanged.
 
-Default mode skips auto mode's extra risk review. If a Shield rule allows
-all forms of `git push`, a force push can run without confirmation. Use a
-narrow Allow or an explicit Ask for commands you want to confirm.
-
-If you prefer to stay in auto mode, you can allow a command prefix in
-your global `~/.gemini/antigravity-cli/settings.json`:
-
-```json
-{
-  "permissions": {
-    "allow": ["command(gate push)"]
-  }
-}
-```
-
-On macOS and Linux, the rule covers commands that start with those words, inside
-and outside the sandbox. In Windows shells a rule must match the whole command
-line, so use a pattern such as `command(regex:gate push( .*)?)`. A
-`permissions.ask` rule that matches the command takes precedence.
-
-The rule applies to every project on your machine, including projects without
-Shield. Where Shield is set up, its Ask and Deny decisions still apply.
-[Google permissions reference](https://antigravity.google/docs/permissions/)
+On macOS and Linux, a prefix such as `command(git push)` covers
+additional arguments, including `--force`, both inside and outside
+the sandbox. In PowerShell and Command Prompt, match the whole command
+line or use a `regex:` rule. Explicit Deny and Ask take precedence over
+a matching Allow.
 
 ## Compare the two agents
 

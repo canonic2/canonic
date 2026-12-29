@@ -7,7 +7,7 @@ $ shield mcp setup --agent claude
 Tool permissions → 56 of 57 marked
 Shield review for [PROJECT] (project scope)
 
-set up agent integrations.
+Set up agent integrations.
 Claude Code — unchanged · hooks PostToolUse, PostToolUseFailure, PreToolUse, SessionEnd, Stop
 Shield executable [SHIELD].
 Review and confirm → Apply change

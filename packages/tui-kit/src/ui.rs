@@ -68,12 +68,28 @@ pub(crate) fn cursor(p: Presentation, active: bool) -> Span<'static> {
 
 /// Emphasize key names without changing the wording or measured cell widths.
 pub(crate) fn hints(text: &str, p: Presentation) -> Line<'static> {
+    key_hints(text, p, false)
+}
+
+pub(crate) fn key_hints(text: &str, p: Presentation, guided: bool) -> Line<'static> {
     let mut spans = Vec::new();
     let mut first = true;
     for pair in text.split_inclusive(['·', '|']) {
         let word = pair.split_whitespace().next().unwrap_or_default();
         if pair.contains(" more") {
             spans.push(Span::styled(pair.to_owned(), p.muted()));
+            continue;
+        }
+        let shortcut = pair.trim_end_matches(['·', '|']).trim();
+        if guided
+            && !shortcut.is_empty()
+            && shortcut
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || matches!(ch, ' ' | '-' | '–'))
+        {
+            let end = pair.len() - pair.trim_start().len() + shortcut.len();
+            spans.push(Span::styled(pair[..end].to_owned(), p.shortcut()));
+            spans.push(Span::styled(pair[end..].to_owned(), p.muted()));
             continue;
         }
         if !matches!(
@@ -105,7 +121,9 @@ pub(crate) fn hints(text: &str, p: Presentation) -> Line<'static> {
             continue;
         }
         let indent = pair.len() - pair.trim_start().len();
-        let ink = if first {
+        let ink = if guided {
+            p.shortcut()
+        } else if first {
             first = false;
             p.accent().add_modifier(ratatui::style::Modifier::BOLD)
         } else {

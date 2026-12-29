@@ -200,7 +200,8 @@ pub fn run(context: &Context, options: Options, machine: bool) -> Result<Value> 
     }
     if !kit_options.yes && changed {
         let mut output = io::stdout().lock();
-        writeln!(output, "{}", human(&plan.brief(false)))?;
+        let review = canonic_tui_kit::runtime::prompts::setup::review(&human(&plan.brief(false)));
+        write!(output, "{review}")?;
         for (agent, approved) in plan.inner.approvals() {
             if !approved.is_empty() {
                 writeln!(
@@ -211,9 +212,7 @@ pub fn run(context: &Context, options: Options, machine: bool) -> Result<Value> 
             }
         }
         drop(output);
-        if !canonic_tui_kit::runtime::prompts::setup::confirm(
-            "Configure Hub's MCP registration. Use --dry-run --details to inspect configuration.",
-        )? {
+        if !canonic_tui_kit::runtime::prompts::setup::confirm_changes()? {
             return Ok(json!({"cancelled_by_user": true}));
         }
     }

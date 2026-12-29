@@ -88,9 +88,9 @@ pub(super) fn setup_choices(
 ) -> Result<Vec<canonic_tui_kit::picker::Choice>, Error> {
     let registration = super::registration(meta)?;
     let mut choices: Vec<_> = rows(
-        |_| "Hub publishes Shield hooks, MCP and permissions to each developer's agents",
-        "Manage project hooks, Shield MCP and permission settings together",
-        "Manage Shield MCP server only (no native hooks)",
+        |_| "Hooks, MCP and permissions via Hub",
+        "Hooks, MCP and permissions",
+        "MCP only, no hooks",
         !remove,
     )
     .into_iter()
@@ -102,12 +102,8 @@ pub(super) fn setup_choices(
         });
         let mut choice = canonic_tui_kit::picker::Choice::new(id, label);
         choice.detail = format!(
-            "{}; {detail}",
-            if configured {
-                "configured; ownership checked on review"
-            } else {
-                "not registered"
-            }
+            "{} - {detail}",
+            if configured { "Configured" } else { "New" }
         );
         if let Some(host) = host.filter(|_| !remove) {
             if !super::host_definition::configured(host, root) {
@@ -185,15 +181,15 @@ fn permissions(
         .collect();
     let saved = tool_permissions(meta, reset)?;
     let source = if saved.is_some() {
-        "Saved selection. Use --reset-tool-permissions to restore current defaults."
+        "Saved selection"
     } else {
-        "Current defaults: every tool except policy_apply is marked."
+        "Default selection"
     };
     let approved = saved.unwrap_or_else(review::mcp::default_approved);
     let marked: Vec<&str> = approved.iter().map(String::as_str).collect();
     tty.choose_many_step(
         "Tool permissions",
-        &format!("{source} Marked tools run without asking; unmarked tools ask each time. Applying a policy change always asks for your approval."),
+        &format!("{source}\nMarked tools skip host prompts. Others ask each time.\nPolicy changes always need approval."),
         &rows,
         &marked,
         "Every tool asks",
@@ -335,7 +331,7 @@ fn onboarding_answers(
                 let marked: Vec<&str> = agents.iter().map(String::as_str).collect();
                 match tty.choose_many_step(
                     "Agent integrations",
-                    "Hub is preselected in a Hub project, otherwise detected CLIs. Select agents. Enter with nothing selected: Skip for now. You can configure agents later with shield mcp setup.",
+                    "Leave all unmarked to skip.\nConnect later with shield mcp setup.",
                     &rows,
                     &marked,
                     "Skip for now",

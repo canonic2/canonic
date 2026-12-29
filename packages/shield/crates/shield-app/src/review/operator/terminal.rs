@@ -7,6 +7,7 @@ use std::{
     io::{IsTerminal, Write},
 };
 
+mod confirmation;
 mod inline;
 
 pub(super) use canonic_tui_kit::runtime::prompts::{Check, Question, Reply};
@@ -46,36 +47,43 @@ impl Terminal {
     ) -> Result<Step<Vec<String>>, Error> {
         inline::agents(self.host(16)?, choices, marked, remove, back)
     }
+    pub(super) fn setup_review(&mut self, summary: &str) -> Result<(), Error> {
+        let text = canonic_tui_kit::runtime::prompts::setup::review(summary);
+        write!(self.output, "{text}")?;
+        Ok(())
+    }
     pub(super) fn confirm_admin(&mut self, value: &Value, project: &str) -> Result<(), Error> {
         use super::presentation::admin::{exact_details, review};
         let (summary, requires_details) = review(value, project).terminal();
-        write!(self.output, "{summary}")?;
-        let cancel = ("cancel", "Cancel", "Leave this change unapplied");
-        let apply = ("apply", "Apply change", "Confirm the reviewed scope");
-        let details = (
-            "details",
-            "Inspect details",
-            "Show the exact captured settings, including private values",
-        );
-        let title = "Review and confirm";
-        let prompt = "Apply the captured change?";
-        let action = if requires_details {
-            self.choose(
-                title,
-                "Inspect the captured details before applying.",
-                &[cancel, details],
-                "cancel",
-            )?
+        if matches!(
+            value["operation"].as_str(),
+            Some(
+                "initialize project"
+                    | "reconcile project"
+                    | "set up agent integrations"
+                    | "remove Shield integrations"
+                    | "keep integrations"
+            )
+        ) {
+            self.setup_review(&summary)?;
         } else {
-            self.choose(title, prompt, &[cancel, apply, details], "cancel")?
+            write!(self.output, "{summary}")?;
+        }
+        let stage = if requires_details {
+            confirmation::Stage::InspectFirst
+        } else {
+            confirmation::Stage::Review
         };
+        let prompt = confirmation::prompt(stage)?;
+        let action = inline::pick_one(self.host(12)?, prompt)?.or_cancel()?;
         let action = if action == "details" {
             writeln!(
                 self.output,
                 "\nExact details for the captured change\n{}\n",
                 exact_details(value)?
             )?;
-            self.choose(title, prompt, &[cancel, apply], "cancel")?
+            let prompt = confirmation::prompt(confirmation::Stage::Inspected)?;
+            inline::pick_one(self.host(12)?, prompt)?.or_cancel()?
         } else {
             action
         };

@@ -5,7 +5,7 @@ mod view;
 
 use super::model::{self, Match};
 use super::model::{Choice, DuplicateId, Filter, SelectionMode, Status};
-use crate::{editor::Editor, event::Event};
+use crate::{editor::Editor, event::Event, output::Role};
 use ratatui::{Frame, layout::Rect};
 use std::collections::HashSet;
 pub use view::PickerView;
@@ -38,6 +38,7 @@ pub struct ChoicePicker {
     offset: usize,
     viewport: usize,
     opened_height: Option<u16>,
+    guidance: Option<Role>,
     minimum: usize,
     maximum: Option<usize>,
     inspect: bool,
@@ -77,11 +78,18 @@ impl ChoicePicker {
             offset: 0,
             viewport: 1,
             opened_height: None,
+            guidance: None,
             minimum: 0,
             maximum: None,
             inspect: false,
             notice: None,
         })
+    }
+
+    /// Inline prompts reserve room for the question and key hints. Embedded
+    /// pickers retain their host's more compact geometry.
+    pub(crate) fn guided(&mut self, role: Role) {
+        self.guidance = Some(role);
     }
 
     /// Current highlighted stable identity; this is not a confirmation.

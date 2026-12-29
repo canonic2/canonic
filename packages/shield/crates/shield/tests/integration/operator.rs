@@ -362,6 +362,23 @@ fn guided(root: &TempDir, args: &[&str], answers: &str) -> Value {
 
 #[cfg(unix)]
 fn guided_binary(root: &TempDir, args: &[&str], answers: &str, binary: &std::path::Path) -> Value {
+    guided_in_home(
+        root,
+        args,
+        answers,
+        binary,
+        &super::fixture_home(root.path()),
+    )
+}
+
+#[cfg(unix)]
+fn guided_in_home(
+    root: &TempDir,
+    args: &[&str],
+    answers: &str,
+    binary: &std::path::Path,
+    home: &std::path::Path,
+) -> Value {
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/operator_prompts.py"
@@ -390,8 +407,8 @@ fn guided_binary(root: &TempDir, args: &[&str], answers: &str, binary: &std::pat
         .arg(json!(args).to_string())
         .arg(answers)
         .arg("operator")
-        .env("HOME", super::fixture_home(root.path()))
-        .env("LOCALAPPDATA", super::fixture_home(root.path()))
+        .env("HOME", home)
+        .env("LOCALAPPDATA", home)
         .env("TERM", "xterm-256color")
         .env("NO_COLOR", "1")
         .output()
@@ -2187,6 +2204,48 @@ fn mcp_setup_dry_run_reviews_without_writing() {
     assert_eq!(std::fs::read(&state).expect("state"), before);
     assert!(!root.path().join(".codex").exists());
     assert!(!root.path().join(".mcp.json").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn agy_startup_is_a_separate_personal_choice_after_project_setup() {
+    let root = TempDir::new().expect("project");
+    let hooks = root.child(".agents/hooks.json");
+    let other = json!({"acme": {"enabled": true, "PreToolUse": [{
+        "matcher": "*", "hooks": [{"type": "command", "command": "acme check"}]
+    }]}});
+    hooks.write_str(&other.to_string()).unwrap();
+    let read_hooks =
+        || serde_json::from_slice::<Value>(&std::fs::read(hooks.path()).unwrap()).unwrap();
+    let home = TempDir::new().expect("personal home");
+    let home = home.path().canonicalize().unwrap();
+    let settings = home.join(".gemini/antigravity-cli/settings.json");
+    let run = |args: &[&str], answers: &str| {
+        let result = guided_in_home(
+            &root,
+            args,
+            answers,
+            assert_cmd::cargo::cargo_bin!("shield"),
+            &home,
+        );
+        assert_eq!(result["code"], 0, "{result}");
+    };
+    let setup = ["setup", "--agent", "agy"];
+    run(&setup, "yes\nno\n");
+    assert!(read_hooks().get("shield-project-enforcement").is_some());
+    assert!(!settings.exists());
+    run(&["setup", "--agent", "agy", "--dry-run"], "");
+    assert!(!settings.exists());
+    run(&setup, "yes\n");
+    let saved = std::fs::read(&settings).expect("approved user preference");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap(),
+        json!({"agentMode":"accept-edits","enableTerminalSandbox":true})
+    );
+    run(&setup, "");
+    run(&["setup", "--agent", "agy", "--remove"], "yes\n");
+    assert_eq!(read_hooks(), other);
+    assert_eq!(std::fs::read(settings).unwrap(), saved);
 }
 
 #[test]

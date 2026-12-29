@@ -134,7 +134,8 @@ pub(super) fn run(options: Options, machine: bool) -> Result<()> {
     super::presentation::print_result(result, machine, "Testrun initialized")
 }
 fn show_plan(review: &serde_json::Value) -> Result<()> {
-    use super::presentation::line;
+    use std::io::Write;
+    let mut lines = vec![String::from("Testrun project configuration")];
     for (name, project) in review["configuration"]["projects"].as_object().unwrap() {
         let profiles = project["profiles"].as_object().unwrap();
         let summary = profiles
@@ -142,27 +143,29 @@ fn show_plan(review: &serde_json::Value) -> Result<()> {
             .map(|(profile, spec)| format!("{profile} ({})", spec["target_kind"].as_str().unwrap()))
             .collect::<Vec<_>>()
             .join(", ");
-        line(&format!(
+        lines.push(format!(
             "{name} · {} · {}  {summary}",
             project["root"], project["kind"]
-        ))?;
+        ));
         for spec in profiles.values() {
             if let Some(build) = spec.get("build") {
-                line(&format!("  {} build · {build}", spec["platform"]))?;
+                lines.push(format!("    {} build · {build}", spec["platform"]));
             }
         }
     }
     for warning in review["warnings"].as_array().unwrap() {
-        line(&format!("Warning · {warning}"))?;
+        lines.push(format!("Warning · {warning}"));
     }
     if review["truncated"] == true {
-        line("Scan incomplete. Only selected projects will be included.")?;
+        lines.push("Scan incomplete. Only selected projects will be included.".into());
     }
     let writes = &review["writes"];
-    line(&format!(
+    lines.push(format!(
         "Create {} and ignore {} in {}.",
         writes[0]["path"], writes[1]["entry"], writes[1]["path"]
-    ))
+    ));
+    let summary = prompts::setup::review(&lines.join("\n"));
+    write!(io::stdout().lock(), "{summary}").map_err(super::presentation::output_error)
 }
 fn prompt<T>(result: io::Result<T>) -> Result<T> {
     result.map_err(|error|Error::new("HOST_IO","Project wizard could not display its prompt").details(json!({"cause":error.to_string(),"nextAction":"Use --dry-run --json, then explicit --path/--kind/--platform and --yes"})))
@@ -205,7 +208,7 @@ fn select(discovery: &model::Discovery) -> Result<Vec<model::Candidate>> {
         .collect();
     let ids = prompt(prompts::choose_many(
         "Select application projects",
-        "Review the suggested projects.",
+        "Include marked projects in this configuration.",
         choices,
         &marked,
         1,
@@ -262,7 +265,15 @@ fn select(discovery: &model::Discovery) -> Result<Vec<model::Candidate>> {
             .chain([Choice::new("@custom", "Another platform")])
             .collect();
         let marked: Vec<_> = candidate.platforms.iter().map(String::as_str).collect();
-        let platforms=prompt(prompts::choose_many(&format!("Platforms: {}",candidate.path),"Create starter profiles, or leave empty to configure profiles later. Builds and drivers are configured separately.",choices,&marked,0,"skip profiles"))?.ok_or_else(cancelled)?;
+        let platforms = prompt(prompts::choose_many(
+            &format!("Platforms: {}", candidate.path),
+            "Choose starter profiles. You can add profiles, builds and drivers later.",
+            choices,
+            &marked,
+            0,
+            "skip profiles",
+        ))?
+        .ok_or_else(cancelled)?;
         candidate.platforms = platforms
             .into_iter()
             .map(|platform| {

@@ -4,7 +4,7 @@ use super::{ChoicePicker, SelectionMode, Status};
 use crate::{
     editor::EditorView,
     picker::model::Match,
-    text::{clean, wrapped},
+    text::{clean, wrapped, wrapped_prose},
     theme::{
         Presentation,
         tokens::spacing::{CURSOR_CONTEXT, INDENT, PICKER_DETAIL, PICKER_GAP, PICKER_HEIGHT},
@@ -81,16 +81,25 @@ impl ChoicePicker {
     /// filtering. Rendering still clamps this to the supplied area.
     #[must_use]
     pub fn height(&self, width: u16, view: PickerView<'_>) -> u16 {
-        let context_rows = if view.context.is_empty() {
-            0
-        } else {
-            wrapped(&clean(view.context, 4096, true), width)
-                .len()
-                .min(3)
-        };
+        let context_rows = self.context_rows(view.context, width).len().min(6);
+        if self.guidance.is_some() {
+            return self.natural_height(context_rows).min(view.max_height);
+        }
         self.opened_height
             .unwrap_or_else(|| self.natural_height(context_rows))
             .min(view.max_height)
+    }
+    fn context_rows(&self, context: &str, width: u16) -> Vec<String> {
+        if context.is_empty() {
+            return Vec::new();
+        }
+        let text = clean(context, 4096, true);
+        if self.guidance.is_some() {
+            let width = width.saturating_sub(2);
+            wrapped_prose(&text, width)
+        } else {
+            wrapped(&text, width).into_iter().take(3).collect()
+        }
     }
     fn natural_height(&self, context_rows: usize) -> u16 {
         let (source_rows, _) = self
@@ -102,8 +111,11 @@ impl ChoicePicker {
                     c.group.as_str(),
                 )
             });
-        u16::try_from(2 + context_rows + usize::from(self.filtering()) + source_rows.max(1))
-            .unwrap_or(u16::MAX)
+        let padding = if self.guidance.is_some() { 2 } else { 0 };
+        u16::try_from(
+            2 + padding + context_rows + usize::from(self.filtering()) + source_rows.max(1),
+        )
+        .unwrap_or(u16::MAX)
     }
     pub(super) fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
@@ -126,17 +138,14 @@ impl ChoicePicker {
         focused: bool,
     ) -> Rect {
         let p = view.presentation;
-        let context: Vec<_> = if view.context.is_empty() {
-            Vec::new()
-        } else {
-            wrapped(&clean(view.context, 4096, true), area.width)
-                .into_iter()
-                .take(3)
-                .collect()
-        };
+        let mut context = self.context_rows(view.context, area.width);
         let rows = self.rows();
-        let natural = self.natural_height(context.len());
-        let desired = *self.opened_height.get_or_insert(natural);
+        let natural = self.natural_height(context.len().min(6));
+        let desired = if self.guidance.is_some() {
+            natural
+        } else {
+            *self.opened_height.get_or_insert(natural)
+        };
         let used = Rect::new(
             area.x,
             area.y,
@@ -149,28 +158,50 @@ impl ChoicePicker {
         }
         frame.render_widget(Block::default().style(p.base()), used);
         let footer_y = used.bottom() - 1;
+        let indent = if self.guidance.is_some() { 2 } else { 0 };
+        let filter = u16::from(self.filtering());
+        let room = used.height.saturating_sub(3 + filter);
+        let limit = usize::from(room.min(6));
+        if self.guidance.is_some() && context.len() > limit {
+            context.truncate(limit);
+            if let Some(last) = context.last_mut() {
+                *last = clip(last, usize::from(used.width.saturating_sub(indent + 3)), "");
+                last.push_str("...");
+            }
+        }
+        // Keep breathing room on short pages without displacing choices on long ones.
+        let gap = u16::from(self.guidance.is_some() && used.height >= natural);
         let mut y = used.y + 1;
+        let context_style = self
+            .guidance
+            .map_or_else(|| p.muted(), |role| role.style(p));
         for line in context {
             if y >= footer_y {
                 break;
             }
             frame.render_widget(
-                Paragraph::new(line).style(p.muted()),
-                Rect::new(used.x, y, used.width, 1),
+                Paragraph::new(line).style(context_style),
+                Rect::new(used.x + indent, y, used.width.saturating_sub(indent), 1),
             );
             y += 1;
         }
+        y += gap;
         if self.filtering() && y < footer_y {
-            let prefix = used.width.min(7);
+            let (label, placeholder, style) = if self.guidance.is_some() {
+                ("  Filter  ", "type a name", p.accent())
+            } else {
+                ("filter ", "type to filter", p.muted())
+            };
+            let prefix = used.width.min(u16::try_from(label.len()).unwrap_or(0));
             frame.render_widget(
-                Paragraph::new("filter ").style(p.muted()),
+                Paragraph::new(label).style(style),
                 Rect::new(used.x, y, prefix, 1),
             );
             self.query.render_with(
                 frame,
                 Rect::new(used.x + prefix, y, used.width - prefix, 1),
                 EditorView {
-                    placeholder: "type to filter",
+                    placeholder,
                     presentation: p,
                     chrome: false,
                     ..EditorView::default()
@@ -179,16 +210,12 @@ impl ChoicePicker {
             );
             y += 1;
         }
-        self.viewport = usize::from(footer_y.saturating_sub(y));
+        let list_height = footer_y.saturating_sub(y + gap);
+        self.viewport = usize::from(list_height);
         self.scroll(&rows, focused);
         self.body(
             frame,
-            Rect::new(
-                used.x,
-                y.min(footer_y),
-                used.width,
-                footer_y.saturating_sub(y),
-            ),
+            Rect::new(used.x, y.min(footer_y), used.width, list_height),
             &rows,
             p,
             focused,
@@ -242,7 +269,7 @@ impl ChoicePicker {
             SelectionMode::Single if self.filtering() => usize::from(INDENT),
             _ => 4,
         };
-        let label_width = if area.width >= 60 {
+        let label_width = if self.guidance.is_none() && area.width >= 60 {
             label_width.max(26)
         } else {
             label_width
@@ -290,6 +317,11 @@ impl ChoicePicker {
             p.cursor()
         } else if choice.current || self.marked.contains(&choice.id) {
             p.accent()
+        } else if self.guidance.is_some()
+            && self.mode == SelectionMode::Single
+            && choice.disabled.is_none()
+        {
+            p.shortcut()
         } else {
             p.muted()
         };
@@ -345,6 +377,10 @@ impl ChoicePicker {
             p.disabled()
         } else if choice.danger {
             p.error()
+        } else if self.guidance.is_some()
+            && (self.marked.contains(&choice.id) || active && p.tokens().selection.is_some())
+        {
+            p.accent()
         } else {
             p.base().fg(Color::Reset).remove_modifier(Modifier::DIM)
         };
@@ -381,18 +417,48 @@ impl ChoicePicker {
     ) {
         let p = view.presentation;
         let style = p.message_line();
-        let above = if self.offset > 0 && self.status == Status::Ready {
-            format!("{} {} more", p.symbols.more(true), self.offset)
-        } else {
-            self.source_metadata(view.source)
-        };
+        let mut heading = Line::from(Span::styled(
+            clean(view.title, 128, false),
+            match (focused, self.guidance) {
+                (false, _) => p.muted(),
+                (true, Some(_)) => p.prompt_heading(),
+                (true, None) => p.heading(),
+            },
+        ));
+        let mut above = self.source_metadata(view.source);
+        if self.offset > 0 && self.status == Status::Ready {
+            let more = format!("{} {} more", p.symbols.more(true), self.offset);
+            if self.guidance.is_some() && self.mode == SelectionMode::Multiple {
+                let both = format!("{more}{}{above}", p.symbols.separator());
+                if heading.width() + both.width() < usize::from(area.width) {
+                    above = both;
+                }
+            } else {
+                above = more;
+            }
+        }
+        if self.guidance.is_some() && heading.width() + above.width() + 3 <= usize::from(area.width)
+        {
+            let mark = if p.symbols == crate::theme::Symbols::Ascii {
+                "* "
+            } else {
+                "◆ "
+            };
+            heading
+                .spans
+                .insert(0, Span::styled(mark, p.prompt_heading()));
+        }
         frame.render_widget(
             Rule {
-                left: Line::from(Span::styled(
-                    clean(view.title, 128, false),
-                    if focused { p.heading() } else { p.muted() },
+                left: heading,
+                right: Line::from(Span::styled(
+                    above,
+                    if self.guidance.is_some() {
+                        p.accent()
+                    } else {
+                        p.muted()
+                    },
                 )),
-                right: Line::from(Span::styled(above, p.muted())),
                 glyph: p.symbols.rule(),
                 style,
             },
@@ -401,6 +467,30 @@ impl ChoicePicker {
         if area.height < 2 {
             return;
         }
+        let hints = self.footer_hints(view, focused, rows, area.width);
+        frame.render_widget(
+            Rule {
+                left: Line::default(),
+                right: crate::ui::key_hints(
+                    &hints.join(p.symbols.separator()),
+                    p,
+                    self.guidance.is_some(),
+                ),
+                glyph: p.symbols.rule(),
+                style,
+            },
+            Rect::new(area.x, area.bottom() - 1, area.width, 1),
+        );
+    }
+
+    fn footer_hints(
+        &self,
+        view: PickerView<'_>,
+        focused: bool,
+        rows: usize,
+        width: u16,
+    ) -> Vec<String> {
+        let p = view.presentation;
         let mut hints = Vec::new();
         // Escape clears a query before it closes this layer.
         let escape = if self.query().is_empty() {
@@ -432,32 +522,53 @@ impl ChoicePicker {
                     hints.push("enter choose".to_owned());
                 }
                 hints.push(escape.clone());
-                if self.inspect && self.selected.is_some() && area.width >= 50 {
+                if self.inspect && self.selected.is_some() && width >= 50 {
                     hints.push("F3 inspect".to_owned());
                 }
             } else {
                 hints.push(format!("esc {}", clean(view.escape, 32, false)));
             }
         }
-        if area.width < 50 && focused {
-            // Compact hints keep a bare Enter only when it confirms something, as above.
+        if !focused {
+            return hints;
+        }
+        if self.guidance.is_some() && self.status == Status::Ready && width >= 32 {
+            let fits =
+                |items: &[String]| items.join(p.symbols.separator()).width() <= usize::from(width);
+            if !fits(&hints) {
+                hints.retain(|hint| hint != "alt-a all");
+            }
+            if !fits(&hints) && self.mode == SelectionMode::Multiple {
+                let enter = if self.marked.is_empty() && self.minimum == 0 {
+                    self.continue_hint(view.empty)
+                } else {
+                    "enter next".into()
+                };
+                hints = vec!["space select".into(), enter, escape.clone()];
+                if !fits(&hints) || below > 0 {
+                    hints[1] = "enter".into();
+                }
+                if below > 0 {
+                    hints.insert(0, format!("{}{below}", p.symbols.more(false)));
+                    if !fits(&hints) {
+                        hints.remove(0);
+                    }
+                }
+            }
+            if fits(&hints) {
+                return hints;
+            }
+        }
+        if width < 50 {
             let confirmable = self.status == Status::Ready
                 && (self.mode == SelectionMode::Multiple || self.selected.is_some());
-            hints = if area.width >= 24 && confirmable {
+            return if width >= 24 && confirmable {
                 vec!["enter".to_owned(), escape]
             } else {
                 vec![escape]
             };
         }
-        frame.render_widget(
-            Rule {
-                left: Line::default(),
-                right: crate::ui::hints(&hints.join(p.symbols.separator()), p),
-                glyph: p.symbols.rule(),
-                style,
-            },
-            Rect::new(area.x, area.bottom() - 1, area.width, 1),
-        );
+        hints
     }
     /// What Enter does in multiple mode; the host names an allowed empty set.
     fn continue_hint(&self, empty: &str) -> String {

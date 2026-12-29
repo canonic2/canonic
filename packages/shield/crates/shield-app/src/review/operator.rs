@@ -163,7 +163,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                     .find(|root| configured(root))
                     .unwrap_or(&path)
             };
-            let result = integrations::project_setup(
+            let mut result = integrations::project_setup(
                 root,
                 integrations::ProjectSetup {
                     agents,
@@ -174,8 +174,13 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                     cache_dir: input.cache_dir.as_deref(),
                 },
             )?;
-            if !input.json && !dry_run && !remove && result["next"]["server"] == "hub" {
-                return integrations::publish_hub(root, result).map(Output::independent);
+            if !input.json && !dry_run && !remove {
+                if result["next"]["server"] == "hub" {
+                    result = integrations::publish_hub(root, result)?;
+                }
+                if result["state"] == "configured" {
+                    integrations::agy_startup::offer(root, agents);
+                }
             }
             return Ok(Output::independent(result));
         }
@@ -309,6 +314,9 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             }
             let mut receipt =
                 integrations::setup(&context, choice, input.json, setup.reset_tool_permissions)?;
+            if !input.json && !setup.remove && receipt.get("setup_error").is_none() {
+                integrations::agy_startup::offer(Path::new(&context.project_root), &setup.agents);
+            }
             if receipt.get("setup_error").is_none()
                 && let Some(directory) = input.cache_dir.as_deref()
             {

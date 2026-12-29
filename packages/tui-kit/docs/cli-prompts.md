@@ -78,9 +78,21 @@ Use the `setup` pages in this order:
 3. Ask **Tool permissions** using a multiple-choice prompt with minimum zero
    when the selected hosts support tool approvals. Removal and dry runs skip it.
 4. Print the complete product review to normal output after the prompt closes.
-5. `confirm(context)` shows **Apply MCP setup?**, defaulting to **Cancel**.
+5. `confirm_changes()` shows **Apply MCP setup?**, defaulting to **Cancel**.
+   Use `confirm(context)` when the decision needs a specific explanation.
    In this interactive flow, **Apply reviewed changes** submits confirmation
    intent for the product to validate before publication.
+
+Use `setup::review(text)` to format a terminal plan before confirmation.
+Start with a one-line heading, then put each change on its own line. Indent
+supporting information by four spaces. Keep literal configuration blocks
+separate so their indentation stays intact. Keep the original plan for
+structured output. Use `review_with` to preview a given width and profile.
+
+Use `PickerPrompt::context_role` to give the explanation a specific meaning.
+For example, use `Role::Warning` for a disclosure about sensitive values.
+Keep the warning in the text as well. Marked choices show selection, and
+only a completed action merits `Role::Success`.
 
 The `action_prompt`, `agent_prompt` and `confirmation_prompt` constructors
 return the same pages for consumers that attach checkpoints or retain page

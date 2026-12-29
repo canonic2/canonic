@@ -485,6 +485,14 @@ fn notice_lines(value: &Value) -> Vec<String> {
 }
 
 pub(crate) fn human(review: &Value) -> String {
+    render(review, true)
+}
+
+pub(super) fn terminal_review(review: &Value) -> String {
+    render(review, false)
+}
+
+fn render(review: &Value, include_command: bool) -> String {
     if review["state"] == "disabled" {
         return "Agent integrations are off. Use hub setup --select to choose agents.".into();
     }
@@ -557,8 +565,10 @@ pub(crate) fn human(review: &Value) -> String {
         {
             lines.push("Already configured.".into());
         }
-        let inspection = value["inspection"].as_str().unwrap_or(INSPECTION);
-        lines.push(format!("Details: {inspection}"));
+        if include_command {
+            let inspection = value["inspection"].as_str().unwrap_or(INSPECTION);
+            lines.push(format!("Details: {inspection}"));
+        }
     }
     lines.extend(notice_lines(&value));
     lines

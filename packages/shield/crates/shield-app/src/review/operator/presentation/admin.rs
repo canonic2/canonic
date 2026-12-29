@@ -169,7 +169,12 @@ fn history(value: &Value) -> String {
 
 fn integration(value: &Value) -> (String, bool) {
     let mut out = String::new();
-    let _ = writeln!(out, "{}.", label(&value["operation"]));
+    let operation = label(&value["operation"]);
+    if operation == "set up agent integrations" {
+        out.push_str("Set up agent integrations.\n");
+    } else {
+        let _ = writeln!(out, "{operation}.");
+    }
     if value["repair"] == true {
         out.push_str(
             "Replace conflicting Shield hooks and its MCP registration for the selected agents.\n",
@@ -211,7 +216,9 @@ fn integration(value: &Value) -> (String, bool) {
         out.push('\n');
     }
     if rows(&value["agents"]).any(|agent| agent["change"] == "added" && agent["mcp_only"] != true) {
-        out.push_str("Registered agents gain the adapter's scoped access to skill, temporary, and supported session files.\n");
+        out.push_str(
+            "Agents gain scoped access to skills, temp files and supported session files.\n",
+        );
     }
     if value["binary"].is_string() && (!rules_only || value["binary_changed"] == true) {
         let _ = writeln!(out, "Shield executable {}.", label(&value["binary"]));
@@ -370,7 +377,7 @@ fn access(out: &mut String, value: &Value) {
         if count != 0 {
             let _ = writeln!(
                 out,
-                "{count} Shield tools can start without a host tool prompt. Shield's separate confirmation checks still apply."
+                "{count} tools skip host prompts. Shield still checks approvals."
             );
         }
         if !ask.is_empty() {

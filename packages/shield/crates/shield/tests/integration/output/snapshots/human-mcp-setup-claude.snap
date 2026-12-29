@@ -7,11 +7,11 @@ $ shield mcp setup --agent claude
 Tool permissions → 56 of 57 marked
 Shield review for [PROJECT] (project scope)
 
-set up agent integrations.
+Set up agent integrations.
 Claude Code — added · hooks PostToolUse, PostToolUseFailure, PreToolUse, SessionEnd, Stop
-Registered agents gain the adapter's scoped access to skill, temporary, and supported session files.
+Agents gain scoped access to skills, temp files and supported session files.
 Shield executable [SHIELD].
-56 Shield tools can start without a host tool prompt. Shield's separate confirmation checks still apply.
+56 tools skip host prompts. Shield still checks approvals.
 Keep the host prompt for policy_apply.
 Create 2 configuration files.
 Review and confirm → Apply change

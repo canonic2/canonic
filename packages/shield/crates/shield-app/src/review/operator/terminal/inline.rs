@@ -89,8 +89,11 @@ pub(super) fn choose_step(
     default: &str,
     escape: &str,
 ) -> Result<Step<String>, Error> {
-    let mut prompt =
+    let prompt =
         PickerPrompt::single(title, context, choices(rows), Some(default))?.back(escape == "back");
+    pick_one(host, prompt)
+}
+pub(super) fn pick_one(host: Host, mut prompt: PickerPrompt<'_>) -> Result<Step<String>, Error> {
     Ok(match step(host.pick(&mut prompt)?)? {
         Step::Done(ids) => Step::Done(
             ids.into_iter()

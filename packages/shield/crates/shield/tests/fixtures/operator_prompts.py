@@ -73,7 +73,7 @@ def key_bytes(answer, view):
         return answer.encode()
     if b"Agentintegrations" in compact or b"Selectagents" in compact:
         shortcuts = {"hub": b"1", "claude": b"2", "codex": b"3", "claude,codex": b"23"}
-        if answer in shortcuts and b"typetofilter" in compact:
+        if answer in shortcuts and b"Filtertypeaname" in compact:
             # A longer list, such as one with a retired publisher to remove,
             # uses the filter and Space to mark rows instead of digit shortcuts.
             return b"".join(name.encode() + b" " + b"\x7f" * len(name)
