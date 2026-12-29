@@ -46,6 +46,10 @@ Pull requests start as drafts. Once ready, they move through `in review` and
 either `changes requested` or `review passed`. `fixes verified` means the fixes
 are ready for an independent review of the updated commit.
 
+Rust pull requests run CI on Linux and Windows. For macOS coverage before
+merge, maintainers can run the affected product's CI workflow on the branch
+from GitHub Actions. Release checks on `main` require macOS tests to pass.
+
 ## AI tools
 
 You're welcome to use an AI tool to help write an issue or comment. You're

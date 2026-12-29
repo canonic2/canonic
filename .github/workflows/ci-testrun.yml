@@ -212,6 +212,7 @@ jobs:
     steps: *archive-steps
 
   archives-macos:
+    if: github.event_name == 'workflow_dispatch'
     name: Archive ${{ matrix.target }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
@@ -225,7 +226,9 @@ jobs:
     env: *archive-env
     steps: *archive-steps
 
+  # Only dispatched runs build all six archives.
   qualification:
+    if: github.event_name == 'workflow_dispatch'
     name: Release qualification
     needs: [prepare, archives-linux, archives-windows, archives-macos, check, windows, scripts]
     runs-on: ubuntu-24.04
