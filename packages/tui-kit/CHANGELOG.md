@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- Add `runtime::prompts::setup::review` to format a setup plan for the terminal before its confirmation, with an emphasized heading, one bullet per change and wrapped, indented details. `review_with` renders the same review at a given width and color profile. No-color profiles return the sanitized text without styling.
+- Add `runtime::prompts::setup::confirm_changes` to confirm a printed setup plan with a standard explanation and **Cancel** as the default.
+- Add `PickerPrompt::context_role` to give a prompt's explanation a semantic `output::Role`, such as `Role::Warning`.
+- Guided picker prompts use distinct colors for the question, selected choices and keyboard shortcuts, add space around the choices when the terminal has room, and wrap explanations at word boundaries over up to six lines. Short terminals show a shortened explanation instead of hiding it, and narrow terminals keep the main key hints. Pickers embedded in an application keep their compact layout.
+- Shorten the explanations in the shared MCP setup action and agent prompts.
+
 ## 0.8.0
 
 - Add `output::Role` (`Heading`, `Accent`, `Muted`, `Success`, `Warning`, `Error`) with `Role::paint` and `output::row_width` for semantic terminal styling and ANSI-aware width measurement, and update `output::Document::render_with` to style headings, table headers, and field labels while keeping `Document::render` plain.

@@ -13,7 +13,7 @@ shield-native.workspace = true
 shield-policy.workspace = true
 shield-trace.workspace = true
 canonic-agent-kit.workspace = true
-canonic-tui-kit = { version = "0.8.0", path = "../../../tui-kit" }
+canonic-tui-kit = { version = "0.9.0", path = "../../../tui-kit" }
 canonic-registry-kit.workspace = true
 canonic-mcp-kit = { workspace = true, features = ["worker-process"] }
 canonic-supervisor-kit = { version = "0.12.0", path = "../../../supervisor-kit" }
