@@ -1,7 +1,7 @@
 # Driver Kit
 
-Use one set of selectors and session rules for browser pages and mobile
-apps. `canonic-driver-kit` manages named pages, popups, device connections,
+Use one set of selectors for browser pages, desktop and mobile
+apps. `canonic-driver-kit` manages named pages, popups, desktop sessions, device connections,
 accessibility matching, input and cleanup. Your application implements the
 transport to an authorized browser runtime or device manager. Use
 `browser::Request` and `capability::Request` for operations beyond the
@@ -45,10 +45,12 @@ use the component that provides the API you need.
 | `canonic-driver-kit-core` | Decode commands and compile selectors without a session runtime |
 | `canonic-driver-kit-browser` | Manage pages, popups, input and browser cleanup |
 | `canonic-driver-kit-device` | Manage mobile sessions, accessibility observations and gestures |
+| `canonic-driver-kit-desktop` | Launch or attach to desktop apps and act on scoped accessibility controls |
 
 ## Guides
 
 - [Host guide](docs/README.md) explains the browser and device backends.
+- [Desktop sessions](docs/desktop.md) covers supported launch modes, helpers and interaction limits.
 - [Actions and selectors](docs/actions.md) lists request shapes.
 - [Development](DEVELOPMENT.md) lists build and test commands.
 

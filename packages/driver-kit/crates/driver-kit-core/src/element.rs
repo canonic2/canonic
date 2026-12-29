@@ -4,7 +4,8 @@
 //! A kind is an ARIA role, `text`, `field` (a form label) or `testid`. A name
 //! matches in full, with its capitals, and `/…/` is a JavaScript regular expression; `text`, and
 //! the contents that name a `row` or `listitem`, match any part. Elements a
-//! person cannot see never match. `in`, `nth` and kinds are keywords only when
+//! person cannot see do not match a visible locator. Desktop sessions can
+//! select hidden accessible controls. `in`, `nth` and kinds are keywords only when
 //! they are written without quotes, so an argument's value is always a name.
 //!
 //! On a phone the same names become accessibility queries (see
@@ -159,6 +160,12 @@ pub struct Element {
 }
 
 impl Element {
+    /// Semantic target and nearest-first ancestors, before visibility filtering.
+    #[must_use]
+    pub fn parts(&self) -> (&Part, &[Part]) {
+        (&self.target, &self.containers)
+    }
+
     /// Build a selector from already separated parts. The first container
     /// is nearest the element. Positions start at one.
     ///
@@ -420,6 +427,12 @@ impl Kind {
 }
 
 impl Name {
+    /// A literal name, or none for a regular expression.
+    #[must_use]
+    pub fn as_literal(&self) -> Option<&str> {
+        (!self.pattern).then_some(self.text.as_str())
+    }
+
     /// Build an exact, uninterpreted name. Slashes in a literal name
     /// never become a pattern.
     ///

@@ -78,7 +78,7 @@ jobs:
             case "$PACKAGE" in
               agent-kit) crates+=(canonic-agent-kit-{core,sessions,skills,lint}) ;;
               workflow-kit) crates+=(canonic-workflow-kit-{core,scripts}) ;;
-              driver-kit) crates+=(canonic-driver-kit-{core,browser,device}) ;;
+              driver-kit) crates+=(canonic-driver-kit-{core,browser,desktop,device}) ;;
               connection-kit) crates+=(canonic-connection-kit-{oauth,store}) ;;
             esac
             cargo metadata --locked --format-version 1 --no-deps |
