@@ -5,10 +5,6 @@ Look up the exact code shown in a native hook refusal. Start with
 registration, policy state, or storage. From a connected agent, use
 the corresponding Shield MCP tools and follow the reported recovery action.
 
-The message you see starts with the version of Shield that decided the request, such as
-`Shield 0.95.0: denied.` If that isn't the version you expect, see
-[the agent still uses the previous Shield](troubleshooting.md#the-agent-still-uses-the-previous-shield).
-
 ## Requests and permissions
 
 ### `policy-deny`
@@ -76,7 +72,7 @@ Shield could not parse or validate the tool input. Check the tool's argument
 names and types and correct the request before retrying. For a shell command
 Shield can't parse, the refusal names the mistake. For example:
 
-> Shield 0.95.0: refused. Shield could not check this command: unfinished backtick
+> Shield: refused. Shield could not check this command: unfinished backtick
 > substitution (invalid-input).
 
 A backtick inside double quotes starts a command substitution. Put a pattern
@@ -109,7 +105,7 @@ from an agent's shell like any other program.
 When Shield cannot read or write its own state, the refusal names the step that
 failed and the cause, then the fix. For example:
 
-> Shield 0.95.0: refused. Shield could not load its project state: the disk is full.
+> Shield: refused. Shield could not load its project state: the disk is full.
 > Free disk space, then retry (runtime-unavailable).
 
 A full disk, an exceeded storage quota, a read-only file system or missing

@@ -407,10 +407,7 @@ fn web_reviews_decline_suppresses_save_offers_in_ten_native_calls() {
         // Without the save offer, the person still reads why policy asks.
         assert_ne!(
             asked["hookSpecificOutput"]["permissionDecisionReason"],
-            format!(
-                "{} approval required. Allow this request?",
-                crate::agents::SPEAKER
-            ),
+            "Shield: approval required. Allow this request?",
             "{asked}"
         );
         for instruction in ["policy_propose", "policy_apply", "review_ids"] {
@@ -2243,7 +2240,7 @@ fn codex_prefix_commands_without_a_complete_allow_can_be_approved_once() {
     let ask = |source: &str| {
         let refused = refuse(source);
         assert!(
-            reason(&refused).starts_with(&format!("{} approval required.", crate::agents::SPEAKER)),
+            reason(&refused).starts_with("Shield: approval required."),
             "{source}: {refused}"
         );
         let id = offered_id(&refused).unwrap_or_else(|| panic!("{source}: {refused}"));
@@ -2415,8 +2412,7 @@ fn codex_offers_its_unpromptable_ask_only_when_the_form_shows_it_whole() {
     assert_eq!(
         reason(&asked),
         format!(
-            "{} approval required. Codex cannot request approval here.{}",
-            crate::agents::SPEAKER,
+            "Shield: approval required. Codex cannot request approval here.{}",
             super::OFFER
         )
     );

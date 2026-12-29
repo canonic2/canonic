@@ -7271,20 +7271,7 @@ fn an_allowed_pull_leads_to_its_checkable_form_instead_of_a_policy_change() {
 }
 
 #[test]
-fn asks_and_refusals_name_the_shield_version_to_the_person() {
-    let (root, _) = fixture();
-    let speaker = format!("Shield {}:", env!("CARGO_PKG_VERSION"));
-    for agent in ["claude", "codex"] {
-        for source in ["git push", "git reset --hard"] {
-            let value = call(root.path(), agent, source);
-            let output = &value["hookSpecificOutput"];
-            let user = output["permissionDecisionReason"].as_str().unwrap();
-            assert!(user.starts_with(&speaker), "{agent} {source}: {user}");
-            let context = output["additionalContext"].as_str().unwrap_or_default();
-            assert!(!context.contains(&speaker), "{agent} {source}: {context}");
-        }
-    }
-    // Every host's own reply format carries it.
+fn every_host_shows_the_person_the_plain_shield_prefix() {
     for adapter in crate::agents::ADAPTERS {
         for decision in [Decision::Ask, Decision::Deny] {
             let value = adapter.reply(
@@ -7296,9 +7283,7 @@ fn asks_and_refusals_name_the_shield_version_to_the_person() {
                 },
             );
             assert!(
-                value
-                    .to_string()
-                    .contains(&format!("{speaker} approval required.")),
+                value.to_string().contains("Shield: approval required."),
                 "{}: {value}",
                 adapter.spec().id
             );
@@ -8345,10 +8330,7 @@ fn grep_glob_rewrite_quotes_only_the_filter_value() {
     let user = value["hookSpecificOutput"]["permissionDecisionReason"]
         .as_str()
         .unwrap();
-    assert!(
-        user.starts_with(&format!("{} rewrite needed.", crate::agents::SPEAKER)),
-        "{user}"
-    );
+    assert!(user.starts_with("Shield: rewrite needed."), "{user}");
     assert_permitted(
         &call(
             root,

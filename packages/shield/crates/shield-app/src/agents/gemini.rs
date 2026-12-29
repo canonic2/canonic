@@ -353,18 +353,19 @@ fn envelope(host: &Value) -> Option<Envelope<'_>> {
 /// `BeforeTool` consumes top-level decisions. Denial feedback must be in reason:
 /// its scheduler does not consume `BeforeTool` `additionalContext` as agent guidance.
 fn before_reply(reply: &Reply) -> Value {
-    let spoken = reply.spoken();
     match reply.decision {
         Decision::Allow => json!({"decision":"allow"}),
-        Decision::Ask => json!({"decision":"ask","reason":spoken,"systemMessage":spoken}),
+        Decision::Ask => {
+            json!({"decision":"ask","reason":reply.reason,"systemMessage":reply.reason})
+        }
         Decision::Deny => {
-            let reason = [Some(spoken.as_str()), reply.agent_context.as_deref()]
+            let reason = [Some(reply.reason.as_str()), reply.agent_context.as_deref()]
                 .into_iter()
                 .flatten()
                 .filter(|text| !text.trim().is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-            json!({"decision":"deny","reason":reason,"systemMessage":spoken})
+            json!({"decision":"deny","reason":reason,"systemMessage":reply.reason})
         }
     }
 }
@@ -542,10 +543,7 @@ mod tests {
                 );
             }
             if decision == Decision::Ask {
-                assert_eq!(
-                    output["systemMessage"],
-                    format!("{} Acme decision.", crate::agents::SPEAKER)
-                );
+                assert_eq!(output["systemMessage"], "Shield: Acme decision.");
             }
         }
         assert_eq!(completion(None), json!({}));

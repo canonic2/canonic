@@ -187,10 +187,10 @@ skips, disables, kills, or times out a hook. See
 ## The agent still uses the previous Shield
 
 Follow [Update Shield](installation.md#update-shield) and check the version in
-the shell that starts the agent. Hooks launch Shield for each request, so a
-refusal or approval prompt names the version that decided it. The `status` and
-`doctor` MCP tools report the version and build of the running worker in
-`data.shield`; `shield status` prints the same two for the command you ran.
+the shell that starts the agent. Hooks launch Shield for each request, so they
+always run the installed version. The `status` and `doctor` MCP tools report the
+version and build of the running worker in `data.shield`; `shield status` prints
+the same two for the command you ran.
 In an enrolled MCP session with worker update support, finish any pending Shield
 forms and check again. If the new version changes the MCP connection contract or the session started
 before worker update support, reconnect Shield MCP or restart the agent.

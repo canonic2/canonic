@@ -43,7 +43,7 @@ try {
     const delivered = JSON.stringify(provider.results);
     assert.match(delivered, /ACME_ALLOWED_TEXT/);
     assert.doesNotMatch(delivered, /ACME_DENIED_TEXT|ACME_ASKED_TEXT/);
-    assert.match(delivered, /Shield \d\S*: /);
+    assert.match(delivered, /Shield: /);
     assert.equal((await exec('git', ['-C', root, 'config', '--local', '--get-regexp', '^acme\\.'])).stdout.trim(), 'acme.allowed present');
     const failure = await scriptedProvider(lifetime, [{ name: 'Read', input: { file_path: join(root, 'allowed.txt') } }]);
     settings.hooks.PreToolUse[0].hooks[0].command = join(root, 'missing-shield.exe');
@@ -159,7 +159,7 @@ try {
       console.error('Codex fixture: generated-hook enforcement');
       const enforced = await run();
       const withheld = requests.flatMap(request => request.input ?? []).filter(item => item.type === 'function_call_output').map(item => item.output).join('\n');
-      assert.match(withheld + enforced.stderr, /Shield \d\S*: /);
+      assert.match(withheld + enforced.stderr, /Shield: /);
       const events = JSON.parse((await exec(shield, ['__internal', 'history-events', '--project', root])).stdout).events;
       assert.ok(events.some(event => event.kind === 'decision' && event.provenance.agent === 'codex'), 'the generated project hook must record a decision');
       assert.equal((await exec('git', ['-C', root, 'config', '--local', '--get-regexp', '^acme\\.'])).stdout.trim(), 'acme.allowed present\nacme.asked present');

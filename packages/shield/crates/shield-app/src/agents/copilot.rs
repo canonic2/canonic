@@ -193,7 +193,7 @@ impl AgentAdapter for Copilot {
             Decision::Allow => "allow", Decision::Ask => "ask", Decision::Deny => "deny"
         }});
         if !reply.reason.is_empty() {
-            value["permissionDecisionReason"] = json!(reply.spoken());
+            value["permissionDecisionReason"] = json!(reply.reason);
         }
         if let Some(context) = &reply.agent_context {
             // preToolUse's documented output has no separate context channel.
