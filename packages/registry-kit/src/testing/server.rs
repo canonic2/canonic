@@ -169,7 +169,7 @@ fn classical_exchange_is_refused_before_sending_the_request() {
     server.set("artifact", Response::ok(b"test".to_vec()));
     let fetcher = Server::fetcher(Duration::from_secs(2));
     assert!(fetcher.read(&source, "artifact", 8).is_err());
-    assert!(server.requests().is_empty());
+    assert_eq!(server.requests(), Vec::<String>::new());
 }
 
 fn tls_config(group: &'static dyn rustls::crypto::SupportedKxGroup) -> rustls::ServerConfig {
