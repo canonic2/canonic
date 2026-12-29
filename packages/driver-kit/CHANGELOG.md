@@ -1,5 +1,11 @@
 # Driver Kit changelog
 
+## 0.4.0
+
+- **Breaking:** The optional `mcp` feature requires MCP Kit 0.39.
+- Added desktop application sessions for macOS, Windows and Linux through the `desktop` module and the new `canonic-driver-kit-desktop` crate. Launch or attach to an authorized app, observe its accessibility tree and act on selected controls without moving the pointer or simulating global keystrokes. Input stops when the app breaks the session's presentation policy, such as staying in the background. See the [desktop sessions guide](https://github.com/canonic2/canonic/blob/driver-kit/v0.4.0/packages/driver-kit/docs/desktop.md).
+- Added `Element::parts` and `Name::as_literal` so hosts can match selectors against their own accessibility trees.
+
 ## 0.3.0
 
 - **Breaking:** Browser backends implement typed startup, submission, receipt polling and dialog handling, and pages use generation-scoped references. Device backends implement connection, installation, observation, capture, validation and action methods. See the [host guide](docs/README.md).
