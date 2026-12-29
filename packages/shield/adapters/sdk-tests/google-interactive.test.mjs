@@ -202,7 +202,7 @@ for (const action of ['acceptance', 'refusal']) {
       await agyTerminalEnvironment());
     await ui.wait(text => text.includes('Do you trust the contents of this project?') || text.includes('for shortcuts'));
     if (ui.text().includes('Do you trust the contents of this project?')) ui.send('\r');
-    await ui.wait(text => text.includes('Yes, allow access') && text.includes('No, deny access') && /Shield \d\S*:/.test(text));
+    await ui.wait(text => text.includes('Yes, allow access') && text.includes('No, deny access') && text.includes('Shield:'));
     assert.doesNotMatch(ui.text(), /Always allow/i);
     if (action === 'refusal') {
       const offset = ui.text().length;

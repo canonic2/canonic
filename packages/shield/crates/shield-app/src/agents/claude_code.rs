@@ -188,7 +188,7 @@ impl AgentAdapter for ClaudeCode {
             Decision::Ask => "ask",
             Decision::Deny => "deny",
         };
-        let mut value = json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":d,"permissionDecisionReason":r.spoken()}});
+        let mut value = json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":d,"permissionDecisionReason":r.reason}});
         if let Some(context) = &r.agent_context
             && !context.trim().is_empty()
         {

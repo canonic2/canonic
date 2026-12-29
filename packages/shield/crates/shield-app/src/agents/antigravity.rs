@@ -286,15 +286,12 @@ impl AgentAdapter for Antigravity {
         NativeApproval::Prompt
     }
     fn reply(&self, _: Event, reply: &Reply) -> Value {
-        let reason = [
-            Some(reply.spoken().as_str()),
-            reply.agent_context.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+        let reason = [Some(reply.reason.as_str()), reply.agent_context.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         json!({"decision":match reply.decision {Decision::Allow=>"auto_approve",Decision::Ask=>"force_ask",Decision::Deny=>"deny"},"reason":reason})
     }
     fn abstain(&self, event: Event) -> Value {

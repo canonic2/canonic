@@ -1314,15 +1314,9 @@ mod tests {
             let wire = adapter.reply(Event::Before, &reply);
             let output = &wire["hookSpecificOutput"];
             assert_eq!(output["permissionDecision"], "deny", "{wire}");
-            for (channel, speaker) in [
-                ("permissionDecisionReason", crate::agents::SPEAKER),
-                ("additionalContext", "Shield:"),
-            ] {
+            for channel in ["permissionDecisionReason", "additionalContext"] {
                 let text = output[channel].as_str().unwrap();
-                assert!(
-                    text.starts_with(&format!("{speaker} denied")),
-                    "{agent}: {text}"
-                );
+                assert!(text.starts_with("Shield: denied"), "{agent}: {text}");
                 assert!(text.contains("`unclassified-argv`"), "{agent}: {text}");
                 for wrong in ["refused", "requirement is unmet", "revise the request"] {
                     assert!(!text.contains(wrong), "{agent} {wrong}: {text}");
@@ -1545,10 +1539,7 @@ mod tests {
         assert_eq!(wire["hookSpecificOutput"]["permissionDecision"], "ask");
         assert_eq!(
             wire["hookSpecificOutput"]["permissionDecisionReason"],
-            format!(
-                "{} approval required. Allow this request?",
-                crate::agents::SPEAKER
-            )
+            "Shield: approval required. Allow this request?"
         );
         assert!(
             wire["hookSpecificOutput"]["additionalContext"]
