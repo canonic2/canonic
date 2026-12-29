@@ -164,7 +164,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "canonic-mcp-kit"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",

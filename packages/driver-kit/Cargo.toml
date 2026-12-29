@@ -22,7 +22,7 @@ canonic-driver-kit-browser = { path = "crates/driver-kit-browser", version = "=0
 canonic-driver-kit-desktop = { path = "crates/driver-kit-desktop", version = "=0.3.0" }
 canonic-driver-kit-device = { path = "crates/driver-kit-device", version = "=0.3.0" }
 
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.38.0" }
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.39.0" }
 data-encoding = "2.11"
 regex = "1.13"
 serde = { version = "1.0", features = ["derive"] }

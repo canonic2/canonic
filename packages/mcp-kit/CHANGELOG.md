@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.0
+
+- **Breaking:** The `worker-process` feature now uses `canonic-supervisor-kit` 0.13, the new name of `canonic-process-kit`. The `worker` API exposes its types, so change your dependency from `canonic-process-kit` to `canonic-supervisor-kit` 0.13 and your imports from `canonic_process_kit` to `canonic_supervisor_kit`. The worker wire protocol is unchanged.
+- On macOS, `worker-process` builds now include `libproc`, which generates its bindings with `bindgen` and needs `libclang`. The Xcode Command Line Tools include it.
+
 ## 0.38.0
 
 - **Breaking:** worker protocol version 4 requires matching frontend and worker builds so the frontend can decode state-only retries. Restart a running frontend when upgrading across wire versions.
