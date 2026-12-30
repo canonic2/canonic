@@ -79,8 +79,9 @@ with its `.sha256` and `candidate.json` in each.
    the product's release workflow on `main` produced every file. Pass `--run ID` to adopt a
    candidate run that was dispatched another way, with `--commit` when it
    built a commit older than the `main` tip it ran from.
-   Sign the reviewed candidate archives for every target using the
-   ML-DSA-65 release key. Stage the signatures before publishing.
+   CI/CD signs every candidate archive with the ML-DSA-65 release key and
+   attaches the signatures to the candidate artifacts. Do not sign remote
+   candidate archives locally.
 3. **Install.** `install PACKAGE --candidate VERSION` installs this host's
    archive from the downloaded candidate into `~/.local/bin`, or into
    `--prefix DIR`'s `bin`. It verifies the checksum and the candidate record,
@@ -165,35 +166,30 @@ A workflow that calls a shared release workflow passes the key on with
 ### Additional release signatures
 
 Use Node 24.6 or newer with ML-DSA-65. Set `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY`
-to the path of an independently reviewed public SPKI PEM. Only the signer
-needs a private key. Set either `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY` to a
-PEM path or `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_REF` to a [1Password file
-reference](https://developer.1password.com/docs/cli/secret-reference-syntax/)
-such as `op://Vault/item-id/release.pem`. Set `CANONIC_ML_DSA_OP_ACCOUNT`
-to select an account if needed. For references in a trusted local `.env`,
-use `node --env-file=.env tools/release/manifest.mjs sign PRODUCT VERSION TARGET FILE REVIEWED_SHA256`.
-The signer reads the file through `op read` in memory. Never expand the
-whole file with `op run` or put private PEM contents in the environment.
-Keep release signing separate from registry signing.
+to the path of an independently reviewed public SPKI PEM. The signing
+workflow reads `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_PEM` from the protected
+`github-release` environment. That secret must match the committed public key;
+candidate signing fails closed when it is absent or does not match. Keep
+release signing separate from registry signing.
 
-Run `node tools/release/manifest.mjs sign PRODUCT VERSION TARGET FILE REVIEWED_SHA256`
-on each final archive or VSIX. Use `verify` with the same arguments to
-verify without the signing key. Signing writes a binary `.ml-dsa-65.sig`
-beside the file after checking its digest. The signed manifest has LF-terminated
-lines for `canonic-release-v1`, product, version, target, file basename and
-lowercase SHA-256.
+`manifest.mjs sign-candidate PRODUCT VERSION TARGET FOLDER` is used by CI/CD
+after platform signing and notarization. It checks the candidate record and
+checksum, signs the exact archive, then verifies the new signature. The
+candidate artifact contains the archive and its `.ml-dsa-65.sig` sidecar.
+Candidate installation and publication verify that signature. The signed
+manifest has LF-terminated lines for `canonic-release-v1`, product, version,
+target, file basename and lowercase SHA-256.
 
-Before installing a candidate, sign the exact archive and set
-`CANONIC_RELEASE_ML_DSA_PUBLIC_KEY` to the reviewed public PEM path.
-Candidate installation requires both that signature and the platform evidence.
+`manifest.mjs sign PRODUCT VERSION TARGET FILE REVIEWED_SHA256` remains
+available for locally built archives used in local testing. Do not use it on
+archives downloaded from a CI/CD candidate.
 
-Public installers retrieve signatures at
-`https://canonic.sh/release-signatures/PRODUCT/VERSION/FILENAME.ml-dsa-65.sig`.
-They embed the reviewed public key and verify every download
-with OpenSSL 3.5+ or Node.js 24.6+. An independently supplied
-`CANONIC_RELEASE_ML_DSA_PUBLIC_KEY` must also match. Obtain the optional
-pin through an independent channel. Enforce freshness separately from the
-signature on a specific version.
+Hub, Shield and Testrun public installers retrieve detached signatures from
+the matching GitHub release assets. Workbench signatures remain hosted by the
+Canonic website. All installers embed the reviewed public key and verify
+downloads with OpenSSL 3.5+ or Node.js 24.6+. An independently supplied
+`CANONIC_RELEASE_ML_DSA_PUBLIC_KEY` must also match. Enforce freshness
+separately from the signature on a specific version.
 
 `install` reads the release key and these platform settings from the
 environment or the repository's `.env` file.

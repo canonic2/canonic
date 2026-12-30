@@ -3,9 +3,12 @@ import { createPrivateKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 /** Only a signing operation may resolve a private key. Never forward CLI output on failure. */
-export function signingKey(file, reference, account) {
-  if (file && reference) throw new Error('Choose either a signing key file or a 1Password reference.');
+export function signingKey(file, reference, account, privateKeyPem) {
+  if ([file, reference, privateKeyPem].filter(Boolean).length > 1) {
+    throw new Error('Choose one signing key source.');
+  }
   if (file) return createPrivateKey(readFileSync(file));
+  if (privateKeyPem) return createPrivateKey(privateKeyPem);
   if (!/^op:\/\/[^/?#\r\n]+\/[^/?#\r\n]+\/[^/?#\r\n]+$/.test(reference ?? '')) {
     throw new Error('Expected an op://vault/item/filename signing key reference.');
   }
