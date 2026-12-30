@@ -32,7 +32,7 @@ dirs = "7.0"
 toml_edit.workspace = true
 canonic-tui-kit = { path = "../../../tui-kit", version = "0.9.0" }
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.39.0", features = ["worker-process"] }
-canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.13.0", features = ["owned-command"] }
+canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.14.0", features = ["owned-command"] }
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 memchr = "2.7"

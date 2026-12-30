@@ -24,4 +24,4 @@ workspace = true
 test-support = []
 
 [target.'cfg(windows)'.dependencies]
-canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.13.0" }
+canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.14.0" }

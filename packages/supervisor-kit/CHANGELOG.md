@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0
+
+- Added the optional `rejoin` Cargo feature and `rejoin` module on macOS and Linux, letting a separate helper process keep an application's native handle so a restarted worker holding the root's lease can regain control of that application. Enable it with `cargo add canonic-supervisor-kit --features rejoin` and see the [rejoin guide](docs/rejoin.md) and protocol version 1 fixtures (`docs/rejoin-v1.json`).
+
 ## 0.13.0
 
 - **Breaking:** Renamed Process Kit to Supervisor Kit. Change the dependency from `canonic-process-kit` to `canonic-supervisor-kit` and imports from `canonic_process_kit` to `canonic_supervisor_kit`. The existing manager wire protocol, endpoint names and profiles remain compatible.
