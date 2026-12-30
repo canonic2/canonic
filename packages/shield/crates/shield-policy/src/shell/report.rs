@@ -722,21 +722,22 @@ impl Operation {
             _ => Vec::new(),
         }
     }
-    pub(crate) fn cwd_unknown_from_cd(&self) -> bool {
-        match &self.data {
+    pub(crate) fn unresolved_cd(&self) -> Option<&super::state::UnresolvedCd> {
+        let context = match &self.data {
             Data::Invocation { detail, .. } => match detail.as_ref() {
                 Invocation::Literal { context, .. }
                 | Invocation::Bound { context, .. }
-                | Invocation::Kill { context, .. } => context.cwd_unknown_from_cd,
-                Invocation::Foreign { .. } => false,
+                | Invocation::Kill { context, .. } => Some(context),
+                Invocation::Foreign { .. } => None,
             },
-            Data::File { context, .. }
-            | Data::Redirection {
-                context: Some(context),
-                ..
-            } => context.cwd_unknown_from_cd,
-            _ => false,
-        }
+            Data::File { context, .. } => Some(context),
+            Data::Redirection { context, .. } => context.as_ref(),
+            _ => None,
+        }?;
+        context.unresolved_cd.as_ref()
+    }
+    pub(crate) fn cwd_unknown_from_cd(&self) -> bool {
+        self.unresolved_cd().is_some()
     }
     pub(crate) fn policy_request(&self) -> Option<&PolicyRequest> {
         match &self.data {
@@ -809,6 +810,8 @@ pub(crate) enum ArgumentRewrite {
         pattern: String,
         /// An earlier part of the request may change what the pattern matches.
         files_changed: bool,
+        /// What may change the files when `files_changed` is true.
+        file_change: Option<crate::location::FileChangeCause>,
     },
     /// The quoted pattern that grep could read as an option.
     MarkPattern(String),
@@ -831,8 +834,14 @@ pub(crate) struct Gaps {
     pub(crate) environment: Option<EnvironmentGap>,
     /// Another command may change files before or while this one runs.
     pub(crate) files_unknown: bool,
-    /// The program in another stage of its pipeline that may change them.
-    pub(crate) changing_stage: Option<String>,
+    /// An earlier mutation may have linked, renamed or removed folders.
+    pub(crate) links_changed: bool,
+    /// What first made `links_changed` true, when known.
+    pub(crate) links_cause: Option<crate::location::FileChangeCause>,
+    /// Every file change so far was a verified literal output redirection.
+    pub(crate) outputs_only: bool,
+    /// What first made files uncertain here, when known.
+    pub(crate) file_change: Option<crate::location::FileChangeCause>,
 }
 
 /// Why the form of an interpreter launch is outside execution trust.
@@ -895,7 +904,7 @@ pub(super) struct Transition {
 pub(super) struct Facts {
     pub(super) cwd_known: bool,
     #[serde(skip)]
-    pub(super) cwd_unknown_from_cd: bool,
+    pub(super) unresolved_cd: Option<super::state::UnresolvedCd>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) environment_known: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -907,14 +916,14 @@ impl Facts {
     pub(super) fn cwd(known: bool) -> Self {
         Self {
             cwd_known: known,
-            cwd_unknown_from_cd: false,
+            unresolved_cd: None,
             environment_known: None,
             arguments_known: None,
             namespace: None,
         }
     }
-    pub(super) fn cwd_cause_cd(mut self, from_cd: bool) -> Self {
-        self.cwd_unknown_from_cd = !self.cwd_known && from_cd;
+    pub(super) fn cwd_from_cd(mut self, unresolved: Option<&super::state::UnresolvedCd>) -> Self {
+        self.unresolved_cd = (!self.cwd_known).then(|| unresolved.cloned()).flatten();
         self
     }
     pub(super) fn environment(mut self, known: bool) -> Self {

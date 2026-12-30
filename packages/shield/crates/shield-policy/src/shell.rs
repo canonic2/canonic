@@ -1155,7 +1155,7 @@ impl Analysis<'_> {
                         redirection: redirect.clone(),
                         context: Some(
                             ReportFacts::cwd(!state.cwd_unknown)
-                                .cwd_cause_cd(state.cwd_unknown_from_cd),
+                                .cwd_from_cd(state.unresolved_cd.as_ref()),
                         ),
                     },
                 )
@@ -1440,7 +1440,7 @@ impl Analysis<'_> {
                 state_effect(name, None, state);
                 // Unknown operands can still name links or renames.
                 if unknown_operands_may_change(name) {
-                    state.filesystem_mutation();
+                    state.filesystem_mutation_by(Some(name));
                 }
                 state.command_outcomes();
                 return Ok(expansions.max(decision));
@@ -1583,7 +1583,7 @@ impl Analysis<'_> {
                     detail: Box::new(Invocation::Bound {
                         evaluation_model: "known-executable-restriction-bound",
                         context: ReportFacts::cwd(!state.cwd_unknown)
-                            .cwd_cause_cd(state.cwd_unknown_from_cd)
+                            .cwd_from_cd(state.unresolved_cd.as_ref())
                             .environment(!state.environment_unknown)
                             .arguments(false),
                         rewrite: expansion::quoted_grep_globs(words)
@@ -1597,6 +1597,7 @@ impl Analysis<'_> {
                                         pattern: pattern.to_owned(),
                                         files_changed: state.filesystem_unknown
                                             || self.names_changed(state),
+                                        file_change: state.file_change_cause.clone(),
                                     })
                             })
                             .or_else(|| grep_pattern::rewrite(words, &self.context.cwd))
@@ -1645,7 +1646,7 @@ impl Analysis<'_> {
                         runtime_ownership: "unverified",
                         evaluation_model: "known-executable-restriction-bound",
                         context: ReportFacts::cwd(!state.cwd_unknown)
-                            .cwd_cause_cd(state.cwd_unknown_from_cd)
+                            .cwd_from_cd(state.unresolved_cd.as_ref())
                             .environment(!state.environment_unknown)
                             .arguments(false),
                     }),
@@ -1781,7 +1782,12 @@ impl Analysis<'_> {
             trust: launch.form_gap.filter(|_| !unknown_context),
             environment: self.environment_gap(state),
             files_unknown: state.filesystem_unknown,
-            changing_stage: state.changing_stage.clone(),
+            links_changed: state.links_changed,
+            links_cause: state.links_cause.clone(),
+            outputs_only: state.filesystem_unknown
+                && !interpreter
+                && state.writes.known().is_some(),
+            file_change: state.file_change_cause.clone(),
         };
         let indirect = self.tool_nested(effects.as_ref(), span, state, depth, Some(&evaluation))?;
         budget::measure(
@@ -1866,7 +1872,7 @@ impl Analysis<'_> {
                         "literal-argv"
                     },
                     context: ReportFacts::cwd(!state.cwd_unknown)
-                        .cwd_cause_cd(state.cwd_unknown_from_cd)
+                        .cwd_from_cd(state.unresolved_cd.as_ref())
                         .environment(environment_known),
                     policy_request: policy_request.map(Box::new),
                     transition,
@@ -1927,13 +1933,13 @@ impl Analysis<'_> {
             state.variables.remove("PWD");
             state.variables.remove("OLDPWD");
         } else if creates_directories {
-            state.directory_creation();
+            state.directory_creation(&words[0]);
             state.command_outcomes();
         } else if edits_in_place {
-            state.in_place_edit();
+            state.in_place_edit(&words[0]);
             state.command_outcomes();
         } else if filesystem_may_change(words, syntax_check, environment_changed) {
-            state.filesystem_mutation();
+            state.filesystem_mutation_by(Some(&words[0]));
             state.command_outcomes();
         }
         Ok(decision.max(indirect))
@@ -2003,7 +2009,32 @@ impl Analysis<'_> {
             scope.repeated |= repeated;
             scope.absences_hold = (!scope.filesystem_unknown || scope.absences_hold)
                 && (!state.filesystem_unknown || state.edits_only);
+            // Script interpreters may import another file written earlier in
+            // the same request, so disjoint literal outputs never bypass their
+            // file-stability checks.
+            let executable_name = request.executable.rsplit('/').next().unwrap_or_default();
+            let interpreter = bindings::script_interpreter(executable_name);
+            let prior_known = !scope.filesystem_unknown;
             scope.filesystem_unknown |= state.filesystem_unknown;
+            scope.written_files = if scope.filesystem_unknown && !interpreter {
+                state.writes.known().and_then(|paths| {
+                    let mut combined = if prior_known {
+                        Vec::new()
+                    } else {
+                        scope.written_files.take()?
+                    };
+                    combined.extend(paths.iter().cloned());
+                    Some(combined)
+                })
+            } else {
+                None
+            };
+            if let Some(cause) = &state.file_change_cause {
+                crate::location::FileChangeCause::record(
+                    &mut scope.file_change_cause,
+                    cause.clone(),
+                );
+            }
             scope.other_folders.clone_from(&self.other_folders);
             if piped {
                 scope.stdin = crate::location::StdinSource::Pipe;
@@ -2429,7 +2460,7 @@ impl Analysis<'_> {
                     .as_ref()
                     .is_none_or(|name| unknown_operands_may_change(name))
                 {
-                    external.filesystem_mutation();
+                    external.filesystem_mutation_by(words[0].literal.as_deref());
                 }
                 decision
             });
@@ -3313,8 +3344,10 @@ fn filesystem_may_change(words: &[String], syntax_check: bool, environment_chang
 /// As [`filesystem_may_change`], for a known program whose operands are not.
 fn unknown_operands_may_change(name: &str) -> bool {
     !crate::location::inspects_only(name, None)
-        && (matches!(name.rsplit('/').next(), Some("find" | "rg" | "git"))
-            || filesystem_may_change(&[name.to_owned()], false, false))
+        && (matches!(
+            name.rsplit('/').next(),
+            Some("find" | "rg" | "git" | "date" | "hostname")
+        ) || filesystem_may_change(&[name.to_owned()], false, false))
 }
 
 fn parent_directory_builtin(words: &[String]) -> bool {

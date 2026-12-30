@@ -929,18 +929,43 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
                 "another command in this request may change files before or while it runs",
             ][..],
         ),
-        // The command's own output opens before it runs.
+        // Script interpreters do not reuse disjoint-output exemptions because
+        // a script may import or read other files created by an earlier redirection.
         (
             "node input.mjs > out.txt",
             Some(&empty),
             "ask",
-            &["file requirement", "without an output redirection"][..],
+            &[
+                "rule `input`",
+                "file requirement",
+                "an output redirection in this request may change files before or while it runs",
+            ][..],
+        ),
+        (
+            "node input.mjs > input.mjs",
+            Some(&empty),
+            "ask",
+            &[
+                "rule `input`",
+                "file requirement",
+                "an output redirection in this request may change files before or while it runs",
+            ][..],
+        ),
+        (
+            "git status --short > helper.mjs; node input.mjs",
+            Some(&empty),
+            "ask",
+            &[
+                "rule `input`",
+                "file requirement",
+                "an output redirection in this request may change files before or while it runs",
+            ][..],
         ),
         (
             "touch other.mjs; git status --short | node input.mjs",
             Some(&empty),
             "ask",
-            &["another command in this request may change files"][..],
+            &["an earlier `touch` in this request may change files before it runs"][..],
         ),
         // A wildcard is judged by the files it lists, or named when it can't be.
         (
@@ -955,7 +980,7 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
             "ask",
             &[
                 "shell wildcard `in*.mjs`",
-                "this request may change before or while the command runs",
+                "an earlier `touch` in this request may change before the command runs",
                 "name the files",
             ][..],
         ),
@@ -966,7 +991,7 @@ fn trusted_execution_guidance_names_why_it_does_not_apply() {
             "ask",
             &[
                 "shell wildcard `in*.mjs`",
-                "this request may change before or while the command runs",
+                "the `touch` stage of its pipeline may change while the command runs",
                 "Run the command with the wildcard on its own",
             ][..],
         ),

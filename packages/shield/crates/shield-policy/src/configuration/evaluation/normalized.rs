@@ -1,5 +1,7 @@
 //! Typed normalized and nested-shell diagnostic evidence.
 use crate::{
+    agent_message::program_name,
+    location::FileChangeCause,
     policy::{
         self, Decision,
         resolution::{
@@ -8,7 +10,7 @@ use crate::{
         },
     },
     shell::{
-        ArgumentRewrite, Coverage, EnvironmentGap, Operation, PolicyRequest, Report, TrustGap,
+        ArgumentRewrite, Coverage, EnvironmentGap, Gaps, Operation, PolicyRequest, Report, TrustGap,
     },
 };
 use serde::Serialize;
@@ -233,7 +235,7 @@ impl Evaluation {
             else {
                 continue;
             };
-            let cwd_from_cd = operation.cwd_unknown_from_cd();
+            let unresolved_cd = operation.unresolved_cd();
             let reference = reference(operation);
             for matched in evaluation
                 .matches
@@ -264,7 +266,7 @@ impl Evaluation {
                     .cloned()
                     .map(|mut item| {
                         item.operation_ref.clone_from(&reference);
-                        if cwd_from_cd
+                        if let Some(cd) = unresolved_cd
                             && item.code == "evidence_unavailable"
                             && let Some(evidence) = item
                                 .evidence
@@ -272,7 +274,7 @@ impl Evaluation {
                                 .and_then(serde_json::Value::as_object_mut)
                             && evidence.get("cwd_unknown") == Some(&serde_json::Value::Bool(true))
                         {
-                            evidence.insert("cwd_cause".into(), serde_json::json!("cd"));
+                            annotate_unresolved_cd(evidence, cd.blocker.as_ref());
                         }
                         if operation.after_failed_cd
                             && let Some(location) = item
@@ -476,6 +478,32 @@ fn unresolved_folder_reason(operation: &Operation) -> (String, Vec<String>) {
     if operation.missing_folder.is_some() {
         return missing_folder_reason(operation, false);
     }
+    if let Some(gaps) = operation.gaps()
+        && gaps.links_changed
+        && let Some(cause) = gaps.links_cause.as_ref()
+        && let Some(subject) = cause.subject()
+    {
+        let (timing, alternative) = match cause {
+            FileChangeCause::EarlierCommand(_) => (
+                "before `cd` runs",
+                format!(
+                    "Run `{}` in a separate command first, then run `cd` and the commands after it.",
+                    cause.program().unwrap_or_default()
+                ),
+            ),
+            FileChangeCause::PipelineStage(_) => ("while `cd` runs", RUN_SEPARATELY.into()),
+            FileChangeCause::OutputRedirection | FileChangeCause::Unknown => {
+                return (
+                    "changes to a folder Shield could not resolve, so the user decides where the commands after it run".into(),
+                    vec!["Check that the folder exists, then use its absolute path. If an earlier command in this request may create, move or link folders, run that command separately first.".into()],
+                );
+            }
+        };
+        return (
+            format!("could not be resolved because {subject} may move or link folders {timing}"),
+            vec![alternative],
+        );
+    }
     (
         "changes to a folder Shield could not resolve, so the user decides where the commands after it run".into(),
         vec!["Check that the folder exists, then use its absolute path. If an earlier command in this request may create, move or link folders, run that command separately first.".into()],
@@ -618,16 +646,6 @@ fn listed(shown: &[String], total: usize) -> String {
         format!("{text} and {more} more")
     }
 }
-/// An executable's file name, when a message can show it.
-fn program_name(executable: &str) -> Option<&str> {
-    let name = executable.rsplit('/').next()?;
-    (!name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b)))
-    .then_some(name)
-}
 /// How a message refers to the operation: its source when that can be shown.
 fn subject(
     operation: &Operation,
@@ -731,15 +749,28 @@ fn run_directly(name: Option<&str>) -> String {
         _ => "Run each command directly as its own simple command, without sh -c, eval, xargs or find -exec.".into(),
     }
 }
-fn wildcard_reason(pattern: &str, files_changed: bool, denied: bool) -> (u8, String, Vec<String>) {
+fn wildcard_reason(
+    pattern: &str,
+    files_changed: bool,
+    file_change: Option<&FileChangeCause>,
+    denied: bool,
+) -> (u8, String, Vec<String>) {
     let (cause, alternative) = if files_changed {
+        let timing = match file_change {
+            Some(FileChangeCause::PipelineStage(_)) => "while the command runs",
+            _ => "before the command runs",
+        };
+        let cause = file_change.and_then(FileChangeCause::subject).map_or_else(
+            || "whose files this request may change before or while the command runs".to_owned(),
+            |subject| format!("whose files {subject} may change {timing}"),
+        );
         (
-            "whose files this request may change before or while the command runs",
+            cause,
             "Run the command with the wildcard on its own, or name the files.",
         )
     } else {
         (
-            "whose files Shield could not list",
+            "whose files Shield could not list".to_owned(),
             "List the intended files, then retry with explicit filenames. If the program should receive the pattern itself, quote it.",
         )
     };
@@ -763,9 +794,15 @@ fn reason(
     if let Some(ArgumentRewrite::ListFiles {
         pattern,
         files_changed,
+        file_change,
     }) = operation.argument_rewrite()
     {
-        return Some(wildcard_reason(pattern, *files_changed, denied));
+        return Some(wildcard_reason(
+            pattern,
+            *files_changed,
+            file_change.as_ref(),
+            denied,
+        ));
     }
     if !denied && let Some((check, name)) = operation.command_environment_ask() {
         return Some(command_environment_reason(operation, check, name));
@@ -1042,25 +1079,9 @@ fn trust_gap_reason(
     }
     if gaps.files_unknown
         && let Some(check) = unknown("/requirements/argument_paths")
+        && let Some(reason) = files_unknown_reason(gaps, check)
     {
-        let (cause, alternative) = match gaps.changing_stage.as_deref().and_then(program_name) {
-            Some(stage) => (
-                format!("the `{stage}` stage of its pipeline may change files while it runs"),
-                RUN_SEPARATELY,
-            ),
-            None => (
-                "an output redirection or another command in this request may change files before or while it runs".into(),
-                "Run it as a separate command without an output redirection, in the same working directory and environment, and preserve the original order and conditions.",
-            ),
-        };
-        return Some((
-            2,
-            format!(
-                "matches rule `{}`, whose file requirement could not be checked because {cause}, so the user decides",
-                check.rule_ref.rule_id()
-            ),
-            vec![alternative.into()],
-        ));
+        return Some(reason);
     }
     if !operation.interpreter_needs_review() || !evaluation.allows_trusted_execution() {
         return None;
@@ -1094,6 +1115,71 @@ fn trust_gap_reason(
         vec![alternative.into()],
     ))
 }
+fn annotate_unresolved_cd(
+    evidence: &mut serde_json::Map<String, serde_json::Value>,
+    blocker: Option<&FileChangeCause>,
+) {
+    evidence.insert("cwd_cause".into(), serde_json::json!("cd"));
+    let Some(cause) = blocker else {
+        return;
+    };
+    let kind = match cause {
+        FileChangeCause::EarlierCommand(_) => "earlier_command",
+        FileChangeCause::PipelineStage(_) => "pipeline_stage",
+        FileChangeCause::OutputRedirection | FileChangeCause::Unknown => return,
+    };
+    if let Some(program) = cause.program() {
+        evidence.insert("cwd_blocker_kind".into(), serde_json::json!(kind));
+        evidence.insert("cwd_blocker".into(), serde_json::json!(program));
+    }
+}
+
+fn files_unknown_reason(
+    gaps: &Gaps,
+    check: &policy::rules::Check,
+) -> Option<(u8, String, Vec<String>)> {
+    let overlap = check
+        .evidence
+        .as_ref()
+        .is_some_and(|evidence| evidence["output_overlap"] == true);
+    if gaps.outputs_only && !overlap {
+        return None;
+    }
+    let (cause, alternative) = match (
+        gaps.file_change.as_ref(),
+        gaps.file_change.as_ref().and_then(FileChangeCause::subject),
+    ) {
+        (Some(FileChangeCause::PipelineStage(_)), Some(subject)) => (
+            format!("{subject} may change files while it runs"),
+            RUN_SEPARATELY,
+        ),
+        (Some(FileChangeCause::EarlierCommand(_)), Some(subject)) => (
+            format!("{subject} may change files before it runs"),
+            RUN_SEPARATELY,
+        ),
+        (Some(FileChangeCause::OutputRedirection), Some(subject)) if overlap => (
+            format!("{subject} may overwrite a checked input file"),
+            "Redirect output to a separate file, or run the command without an output redirection.",
+        ),
+        (Some(FileChangeCause::OutputRedirection), Some(subject)) => (
+            format!("{subject} may change files before or while it runs"),
+            "Run it as a separate command without an output redirection, in the same working directory and environment, and preserve the original order and conditions.",
+        ),
+        _ => (
+            "an output redirection or another command in this request may change files before or while it runs".to_owned(),
+            "Run it as a separate command without an output redirection, in the same working directory and environment, and preserve the original order and conditions.",
+        ),
+    };
+    Some((
+        2,
+        format!(
+            "matches rule `{}`, whose file requirement could not be checked because {cause}, so the user decides",
+            check.rule_ref.rule_id()
+        ),
+        vec![alternative.into()],
+    ))
+}
+
 fn rule_ask(evaluation: &policy::Evaluation) -> (u8, String, Vec<String>) {
     if evaluation.matches.is_empty() {
         return (

@@ -7903,7 +7903,7 @@ fn trusted_wildcards_in_a_list_pass_native_hooks_as_the_files_they_list() {
         let shown = changed.to_string();
         for fragment in [
             "`tests/*.test.mjs`",
-            "this request may change before or while the command runs",
+            "an earlier `touch` in this request may change before the command runs",
         ] {
             assert!(shown.contains(fragment), "{agent}: {changed}");
         }

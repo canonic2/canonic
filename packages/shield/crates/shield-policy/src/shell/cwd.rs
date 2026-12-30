@@ -71,16 +71,22 @@ impl Directory {
 pub(super) struct Set {
     pub(super) paths: Vec<Directory>,
     pub(super) unknown: bool,
-    pub(super) unknown_from_cd: bool,
+    pub(super) unresolved_cd: Option<super::state::UnresolvedCd>,
 }
 
 impl Set {
     pub(super) fn join(&mut self, other: &Self) {
-        self.unknown_from_cd = match (self.unknown, other.unknown) {
-            (true, true) => self.unknown_from_cd && other.unknown_from_cd,
-            (true, false) => self.unknown_from_cd,
-            (false, true) => other.unknown_from_cd,
-            (false, false) => false,
+        self.unresolved_cd = match (self.unknown, other.unknown) {
+            (true, true) => self
+                .unresolved_cd
+                .as_ref()
+                .zip(other.unresolved_cd.as_ref())
+                .map(|(left, right)| super::state::UnresolvedCd {
+                    blocker: left.blocker.clone().or_else(|| right.blocker.clone()),
+                }),
+            (true, false) => self.unresolved_cd.clone(),
+            (false, true) => other.unresolved_cd.clone(),
+            (false, false) => None,
         };
         self.unknown |= other.unknown;
         if self.unknown {
@@ -127,7 +133,7 @@ impl Set {
         if self.paths.len() > MAX_ALTERNATIVES {
             self.paths.clear();
             self.unknown = true;
-            self.unknown_from_cd = false;
+            self.unresolved_cd = None;
         }
     }
 }
@@ -159,13 +165,16 @@ impl State {
         Set {
             paths: self.cwd_paths.clone(),
             unknown: self.cwd_unknown,
-            unknown_from_cd: self.cwd_unknown_from_cd,
+            unresolved_cd: self.unresolved_cd.clone(),
         }
     }
 
     pub(super) fn set_directories(&mut self, directories: Set) {
         self.cwd_unknown = directories.unknown;
-        self.cwd_unknown_from_cd = directories.unknown && directories.unknown_from_cd;
+        self.unresolved_cd = directories
+            .unknown
+            .then_some(directories.unresolved_cd)
+            .flatten();
         self.cwd_paths = directories.paths;
     }
 
@@ -239,58 +248,121 @@ impl State {
         }
     }
 
+    /// Record the first file-change cause, letting a command, pipeline stage or
+    /// unnamed mutation supersede an earlier output-redirection-only cause.
+    pub(super) fn record_file_change(&mut self, cause: crate::location::FileChangeCause) {
+        crate::location::FileChangeCause::record(&mut self.file_change_cause, cause);
+    }
+
+    fn files_unknown(&mut self) {
+        self.filesystem_unknown = true;
+        self.names_unknown = true;
+        self.writes.forget();
+        self.edits_only = false;
+    }
+
     /// Invalidate observations for later `cd` targets. The shell remains
     /// bound to its current directory, with the same rename exposure as the
     /// starting directory.
     pub(super) fn filesystem_mutation(&mut self) {
-        self.output_opening();
+        self.filesystem_mutation_by(None);
+    }
+
+    /// As [`Self::filesystem_mutation`], attributing the uncertainty to the
+    /// earlier `program` when one is known.
+    pub(super) fn filesystem_mutation_by(&mut self, program: Option<&str>) {
+        let cause = program.map_or(crate::location::FileChangeCause::Unknown, |program| {
+            crate::location::FileChangeCause::EarlierCommand(program.to_owned())
+        });
+        self.record_file_change(cause.clone());
+        crate::location::FileChangeCause::record(&mut self.links_cause, cause);
+        self.files_unknown();
         self.links_changed = true;
     }
 
     /// Another stage of the same pipeline may change files while this one runs.
-    pub(super) fn sibling_mutation(&mut self, sibling: &Node) {
-        if !self.filesystem_unknown {
-            self.changing_stage = super::state::changing_stage(sibling).map(str::to_owned);
-        }
-        self.filesystem_mutation();
+    pub(super) fn sibling_mutation(&mut self, stage: Option<&str>) {
+        let cause = stage.map_or(crate::location::FileChangeCause::Unknown, |stage| {
+            crate::location::FileChangeCause::PipelineStage(stage.to_owned())
+        });
+        self.record_file_change(cause.clone());
+        crate::location::FileChangeCause::record(&mut self.links_cause, cause);
+        self.files_unknown();
+        self.links_changed = true;
     }
 
     /// A literal sed edit in place that creates nothing: later names observed
     /// absent stay absent, but `cd` targets may have been replaced.
-    pub(super) fn in_place_edit(&mut self) {
+    pub(super) fn in_place_edit(&mut self, program: &str) {
         let only = !self.filesystem_unknown || self.edits_only;
-        self.filesystem_mutation();
+        self.filesystem_mutation_by(Some(program));
         self.edits_only = only;
     }
 
     /// A literal `mkdir`: later `cd` targets may exist only once it runs, but
     /// no existing path component can have become a link.
-    pub(super) fn directory_creation(&mut self) {
-        self.output_opening();
+    pub(super) fn directory_creation(&mut self, program: &str) {
+        self.record_file_change(crate::location::FileChangeCause::EarlierCommand(
+            program.to_owned(),
+        ));
+        self.files_unknown();
         self.directories_created = true;
     }
 
     /// Opening an output can create a file, but it creates no link and renames
     /// nothing, so an existing `cd` target still names the same folder.
     pub(super) fn output_opening(&mut self) {
-        self.filesystem_unknown = true;
-        self.names_unknown = true;
-        self.edits_only = false;
+        self.record_file_change(crate::location::FileChangeCause::OutputRedirection);
+        self.files_unknown();
     }
 
-    /// Open the output at `path`, which adds at most that one name.
+    /// Open the output at `path`, which adds at most that one name and writes
+    /// only that resolved destination when it is a regular file or absent under
+    /// an existing directory.
     pub(super) fn output_file(&mut self, path: &Path) {
+        self.record_file_change(crate::location::FileChangeCause::OutputRedirection);
         self.filesystem_unknown = true;
         self.edits_only = false;
-        if path.exists() {
+        if self.names_unknown && self.writes.is_unknown() {
             return;
         }
-        // Writing through a dangling link creates the file it points to.
-        if path.is_symlink() {
-            self.names_unknown = true;
-        } else {
-            self.created.insert(crate::location::resolve_existing(path));
+        let destination = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                let file = path.canonicalize().ok().filter(|file| file.is_file());
+                // Writing through a dangling or non-file link opens an unverified target.
+                self.names_unknown |= file.is_none() && metadata.file_type().is_symlink();
+                file
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let resolved = crate::location::resolve_existing(path);
+                self.created.insert(resolved.clone());
+                Some(resolved).filter(|file| file.parent().is_some_and(Path::is_dir))
+            }
+            Err(_) => {
+                self.names_unknown = true;
+                None
+            }
+        };
+        match destination {
+            Some(file) => self.writes.insert(file),
+            None => self.writes.forget(),
         }
+    }
+
+    /// Merge filesystem uncertainty and tracked writes from another branch or
+    /// finished subshell into `self`.
+    pub(super) fn merge_filesystem_effects(&mut self, other: &Self) {
+        self.links_changed |= other.links_changed;
+        if let Some(cause) = &other.links_cause {
+            crate::location::FileChangeCause::record(&mut self.links_cause, cause.clone());
+        }
+        self.names_unknown |= other.names_unknown;
+        self.created.extend(other.created.iter().cloned());
+        self.writes.merge(&other.writes);
+        if let Some(cause) = &other.file_change_cause {
+            self.record_file_change(cause.clone());
+        }
+        self.directories_created |= other.directories_created;
     }
 
     /// What a finished subshell or launch, started from this state, did to the
@@ -300,10 +372,7 @@ impl State {
             self.filesystem_unknown = true;
             self.edits_only = false;
         }
-        self.links_changed |= subshell.links_changed;
-        self.names_unknown |= subshell.names_unknown;
-        self.created.extend(subshell.created.iter().cloned());
-        self.directories_created |= subshell.directories_created;
+        self.merge_filesystem_effects(subshell);
     }
 }
 
@@ -578,11 +647,23 @@ pub(super) fn leading_folder(tree: &Node) -> Option<PathBuf> {
 }
 
 pub(super) fn change(state: &mut State, target: Target) {
-    let unknown_from_cd = !state.cwd_unknown || state.cwd_unknown_from_cd;
+    let unresolved_cd = if state.cwd_unknown {
+        state.unresolved_cd.clone()
+    } else {
+        let blocker = (target.directory.is_none() && state.links_changed)
+            .then(|| {
+                state
+                    .links_cause
+                    .clone()
+                    .filter(|cause| cause.program().is_some())
+            })
+            .flatten();
+        Some(super::state::UnresolvedCd { blocker })
+    };
     let unknown = || Set {
         paths: vec![],
         unknown: true,
-        unknown_from_cd,
+        unresolved_cd: unresolved_cd.clone(),
     };
     let success = target.directory.map_or_else(unknown, |path| Set {
         paths: vec![path],

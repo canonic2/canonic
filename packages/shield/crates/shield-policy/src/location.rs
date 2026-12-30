@@ -19,6 +19,7 @@ pub mod gate;
 mod git;
 pub(crate) mod glob;
 pub use git::{noop_editor as git_noop_editor, restore_operands as git_restore_operands};
+mod inspect;
 mod node;
 mod policy_paths;
 pub use policy_paths::EXCLUSION_CODES;
@@ -42,9 +43,23 @@ mod read_access;
 pub use read_access::{ReadAccess, resolve_existing};
 mod working_files;
 mod writers;
-pub use working_files::{FileSearch, StdinSource, WorkingFiles};
+pub use working_files::{FileChangeCause, FileSearch, StdinSource, WorkingFiles};
 
 const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Whether `executable` names the bare `tool` or an installation in a standard
+/// system bin folder or `home_subpath` beneath the user's home directory.
+fn installed_tool(executable: &str, tool: &str, home_subpath: &str) -> bool {
+    executable == tool
+        || ["/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
+            .iter()
+            .any(|prefix| {
+                executable
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest == tool)
+            })
+        || std::env::home_dir().is_some_and(|home| Path::new(executable) == home.join(home_subpath))
+}
 
 /// Computes the BLAKE3 digest of a canonical regular executable inside `project`.
 /// Never follows a redirected build path or reads more than 512 MiB.
@@ -722,6 +737,7 @@ pub struct Observer {
     targets: OnceCell<Targets>,
     executable_blake3: OnceCell<Option<blake3::Hash>>,
     location_evidence: RefCell<Option<Value>>,
+    output_overlap: Cell<bool>,
     observations: Cell<usize>,
     unverified: Cell<bool>,
 }
@@ -781,6 +797,7 @@ impl Observer {
             targets: OnceCell::new(),
             executable_blake3: OnceCell::new(),
             location_evidence: RefCell::default(),
+            output_overlap: Cell::new(false),
             observations: Cell::new(0),
             unverified: Cell::new(false),
         }
@@ -1398,6 +1415,31 @@ impl Observer {
             .is_some_and(|scope| scope.filesystem_unknown)
     }
 
+    /// Canonical destinations of literal output redirections when every file
+    /// change in scope is accounted for by them.
+    fn known_written_files(&self) -> Option<&[PathBuf]> {
+        self.working_files
+            .as_ref()
+            .filter(|scope| scope.filesystem_unknown)
+            .and_then(|scope| scope.written_files.as_deref())
+    }
+
+    /// Whether an already canonicalized existing regular file `input` is
+    /// provably disjoint from every literal output destination in `written`.
+    fn disjoint_from_written(&self, input: &Path, written: &[PathBuf]) -> bool {
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (input, written);
+            return false;
+        }
+        #[cfg(any(unix, windows))]
+        {
+            written
+                .iter()
+                .all(|path| path != input && self.same_entry(input, path) == Ok(false))
+        }
+    }
+
     /// Whether a relative operand missing here exists in another folder the
     /// command may run in, so the uncertain folder explains the absence.
     fn in_other_folder(&self, path: &Path) -> bool {
@@ -1481,6 +1523,7 @@ impl Observer {
 impl crate::policy::rules::resources::Resources for Observer {
     fn begin_location_check(&self) {
         self.location_evidence.replace(Some(Value::Null));
+        self.output_overlap.set(false);
     }
 
     fn finish_location_check(&self) -> Option<Value> {
@@ -1539,6 +1582,12 @@ impl crate::policy::rules::resources::Resources for Observer {
         self.argument_path(path, predicate, recursive, false, patterns)
     }
     fn predicate_evidence(&self, key: &str) -> Option<Value> {
+        if key == "argument_paths" {
+            return self
+                .output_overlap
+                .get()
+                .then(|| serde_json::json!({"output_overlap": true}));
+        }
         if !matches!(key, "targets" | "sources") {
             return None;
         }
@@ -1566,7 +1615,35 @@ impl crate::policy::rules::resources::Resources for Observer {
         });
         if let Some((path, code)) = resource {
             let path = reported(path, &self.cwd)?;
-            let evidence = serde_json::json!({"resource":{"path":path,"code":code}});
+            let mut item = serde_json::Map::new();
+            item.insert("path".into(), path.into());
+            item.insert("code".into(), code.into());
+            if code == "absence_unverified"
+                && let Some(cause) = self
+                    .working_files
+                    .as_ref()
+                    .and_then(|scope| scope.file_change_cause.as_ref())
+            {
+                match cause {
+                    FileChangeCause::EarlierCommand(_) => {
+                        if let Some(program) = cause.program() {
+                            item.insert("blocker_kind".into(), "earlier_command".into());
+                            item.insert("blocker".into(), program.into());
+                        }
+                    }
+                    FileChangeCause::PipelineStage(_) => {
+                        if let Some(program) = cause.program() {
+                            item.insert("blocker_kind".into(), "pipeline_stage".into());
+                            item.insert("blocker".into(), program.into());
+                        }
+                    }
+                    FileChangeCause::OutputRedirection => {
+                        item.insert("blocker_kind".into(), "output_redirection".into());
+                    }
+                    FileChangeCause::Unknown => {}
+                }
+            }
+            let evidence = serde_json::json!({"resource": Value::Object(item)});
             return crate::json::fits(&evidence, 1024).then_some(evidence);
         }
         if targets.complete {
@@ -1638,19 +1715,23 @@ impl crate::policy::rules::resources::Resources for Observer {
         if path.is_empty() || path == "-" || path.contains('\0') {
             return Ok(Some("evidence_unavailable"));
         }
-        if existing_file
-            && self
-                .working_files
-                .as_ref()
-                .is_some_and(|scope| scope.filesystem_unknown)
-        {
+        let written = self.known_written_files();
+        if existing_file && self.filesystem_unknown() && written.is_none() {
             return Ok(Some("evidence_unavailable"));
         }
         let Some(path) = self.observed(Path::new(path), true) else {
             return Ok(Some("evidence_unavailable"));
         };
-        if existing_file && !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-            return Ok(Some("evidence_unavailable"));
+        if existing_file {
+            if !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                return Ok(Some("evidence_unavailable"));
+            }
+            if let Some(written) = written
+                && !self.disjoint_from_written(&path, written)
+            {
+                self.output_overlap.set(true);
+                return Ok(Some("evidence_unavailable"));
+            }
         }
         self.path(
             predicate,

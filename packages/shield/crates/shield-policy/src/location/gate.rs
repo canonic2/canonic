@@ -13,11 +13,7 @@ pub enum Effect {
 
 #[must_use]
 pub fn matches_executable(executable: &str) -> bool {
-    matches!(
-        executable,
-        "gate" | "/usr/bin/gate" | "/usr/local/bin/gate" | "/opt/homebrew/bin/gate"
-    ) || std::env::home_dir()
-        .is_some_and(|home| Path::new(executable) == home.join(".local/bin/gate"))
+    super::installed_tool(executable, "gate", ".local/bin/gate")
 }
 
 /// Gate resolves pathspecs from the checkout discovered above the physical cwd.
@@ -130,6 +126,19 @@ pub fn inspect<'a>(arguments: &[&'a str]) -> Option<(Effect, &'a str, Vec<&'a st
     Some((effect, command, operands))
 }
 
+/// Whether a Gate CLI invocation only reads or inspects repository state
+/// without changing files.
+pub(super) fn inspects_only(arguments: &[String]) -> bool {
+    let words: Vec<_> = arguments.iter().map(String::as_str).collect();
+    let Some((Effect::Metadata | Effect::Read, _, _)) = inspect(&words) else {
+        return false;
+    };
+    !words
+        .iter()
+        .take_while(|word| **word != "--")
+        .any(|word| word.starts_with("--ou") || word.starts_with("--ext"))
+}
+
 pub(super) fn targets(input: &Input, project: &Path, cwd: &Path) -> Option<Targets> {
     let Input::Argv {
         executable,
@@ -238,6 +247,28 @@ mod tests {
                 expected,
                 "{args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn gate_inspects_only_for_metadata_and_read_forms() {
+        let words = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        for allowed in [
+            &["status"][..],
+            &["status", "-r", "public"],
+            &["explain", "--", "README.md"],
+            &["diff", "--stat"],
+            &["discard", "--dry-run", "--", "a.txt"],
+        ] {
+            assert!(inspects_only(&words(allowed)), "{allowed:?}");
+        }
+        for rejected in [
+            &["discard", "--", "a.txt"][..],
+            &["commit", "-r", "public", "-m", "msg"],
+            &["diff", "--output=out.diff"],
+            &["status", "--project=other"],
+        ] {
+            assert!(!inspects_only(&words(rejected)), "{rejected:?}");
         }
     }
 }
