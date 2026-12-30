@@ -1,5 +1,6 @@
 use super::super::{DefaultMode, IntegrationChoice, configure_fixture, tests::fixture};
 use super::*;
+use crate::review::integrations::agy_startup::{ADVISORY, SETTINGS, advisory_at};
 use serde_json::json;
 use std::fs;
 
@@ -13,8 +14,14 @@ fn plain_launch_requires_installed_project_hooks() {
         IntegrationChoice::agent("agy"),
         DefaultMode::DenyAsks,
     );
-    let active = status();
+    let mut active = status();
     assert!(installed(&active), "{active}");
+    // Unrelated checks or warnings that put status in `attention` do not hide
+    // the startup preference while Antigravity's own hooks are installed.
+    active["state"] = json!("attention");
+    assert!(installed(&active), "{active}");
+    active["policy_files"]["error"] = json!("broken policy");
+    assert!(!installed(&active), "{active}");
     let path = root.path().join(".agents/hooks.json");
     let mut hooks: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     hooks["shield-project-enforcement"]["enabled"] = json!(false);
@@ -47,7 +54,7 @@ fn personal_command_rules_and_unrelated_settings_survive() {
     let original = r#"{
         "agentMode":"auto","enableTerminalSandbox":false,
         "permissions":{"allow":["command(acme status)"],"ask":["command(acme push)"],"deny":["command(acme remove)"]},
-        "toolPermission":"request-review","other":{"number":12345678901234567890123456}
+        "toolPermission":"proceed-in-sandbox","other":{"number":12345678901234567890123456}
     }"#;
     fs::write(&path, original).unwrap();
     assert!(!configure(&path, || Ok(false)).unwrap());
@@ -68,9 +75,49 @@ fn explicit_mode_and_command_review_choices_stay_in_effect() {
         r#"{"agentMode":"plan"}"#,
         r#"{"toolPermission":"strict"}"#,
         r#"{"toolPermission":"always-proceed"}"#,
-        r#"{"toolPermission":"proceed-in-sandbox"}"#,
     ] {
         assert!(preference(original).unwrap().is_none(), "{original}");
+    }
+}
+
+#[test]
+fn advisory_reports_auto_mode_and_clears_once_settled() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().canonicalize().unwrap().join(SETTINGS);
+    let agy = [json!({"agent":"agy","surface":"native-hooks","status":"installed"})];
+    let degraded = [json!({"agent":"agy","surface":"native-hooks","status":"degraded"})];
+    let claude = [json!({"agent":"claude","surface":"native-hooks","status":"installed"})];
+
+    assert_eq!(advisory_at(&path, &agy, true), Some(ADVISORY));
+    assert_eq!(advisory_at(&path, &agy, false), None);
+    assert_eq!(advisory_at(&path, &degraded, true), None);
+    assert_eq!(advisory_at(&path, &claude, true), None);
+
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for needs_setup in [
+        "{}",
+        r#"{"agentMode":"auto"}"#,
+        r#"{"agentMode":"auto","toolPermission":"proceed-in-sandbox"}"#,
+        r#"{"agentMode":"accept-edits","enableTerminalSandbox":false}"#,
+    ] {
+        fs::write(&path, needs_setup).unwrap();
+        assert_eq!(
+            advisory_at(&path, &agy, true),
+            Some(ADVISORY),
+            "{needs_setup}"
+        );
+    }
+    for settled in [
+        r#"{"agentMode":"accept-edits","enableTerminalSandbox":true}"#,
+        r#"{"agentMode":"accept-edits","enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox"}"#,
+        r#"{"agentMode":""}"#,
+        r#"{"agentMode":"plan"}"#,
+        r#"{"toolPermission":"strict"}"#,
+        r#"{"toolPermission":"always-proceed"}"#,
+        "[",
+    ] {
+        fs::write(&path, settled).unwrap();
+        assert_eq!(advisory_at(&path, &agy, true), None, "{settled}");
     }
 }
 
@@ -111,4 +158,6 @@ fn linked_settings_do_not_trigger_review() {
     std::os::unix::fs::symlink(&target, &path).unwrap();
     assert!(configure(&path, || panic!("linked settings")).is_err());
     assert_eq!(fs::read_to_string(target).unwrap(), "{}");
+    let agy = [json!({"agent":"agy","surface":"native-hooks","status":"installed"})];
+    assert_eq!(advisory_at(&path, &agy, true), None);
 }

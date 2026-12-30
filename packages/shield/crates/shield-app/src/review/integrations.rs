@@ -81,6 +81,7 @@ pub(crate) mod host_definition;
 pub(crate) use choice::IntegrationChoice;
 pub(in crate::review) mod access_roots;
 pub(in crate::review) mod activation;
+pub(in crate::review) mod agy_startup;
 mod claude_permissions;
 mod codex_permissions;
 mod connections;
@@ -1147,13 +1148,35 @@ pub(in crate::review) fn status_with(
             "discovery":"restart host; trust project, review native hooks and approve MCP",
             "operator_protection":"native hooks can be skipped or fail open on host timeout/startup failure; no same-user OS isolation"
         });
-        if let Some(advisory) = prefix_advisory {
-            report["advisories"] = json!([advisory]);
-        }
         reporting::complete(&mut report, state, published);
+        attach_advisories(&mut report, root, prefix_advisory, state.settings.enabled());
         Ok::<_, Error>(report)
     })();
     inspected.unwrap_or_else(|e| json!({"registered_integrations":[],"installed_integrations":[],"diagnostics":[e.to_string()],"repair_needed":true,"tool_interception":"unknown","live_host_verification":"unverified","verification":{"state":"unverified"}}))
+}
+
+fn attach_advisories(
+    report: &mut Value,
+    root: &Path,
+    prefix_advisory: Option<&'static str>,
+    enforcement_enabled: bool,
+) {
+    let mut advisories = Vec::new();
+    if let Some(advisory) = prefix_advisory {
+        advisories.push(advisory);
+    }
+    if let Some(advisory) = agy_startup::advisory(
+        root,
+        report["installed_integrations"]
+            .as_array()
+            .map_or(&[], Vec::as_slice),
+        enforcement_enabled,
+    ) {
+        advisories.push(advisory);
+    }
+    if !advisories.is_empty() {
+        report["advisories"] = json!(advisories);
+    }
 }
 
 fn installed_integration_rows(

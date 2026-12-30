@@ -2230,10 +2230,37 @@ fn agy_startup_is_a_separate_personal_choice_after_project_setup() {
         );
         assert_eq!(result["code"], 0, "{result}");
     };
+    let query_home = |args: &[&str]| -> Value {
+        let output = cargo_bin_cmd!("shield")
+            .args(args)
+            .args(["--json", "--project"])
+            .arg(root.path())
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("LOCALAPPDATA", &home)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&output).expect("structured public inspection")
+    };
     let setup = ["setup", "--agent", "agy"];
     run(&setup, "yes\nno\n");
     assert!(read_hooks().get("shield-project-enforcement").is_some());
     assert!(!settings.exists());
+    for command in ["status", "doctor"] {
+        let report = query_home(&[command]);
+        assert_eq!(report["state"], "configured", "{command}: {report}");
+        assert!(
+            report["coverage"]["advisories"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row
+                    .as_str()
+                    .is_some_and(|text| text.contains("Antigravity CLI's auto mode")))),
+            "{command}: {report}"
+        );
+    }
     run(&["setup", "--agent", "agy", "--dry-run"], "");
     assert!(!settings.exists());
     run(&setup, "yes\n");
@@ -2242,10 +2269,39 @@ fn agy_startup_is_a_separate_personal_choice_after_project_setup() {
         serde_json::from_slice::<Value>(&saved).unwrap(),
         json!({"agentMode":"accept-edits","enableTerminalSandbox":true})
     );
+    for command in ["status", "doctor"] {
+        let report = query_home(&[command]);
+        assert!(
+            report["coverage"]["advisories"].is_null(),
+            "{command}: {report}"
+        );
+    }
     run(&setup, "");
     run(&["setup", "--agent", "agy", "--remove"], "yes\n");
     assert_eq!(read_hooks(), other);
     assert_eq!(std::fs::read(settings).unwrap(), saved);
+}
+
+#[test]
+#[cfg(unix)]
+fn init_with_agy_offers_startup_preference() {
+    let root = TempDir::new().expect("project");
+    let home = TempDir::new().expect("personal home");
+    let home = home.path().canonicalize().unwrap();
+    let settings = home.join(".gemini/antigravity-cli/settings.json");
+    let result = guided_in_home(
+        &root,
+        &["init", "--agent", "agy"],
+        "\nyes\nyes\n",
+        assert_cmd::cargo::cargo_bin!("shield"),
+        &home,
+    );
+    assert_eq!(result["code"], 0, "{result}");
+    let saved = std::fs::read(&settings).expect("approved user preference from init");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap(),
+        json!({"agentMode":"accept-edits","enableTerminalSandbox":true})
+    );
 }
 
 #[test]
