@@ -256,7 +256,19 @@ pub(super) fn approvals(value: &Value) -> String {
         }
         output.push('\n');
     }
-    output.push_str("Inspect one with shield request show <request>; decide with shield request approve or shield request deny.\n");
+    if rows.iter().any(|row| row["type"] == "hook") {
+        output.push_str("Inspect one with shield request show <request>. Deny with shield request deny <request>.\n");
+        output.push_str(
+            "For hook requests, use request_approve in the agent session that made the request.\n",
+        );
+        if rows.iter().any(|row| row["type"] != "hook") {
+            output.push_str(
+                "For SDK reads and checked commands, use shield request approve <request>.\n",
+            );
+        }
+    } else {
+        output.push_str("Inspect one with shield request show <request>; decide with shield request approve or shield request deny.\n");
+    }
     output
 }
 
@@ -319,7 +331,12 @@ pub(super) fn request(value: &Value) -> String {
             );
         }
     }
-    if value["status"] == "pending" {
+    if value["status"] == "pending" && value["type"] == "hook" {
+        let _ = writeln!(
+            output,
+            "Use request_approve with request_id {id} in the agent session that made the request, or deny it with shield request deny {id}."
+        );
+    } else if value["status"] == "pending" {
         let _ = writeln!(
             output,
             "Approve it with shield request approve {id}, or deny it with shield request deny {id}."
@@ -650,6 +667,21 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn pending_hook_requests_direct_approval_to_the_agent_session() {
+        let hook = json!({"type":"hook","request_id":"hook-1","status":"pending"});
+        let list = approvals(&json!({"requests":[hook]}));
+        for message in [list, request(&hook)] {
+            assert!(message.contains("request_approve"), "{message}");
+            assert!(message.contains("shield request deny"), "{message}");
+            assert!(!message.contains("shield request approve"), "{message}");
+        }
+        let run = json!({"type":"execution","request_id":"run-1","status":"pending"});
+        let mixed = approvals(&json!({"requests":[hook,run]}));
+        assert!(mixed.contains("request_approve"));
+        assert!(mixed.contains("shield request approve"));
     }
 
     #[test]

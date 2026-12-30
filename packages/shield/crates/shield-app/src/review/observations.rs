@@ -504,7 +504,7 @@ pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> 
         let request_cwd = details["request"]["cwd"].as_str();
         let cwd = provenance["cwd"].as_str().or(request_cwd);
         let identity = json!([operation, provenance["session_id"], cwd, previous_policy]);
-        // Codex's hook input omits sandbox_permissions; an escalated call is
+        // Codex can omit sandbox_permissions at PreToolUse. An escalated call is
         // followed by a PermissionRequest for the same command. Scanning newest
         // first meets that request before the call it escalates.
         if provenance["host_event_name"] == "PermissionRequest" {
