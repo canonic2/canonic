@@ -2,7 +2,7 @@
 use super::{Context, Error};
 use crate::review::{
     Checkpoint, registry_trust,
-    session_grants::{NativeSession, PolicyCandidate},
+    session_grants::{HostSession, NativeSession, PolicyCandidate},
     storage::Store,
 };
 use crate::{
@@ -279,6 +279,7 @@ pub struct Snapshot {
 
 struct SessionPolicy {
     binding: NativeSession,
+    reference: Option<String>,
     base: Arc<Evaluator>,
     candidate: Option<PolicyCandidate>,
     evidence: Option<serde_json::Value>,
@@ -333,12 +334,6 @@ impl NativeAuthority {
 
     pub(crate) fn is_passive(&self) -> bool {
         self.explicit_access
-    }
-
-    pub(crate) fn retain_session_reference(&mut self, reference: &str) {
-        if let Some(session) = &mut self.session {
-            session.retain_reference(reference);
-        }
     }
 
     pub(crate) fn same_source(&self, other: &Self) -> bool {
@@ -424,7 +419,7 @@ impl NativeSource {
     }
 
     pub(crate) fn session_reference(&self) -> Option<&str> {
-        self.session.as_ref()?.binding.reference()
+        self.session.as_ref()?.reference.as_deref()
     }
 
     /// Acquire shared registry trust. The native handoff revalidates source
@@ -514,8 +509,11 @@ impl Snapshot {
         }
         let state = Store::open(self.identity.project_root())?.read_checkpoint()?;
         self.identity.check_project(&state)?;
-        let (binding, overlay) =
-            NativeSession::from_host(&state, agent, session, &self.identity.candidate_digest)?;
+        let HostSession {
+            binding,
+            reference,
+            overlay,
+        } = NativeSession::from_host(&state, agent, session, &self.identity.candidate_digest)?;
         let base = Arc::clone(&self.evaluator);
         let (candidate, evidence) = overlay.map_or((None, None), |overlay| {
             self.evaluator = Arc::new(overlay.evaluator);
@@ -523,6 +521,7 @@ impl Snapshot {
         });
         self.session = Some(Arc::new(SessionPolicy {
             binding,
+            reference,
             base,
             candidate,
             evidence,

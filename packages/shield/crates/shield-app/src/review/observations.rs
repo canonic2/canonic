@@ -67,8 +67,9 @@ pub(crate) fn decision(context: &Context, details: Value) -> Result<Value, Error
     record_decision(context, details, history::lock_optional)
 }
 
-/// Native handoff has settled and released authority before recording.
-pub(crate) fn native_handoff_decision(context: &Context, details: Value) -> Result<Value, Error> {
+/// Settled native-hook and checked-run decisions hold no authority before
+/// recording, so they can wait boundedly for the history lock.
+pub(crate) fn settled_decision(context: &Context, details: Value) -> Result<Value, Error> {
     record_decision(context, details, native_handoff_lock(true))
 }
 
@@ -636,6 +637,13 @@ pub(crate) fn retain_release(context: &Context, registry: &str, release: &str) {
             Ok(Value::Null)
         })
         .unwrap();
+}
+
+/// Holds the project's history lock in tests to exercise bounded waiting.
+#[cfg(test)]
+pub(crate) fn lock_history(root: &Path) -> std::fs::File {
+    let store = Store::open_observations(root).unwrap();
+    history::lock(&store).unwrap()
 }
 
 /// Changes advisory metadata in an isolated hook fixture without exposing storage.

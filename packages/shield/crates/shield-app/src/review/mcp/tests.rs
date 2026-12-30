@@ -3158,14 +3158,16 @@ fn explicit_session_policy_resolves_pack_selection_settings_and_overrides_withou
     assert_eq!(issued["grant_status"], "active");
     let state = store.read_checkpoint().unwrap();
     let base = crate::review::files::plan_key(root).unwrap();
-    let (_, overlay) = crate::review::session_grants::NativeSession::from_host(
+    let evaluator = crate::review::session_grants::NativeSession::from_host(
         &state,
         "codex",
         "acme-session",
         &base,
     )
-    .unwrap();
-    let evaluator = overlay.unwrap().evaluator;
+    .unwrap()
+    .overlay
+    .unwrap()
+    .evaluator;
     let decide = |tool: &str| {
         evaluator
             .evaluate(&crate::policy::Request {

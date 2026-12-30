@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
 pub(crate) use native::{capture_reference, handoff};
-pub(crate) use policy::{Candidate as PolicyCandidate, NativeSession};
+pub(crate) use policy::{Candidate as PolicyCandidate, HostSession, NativeSession};
 pub(super) use policy::{
     ModeRecord, mode_record, reference as policy_reference, target as policy_target,
 };

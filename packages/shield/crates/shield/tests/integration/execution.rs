@@ -714,8 +714,8 @@ mod macos {
             .args(["--timeout-ms", "3000", "--", "/bin/sleep", "10"])
             .spawn()
             .expect("owned Shield process");
-        // Find the launch in the process table. Reading history takes its lock,
-        // and Shield drops a decision it can't record on its only attempt.
+        // Find the launch in the process table without taking the history lock
+        // during launch.
         let start = Instant::now();
         let pid = loop {
             let found = Command::new("/usr/bin/pgrep")

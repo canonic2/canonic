@@ -295,7 +295,7 @@ fn settled_native_decision_waits_for_a_parallel_history_append() {
     let receipt = std::thread::scope(|scope| {
         let callback = scope.spawn(|| {
             let _scope = request.enter();
-            observations::native_handoff_decision(
+            observations::settled_decision(
                 &context,
                 json!({"operation":operation("parallel"),"host_decision":"allow"}),
             )

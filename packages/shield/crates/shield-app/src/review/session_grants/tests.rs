@@ -141,7 +141,7 @@ fn explicit_mode_is_valid_only_for_its_live_conversation_reference() {
     let read_mode = |state: &State| {
         NativeSession::from_host(state, "codex", session_id, "fixture-base")
             .unwrap()
-            .0
+            .binding
             .mode()
     };
     assert_eq!(read_mode(&state), Mode::AllowAsks);
@@ -154,6 +154,95 @@ fn explicit_mode_is_valid_only_for_its_live_conversation_reference() {
     session.created = super::super::clock::now_ms().unwrap();
     session.reference = "session-recaptured".into();
     assert_eq!(read_mode(&state), Mode::Default);
+}
+
+#[test]
+fn native_session_check_ignores_advisory_reference_creation_while_enforcing_mode_and_grant_changes()
+{
+    use super::super::session_modes::{self, Mode};
+
+    let (root, mut context, _) = fixture();
+    std::fs::write(
+        crate::layout::config_file(root.path()),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
+    let store = store(&context).unwrap();
+    let base = super::super::files::plan_key(root.path()).unwrap();
+    let session_id = "parallel-new-session";
+    context.session_id = Some(session_id.into());
+    let key = session_key("codex", session_id);
+
+    let before = store.read_checkpoint().unwrap();
+    assert!(!before.session_grants.contexts.contains_key(&key));
+    let initial = NativeSession::from_host(&before, "codex", session_id, &base).unwrap();
+    assert!(initial.reference.is_none());
+    assert_eq!(initial.binding.mode(), Mode::Default);
+
+    // A parallel hook creating the advisory conversation reference changes no
+    // policy, grant or mode, so the earlier binding must stay valid.
+    let mut hook = context.clone();
+    hook.surface = "hook".into();
+    let captured = capture_reference(&hook).unwrap().unwrap();
+    let after_capture = store.read_checkpoint().unwrap();
+    initial.binding.check(&after_capture, &base).unwrap();
+    let reloaded = NativeSession::from_host(&after_capture, "codex", session_id, &base).unwrap();
+    assert_eq!(reloaded.reference.as_deref(), Some(captured.as_str()));
+    assert!(reloaded.binding == initial.binding);
+
+    // A real session-mode transition invalidates the earlier binding.
+    session_modes::set(
+        &context,
+        &json!({"session_ref": captured, "mode": "deny-asks"}),
+        false,
+    )
+    .unwrap();
+    let mut after_mode = store.read_checkpoint().unwrap();
+    assert!(matches!(
+        initial.binding.check(&after_mode, &base),
+        Err(Error::StaleSnapshot)
+    ));
+    let with_mode = NativeSession::from_host(&after_mode, "codex", session_id, &base).unwrap();
+    assert_eq!(with_mode.binding.mode(), Mode::DenyAsks);
+
+    // Expiring or replacing the conversation reference that owns an active mode
+    // still invalidates that mode binding.
+    let mut expired = store.read_checkpoint().unwrap();
+    expired
+        .session_grants
+        .contexts
+        .get_mut(&key)
+        .unwrap()
+        .created = super::super::clock::now_ms().unwrap() - RETAIN;
+    assert!(matches!(
+        with_mode.binding.check(&expired, &base),
+        Err(Error::StaleSnapshot)
+    ));
+    after_mode
+        .session_grants
+        .contexts
+        .get_mut(&key)
+        .unwrap()
+        .reference = "session-recaptured".into();
+    assert!(matches!(
+        with_mode.binding.check(&after_mode, &base),
+        Err(Error::StaleSnapshot)
+    ));
+
+    // Issuing a temporary session policy batch invalidates the earlier binding.
+    let change = json!({"kind":"rule_add","rule":{"id":"session-web","decision":"allow",
+        "conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}});
+    let proposed = propose(
+        &context,
+        &json!({"session_ref": captured, "change": change}),
+    )
+    .unwrap();
+    apply(&context, &proposed["apply_arguments"], true).unwrap();
+    let after_grant = store.read_checkpoint().unwrap();
+    assert!(matches!(
+        with_mode.binding.check(&after_grant, &base),
+        Err(Error::StaleSnapshot)
+    ));
 }
 
 fn scope() -> Value {

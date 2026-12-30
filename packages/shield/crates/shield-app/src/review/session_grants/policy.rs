@@ -521,15 +521,22 @@ pub(in crate::review) fn mode_record<'a>(
     .then_some(entry)
 }
 
-/// Session state retained through native disposition, including absence of a
-/// grant or mode so a concurrent tightening cannot release an old Allow.
+/// Session authorization state retained through native disposition, including
+/// absence of a grant or mode so a concurrent tightening cannot release an old
+/// Allow. The advisory conversation reference is kept outside this binding so
+/// capturing it on a parallel hook cannot invalidate unchanged authority.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct NativeSession {
     key: String,
-    reference: Option<String>,
     policy: Option<(String, String)>,
     mode: Mode,
     mode_revision: Option<String>,
+}
+
+pub(crate) struct HostSession {
+    pub(crate) binding: NativeSession,
+    pub(crate) reference: Option<String>,
+    pub(crate) overlay: Option<SessionOverlay>,
 }
 
 pub(crate) struct SessionOverlay {
@@ -538,19 +545,24 @@ pub(crate) struct SessionOverlay {
     pub(crate) evidence: Value,
 }
 
+impl SessionOverlay {
+    fn from_record(record: &Record, root: &Path) -> Result<Self, Error> {
+        let grant = record.grant.as_ref().ok_or(Error::StaleSnapshot)?;
+        let candidate = record.policy.clone().ok_or(Error::StaleSnapshot)?;
+        let evaluator = candidate.evaluator(root)?;
+        let evidence = json!({"kind":"session_grant","coverage":"session_policy",
+            "grants":[{"grant_id":grant.id,"approval_id":grant.approval}]});
+        Ok(Self {
+            evaluator,
+            candidate,
+            evidence,
+        })
+    }
+}
+
 impl NativeSession {
     pub(crate) fn mode(&self) -> Mode {
         self.mode
-    }
-
-    pub(crate) fn reference(&self) -> Option<&str> {
-        self.reference.as_deref()
-    }
-
-    /// A first hook can create the advisory reference after evaluating policy.
-    /// Retain it for the final check without replacing any decision evidence.
-    pub(crate) fn retain_reference(&mut self, reference: &str) {
-        self.reference.get_or_insert_with(|| reference.to_owned());
     }
 
     pub(crate) fn from_host(
@@ -558,51 +570,43 @@ impl NativeSession {
         agent: &str,
         session: &str,
         base: &str,
-    ) -> Result<(Self, Option<SessionOverlay>), Error> {
+    ) -> Result<HostSession, Error> {
         let key = super::session_key(agent, session);
-        let (binding, record) = Self::read(state, key, base)?;
-        let Some(record) = record else {
-            return Ok((binding, None));
-        };
-        let grant = record.grant.as_ref().ok_or(Error::StaleSnapshot)?;
-        let candidate = record.policy.clone().ok_or(Error::StaleSnapshot)?;
-        let evaluator = candidate.evaluator(Path::new(&state.project_root))?;
-        let evidence = json!({"kind":"session_grant","coverage":"session_policy",
-            "grants":[{"grant_id":grant.id,"approval_id":grant.approval}]});
-        Ok((
+        let now = crate::review::clock::now_ms()?;
+        let authority = Authority::with_base(state, Some(base.into()));
+        let (binding, record) = Self::read(state, key, &authority, now)?;
+        let reference = state
+            .session_grants
+            .contexts
+            .get(&binding.key)
+            .filter(|context| {
+                now < context.created.saturating_add(super::RETAIN)
+                    && authority.context_matches(&binding.key, context)
+            })
+            .map(|context| context.reference.clone());
+        let overlay = record
+            .map(|record| SessionOverlay::from_record(record, Path::new(&state.project_root)))
+            .transpose()?;
+        Ok(HostSession {
             binding,
-            Some(SessionOverlay {
-                evaluator,
-                candidate,
-                evidence,
-            }),
-        ))
+            reference,
+            overlay,
+        })
     }
 
     fn read<'a>(
         state: &'a State,
         key: String,
-        base: &str,
+        authority: &Authority,
+        now: u64,
     ) -> Result<(Self, Option<&'a Record>), Error> {
         state.check_operations()?;
-        let now = crate::review::clock::now_ms()?;
-        let authority = Authority::with_base(state, Some(base.into()));
-        let record = selected(state, &authority, &key, now)
-            .filter(|row| row.effective_with(&authority, now) == "active");
-        let mode = mode_record(state, &authority, &key, now);
-        let reference = state
-            .session_grants
-            .contexts
-            .get(&key)
-            .filter(|context| {
-                now < context.created.saturating_add(super::RETAIN)
-                    && authority.context_matches(&key, context)
-            })
-            .map(|context| context.reference.clone());
+        let record = selected(state, authority, &key, now)
+            .filter(|row| row.effective_with(authority, now) == "active");
+        let mode = mode_record(state, authority, &key, now);
         Ok((
             Self {
                 key,
-                reference,
                 policy: record.map(|record| (record.id.clone(), record.digest.clone())),
                 mode: mode.map_or(Mode::Default, |row| row.mode),
                 mode_revision: mode.map(|row| row.revision.clone()),
@@ -612,7 +616,9 @@ impl NativeSession {
     }
 
     pub(crate) fn check(&self, state: &State, base: &str) -> Result<(), Error> {
-        let (current, _) = Self::read(state, self.key.clone(), base)?;
+        let now = crate::review::clock::now_ms()?;
+        let authority = Authority::with_base(state, Some(base.into()));
+        let (current, _) = Self::read(state, self.key.clone(), &authority, now)?;
         if current != *self {
             return Err(Error::StaleSnapshot);
         }

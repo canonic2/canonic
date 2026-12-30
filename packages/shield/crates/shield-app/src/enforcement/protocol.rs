@@ -318,7 +318,7 @@ impl PendingNativeHistory {
             }
         }
         let record = if wait_for_history {
-            observations::native_handoff_decision
+            observations::settled_decision
         } else {
             observations::decision
         };
@@ -450,7 +450,7 @@ fn evaluate_with_original(
     if native.is_some() && code == 0 {
         reach_native_boundary(NativeBoundaryPoint::BeforeAuthority);
     }
-    let mut authority = if native.is_some()
+    let authority = if native.is_some()
         && code == 0
         && value["policy_unavailable"] != true
         && input
@@ -498,9 +498,9 @@ fn evaluate_with_original(
     stage("native_handoff_ready");
     if code == 0
         && let Some(input) = &input
-        && let Some(authority) = &mut authority
+        && authority.is_some()
     {
-        capture_explicit_session(root, input, source.as_ref(), authority, &mut value);
+        capture_explicit_session(root, input, source.as_ref(), &mut value);
     }
     if let (Some(_), Some(input)) = (native, input.as_ref())
         && matches!(input.operation, Operation::Shell { .. })
@@ -551,7 +551,6 @@ fn capture_explicit_session(
     root: &Path,
     input: &Input,
     source: Option<&crate::review::runtime::consumer::NativeSource>,
-    authority: &mut crate::review::runtime::consumer::NativeAuthority,
     value: &mut Value,
 ) {
     if let Some(source) = source.filter(|source| source.explicit_access())
@@ -569,7 +568,6 @@ fn capture_explicit_session(
                 .flatten()
         })
     {
-        authority.retain_session_reference(&reference);
         value["session_context"] = json!({
             "session_ref": reference, "consumer": host.agent,
             "offer_hint": false, "policy_grant": true,
@@ -1153,13 +1151,9 @@ fn evaluate_shell(
     dialect_version: Option<&str>,
     original: Option<&Value>,
 ) -> (Value, u8) {
-    let analysis = match snapshot.analyze_shell(
-        source,
-        dialect,
-        dialect_version,
-        cwd.to_str().expect("validated cwd"),
-        original,
-    ) {
+    let cwd_text = cwd.to_str().expect("validated cwd");
+    let analyze = || snapshot.analyze_shell(source, dialect, dialect_version, cwd_text, original);
+    let analysis = match analyze() {
         Ok(analysis) => analysis,
         Err(error) => return invalid_shell_failure(&input.request_id, &error),
     };
@@ -1170,7 +1164,7 @@ fn evaluate_shell(
     let request = policy::Request {
         executable: "shield-unclassified-request".into(),
         arguments: vec![],
-        cwd: cwd.to_str().expect("validated cwd").into(),
+        cwd: cwd_text.into(),
         project: snapshot
             .identity()
             .project_root()
@@ -1196,21 +1190,22 @@ fn evaluate_shell(
         Ok(evidence) => evidence,
         Err(error) => return invalid_shell_failure(&input.request_id, &error),
     };
+    let shell_observation = |analysis: &Value| {
+        json!({
+            "request": evidence.request(),
+            "evaluation": {
+                "decision": analysis["decision"],
+                "coverage": analysis["analysis_coverage"]["coverage"],
+                "explanation": analysis["explanation"],
+                "policy_revision": snapshot.identity().policy_revision(),
+            }
+        })
+    };
     let handed = project.with_current(&evidence, |_, _| {
-        if snapshot.time_sensitive() {
-            snapshot.analyze_shell(
-                source,
-                dialect,
-                dialect_version,
-                cwd.to_str().expect("validated cwd"),
-                original,
-            )
-        } else {
-            Ok(analysis)
-        }
+        snapshot.time_sensitive().then(analyze).transpose()
     });
     let analysis = match handed {
-        Ok(Ok(analysis)) => analysis,
+        Ok(Ok(revalidated)) => revalidated.unwrap_or(analysis),
         failed => {
             let refusal = match failed {
                 Err(error) => runtime_failure("handoff-failed", Stage::Handoff, &error),
@@ -1224,7 +1219,7 @@ fn evaluate_shell(
             return observed_failure(
                 &refusal,
                 Some(&input.request_id),
-                json!({"request":evidence.request(),"evaluation":evidence.evaluation()}),
+                shell_observation(&analysis),
             );
         }
     };
@@ -1245,13 +1240,11 @@ fn evaluate_shell(
                 snapshot.identity().project_root(),
                 snapshot.codex_prefixes(),
             ));
-    (
-        json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,"code":code,
+    let mut value = json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,"code":code,
         "identity":snapshot.identity(),"operation":null,"_shell_analysis":analysis["analysis_coverage"],
-        "_codex_covered":codex_covered,"_project_policy_decision":project_decision,
-        "_observation":{"request":evidence.request(),"evaluation":{"decision":analysis["decision"],"coverage":analysis["analysis_coverage"]["coverage"],"explanation":analysis["explanation"],"policy_revision":snapshot.identity().policy_revision()}}}),
-        0,
-    )
+        "_codex_covered":codex_covered,"_project_policy_decision":project_decision});
+    value["_observation"] = shell_observation(&analysis);
+    (value, 0)
 }
 
 // A host file tool is decided as the typed file request it performs; location
