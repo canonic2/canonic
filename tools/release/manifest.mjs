@@ -3,7 +3,9 @@
 import { createPublicKey, sign, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkVersion, digest } from './candidate.mjs';
+import { archiveName, loadProduct } from './product.mjs';
 import { signingKey } from './signing-key.mjs';
 
 export function releaseManifest({ product, version, target, file, sha256 }) {
@@ -20,16 +22,19 @@ function verifyBytes(bytes, signature, pin) {
       !verify(null, bytes, key, signature)) throw new Error('Invalid ML-DSA-65 release signature.');
 }
 
-export function verifyRelease(record, pin) {
-  const file = record.file + '.ml-dsa-65.sig';
-  if (fs.statSync(file).size !== 3309) throw new Error('Invalid ML-DSA-65 signature size.');
-  verifyBytes(releaseManifest(record), fs.readFileSync(file), pin);
+export function verifyRelease(record, pin, signature) {
+  if (signature === undefined) {
+    const file = record.file + '.ml-dsa-65.sig';
+    if (fs.statSync(file).size !== 3309) throw new Error('Invalid ML-DSA-65 signature size.');
+    signature = fs.readFileSync(file);
+  }
+  verifyBytes(releaseManifest(record), signature, pin);
 }
 
-export function signRelease(record, pin, privateKeyPath, { reference, account } = {}) {
+export function signRelease(record, pin, privateKeyPath, { reference, account, privateKeyPem } = {}) {
   const bytes = releaseManifest(record);
   if (!pin) throw new Error('Set CANONIC_RELEASE_ML_DSA_PUBLIC_KEY to the reviewed public key.');
-  const key = signingKey(privateKeyPath, reference, account);
+  const key = signingKey(privateKeyPath, reference, account, privateKeyPem);
   if (key.asymmetricKeyType !== 'ml-dsa-65') throw new Error('Expected ML-DSA-65 signing key.');
   if (!createPublicKey(key).equals(createPublicKey(fs.readFileSync(pin)))) {
     throw new Error('Release signing key differs from the reviewed ML-DSA-65 pin.');
@@ -39,17 +44,66 @@ export function signRelease(record, pin, privateKeyPath, { reference, account } 
   fs.writeFileSync(record.file + '.ml-dsa-65.sig', signature, { flag: 'wx' });
 }
 
+async function candidateRecord(root, productName, version, target, folder) {
+  const product = loadProduct(root, productName);
+  checkVersion(version);
+  if (!product.targets.includes(target)) throw new Error(`Unsupported ${product.title} release target ${target}.`);
+  const name = archiveName(product.name, version, target);
+  const file = path.join(folder, name);
+  const sha256 = await digest(file);
+  const record = JSON.parse(fs.readFileSync(path.join(folder, 'candidate.json'), 'utf8'));
+  if (record.version !== version || record.target !== target || !/^[a-f0-9]{40}$/.test(record.commit ?? '') ||
+      record.archive !== name || record.sha256 !== sha256) {
+    throw new Error(`${name} does not match its CI candidate record.`);
+  }
+  const checksum = fs.readFileSync(path.join(folder, `${name}.sha256`), 'utf8').trim();
+  if (checksum !== `${sha256}  ${name}`) throw new Error(`The CI checksum does not match ${name}.`);
+  return { product: product.name, version, target, file, sha256 };
+}
+
 if (import.meta.main) {
   const [action, product, version, target, file, sha256, ...extra] = process.argv.slice(2);
-  if (!['sign', 'verify'].includes(action) || !sha256 || extra.length) {
-    throw new Error('Usage: manifest.mjs sign|verify PRODUCT VERSION TARGET FILE REVIEWED_SHA256');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const candidatePin = path.join(root, 'tools/release/software-release-ml-dsa-65.pub.pem');
+  if (action === 'verify-candidate-all') {
+    if (!product || !version || !target || file || extra.length) {
+      throw new Error('Usage: manifest.mjs verify-candidate-all PRODUCT VERSION ARTIFACTS_DIR');
+    }
+    const release = loadProduct(root, product);
+    for (const releaseTarget of release.targets) {
+      const folder = path.join(target, `${release.name}-${releaseTarget}`);
+      verifyRelease(await candidateRecord(root, product, version, releaseTarget, folder), candidatePin);
+    }
+    process.stdout.write(`Verified ML-DSA-65 signatures for all ${release.title} candidate archives.\n`);
+  } else if (['sign-candidate', 'verify-candidate'].includes(action)) {
+    if (!product || !version || !target || !file || extra.length) {
+      throw new Error('Usage: manifest.mjs sign-candidate|verify-candidate PRODUCT VERSION TARGET FOLDER');
+    }
+    const record = await candidateRecord(root, product, version, target, file);
+    if (action === 'sign-candidate') {
+      signRelease(record, candidatePin, process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY, {
+        reference: process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_REF,
+        account: process.env.CANONIC_ML_DSA_OP_ACCOUNT,
+        privateKeyPem: process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_PEM,
+      });
+    }
+    verifyRelease(record, candidatePin);
+    process.stdout.write(`Verified ML-DSA-65 signature for ${path.basename(record.file)}.\n`);
+  } else if (['sign', 'verify'].includes(action) && sha256 && !extra.length) {
+    if (await digest(file) !== sha256) throw new Error('Release digest differs from reviewed SHA-256.');
+    const record = { product, version, target, file, sha256 };
+    const pin = process.env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY;
+    if (action === 'sign') signRelease(record, pin, process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY, {
+      reference: process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_REF,
+      account: process.env.CANONIC_ML_DSA_OP_ACCOUNT,
+      privateKeyPem: process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_PEM,
+    });
+    verifyRelease(record, pin);
+  } else {
+    throw new Error([
+      'Usage: manifest.mjs sign|verify PRODUCT VERSION TARGET FILE REVIEWED_SHA256',
+      '       manifest.mjs sign-candidate|verify-candidate PRODUCT VERSION TARGET FOLDER',
+      '       manifest.mjs verify-candidate-all PRODUCT VERSION ARTIFACTS_DIR',
+    ].join('\n'));
   }
-  if (await digest(file) !== sha256) throw new Error('Release digest differs from reviewed SHA-256.');
-  const record = { product, version, target, file, sha256 };
-  const pin = process.env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY;
-  if (action === 'sign') signRelease(record, pin, process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY, {
-    reference: process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_REF,
-    account: process.env.CANONIC_ML_DSA_OP_ACCOUNT,
-  });
-  verifyRelease(record, pin);
 }

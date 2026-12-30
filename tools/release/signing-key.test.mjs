@@ -8,10 +8,18 @@ import { temporary } from './fixtures.test-helper.mjs';
 import { signingKey } from './signing-key.mjs';
 
 test('a signing reference must be a file reference and cannot accompany a path', () => {
-  assert.throws(() => signingKey('key.pem', 'op://Vault/item/key.pem'), /either/);
+  assert.throws(() => signingKey('key.pem', 'op://Vault/item/key.pem'), /Choose one signing key source/);
   for (const value of [undefined, '--help', 'op://Vault/item', 'op://Vault/item/key?attribute=name']) {
     assert.throws(() => signingKey(undefined, value), /reference/);
   }
+});
+
+test('an inline PEM key is accepted as one exclusive signing source', () => {
+  const { privateKey } = generateKeyPairSync('ml-dsa-65');
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  assert.equal(signingKey(undefined, undefined, undefined, pem).asymmetricKeyType, 'ml-dsa-65');
+  assert.throws(() => signingKey('key.pem', undefined, undefined, pem), /Choose one signing key source/);
+  assert.throws(() => signingKey(undefined, 'op://Vault/item/key.pem', undefined, pem), /Choose one signing key source/);
 });
 
 test('manifest CLI signs from one document, hides failed output and verifies offline',

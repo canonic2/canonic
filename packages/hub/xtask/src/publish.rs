@@ -249,7 +249,15 @@ fn candidate_files(
         if recorded.trim() != format!("{sha256}  {name}") {
             return Err(format!("Checksum does not match {name}"));
         }
-        assets.extend([archive.clone(), checksum]);
+        let signature = folder.join(format!("{name}.ml-dsa-65.sig"));
+        if fs::metadata(&signature)
+            .map_err(|error| format!("cannot read {}: {error}", signature.display()))?
+            .len()
+            != 3309
+        {
+            return Err(format!("Missing ML-DSA-65 release signature for {name}"));
+        }
+        assets.extend([archive.clone(), checksum, signature]);
         if target.ends_with("-linux-gnu") {
             let sidecar = folder.join(format!("{name}.linux.json"));
             let verification = read_json(&sidecar)?;
@@ -351,6 +359,7 @@ fn expected_assets(version: &str) -> BTreeSet<String> {
     for target in TARGETS {
         let archive = archive_name(version, target);
         names.insert(format!("{archive}.sha256"));
+        names.insert(format!("{archive}.ml-dsa-65.sig"));
         if target.ends_with("-linux-gnu") {
             names.insert(format!("{archive}.linux.json"));
             names.insert(format!("{archive}.sigstore.json"));
@@ -695,6 +704,7 @@ mod tests {
                 format!("{sha256}  {name}\n"),
             )
             .unwrap();
+            fs::write(folder.join(format!("{name}.ml-dsa-65.sig")), vec![0; 3309]).unwrap();
             if target.ends_with("-linux-gnu") {
                 let architecture = if target.starts_with("aarch64") {
                     "arm64"
