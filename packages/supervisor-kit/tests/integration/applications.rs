@@ -368,6 +368,56 @@ fn health_failure_revokes_a_session_and_publishes_a_new_generation() {
     app.stop(deadline()).unwrap();
 }
 
+/// Observes a separately running manager and never owns it.
+struct Daemon {
+    root: endpoint::Root,
+    unhealthy: Arc<AtomicBool>,
+}
+
+impl Controller for Daemon {
+    type Connection = String;
+    fn launch(&self, _: &Context<'_>) -> Result<Launch> {
+        Ok(Launch::Attached)
+    }
+
+    fn observe(&self, _: &Context<'_>) -> Result<Observation<String>> {
+        Ok(Observation::Ready(fixtures::ready(&self.root).manager_id))
+    }
+
+    fn healthy(&self, _: &Context<'_>, _: &String) -> Result<bool> {
+        Ok(!self.unhealthy.swap(false, Ordering::SeqCst))
+    }
+}
+
+#[test]
+fn an_attached_daemon_outlives_its_withdrawn_sessions_and_its_monitor() {
+    let (_temp, root) = fixtures::root();
+    let mut daemon = fixtures::child(&root, "manager");
+    let unhealthy = Arc::new(AtomicBool::new(false));
+    let app = Application::new(
+        Daemon {
+            root: root.clone(),
+            unhealthy: unhealthy.clone(),
+        },
+        Policy {
+            failures: 1,
+            restart: Restart {
+                retries: 1,
+                ..Restart::default()
+            },
+            ..policy()
+        },
+    )
+    .unwrap();
+    let old = app.ensure_running(deadline()).unwrap();
+    unhealthy.store(true, Ordering::SeqCst);
+    let new = wait(|| app.current().filter(|s| s.generation > old.generation));
+    assert_eq!(new.connection, old.connection);
+    drop(app);
+    assert_eq!(fixtures::ready(&root).manager_id, old.connection);
+    assert!(daemon.0.try_wait().unwrap().is_none());
+}
+
 #[test]
 fn queue_shares_only_concurrent_identical_jobs_and_rejects_overload() {
     let app = Arc::new(Application::new(Adapter(Arc::new(External::default())), policy()).unwrap());

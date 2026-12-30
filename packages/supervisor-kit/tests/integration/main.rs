@@ -13,6 +13,8 @@ mod generations;
 mod lifecycle;
 mod processes;
 mod recovery;
+#[cfg(feature = "rejoin")]
+mod rejoin;
 mod services;
 mod transfer;
 mod transport;

@@ -32,6 +32,8 @@ pub mod pipe;
 pub mod protocol;
 #[cfg(any(unix, windows))]
 pub mod recovery;
+#[cfg(all(feature = "rejoin", any(unix, windows)))]
+pub mod rejoin;
 #[cfg(any(unix, windows))]
 pub mod server;
 #[cfg(any(unix, windows))]

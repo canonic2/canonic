@@ -269,6 +269,8 @@ fn entry() {
     let mode = std::env::var("ACME_MODE").unwrap();
     match mode.as_str() {
         mode if mode.starts_with("worker-") => super::workers::entry(&root, mode),
+        #[cfg(all(feature = "rejoin", any(target_os = "macos", target_os = "linux")))]
+        mode if mode.starts_with("rejoin-") => super::rejoin::entry(&root, mode),
         "owner-client" => {
             let _connection =
                 canonic_supervisor_kit::endpoint::connect(&root, false, Duration::from_secs(2))
