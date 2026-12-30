@@ -957,6 +957,12 @@ pub struct CommandLine {
 }
 #[derive(Subcommand)]
 pub(super) enum Command {
+    /// Install the latest stable release of the command.
+    Update {
+        /// Show whether an update is available without installing it.
+        #[arg(long)]
+        check: bool,
+    },
     /// Read the bundled guides.
     #[command(subcommand)]
     Docs(DocsCommand),
@@ -1286,6 +1292,18 @@ impl DocsCommand {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_check_needs_no_target() {
+        use clap::Parser as _;
+        let cli = super::CommandLine::try_parse_from(["testrun", "update", "--check", "--json"])
+            .expect("update");
+        assert!(cli.machine_output() && cli.targets.is_empty());
+        assert!(matches!(
+            cli.command,
+            super::Command::Update { check: true }
+        ));
+    }
+
     #[test]
     fn named_project_selectors_preserve_legacy_forms() {
         use super::CommandLine;

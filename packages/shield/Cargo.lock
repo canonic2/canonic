@@ -343,6 +343,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-cli-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "canonic-tui-kit",
+ "semver",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "canonic-mcp-kit"
 version = "0.39.0"
 dependencies = [
@@ -2369,6 +2380,7 @@ dependencies = [
  "base64",
  "blake3",
  "canonic-agent-kit",
+ "canonic-cli-update",
  "canonic-mcp-kit",
  "canonic-registry-kit",
  "canonic-supervisor-kit",

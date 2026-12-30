@@ -342,8 +342,13 @@ The installer checks the archive for your computer against the release's
 signed SHA-256 before extracting it. On macOS and Linux it links `workbench` into
 `~/.local/bin` and reminds you when that folder isn't on your `PATH`. On
 Windows it adds Workbench to your user `PATH`; open a new PowerShell window to
-use it. Run `workbench --version` to verify the installation, and run the
-installer again to update.
+use it. Run `workbench --version` to verify the installation.
+
+Run `workbench update` to install the latest stable command and its bundled
+resources. It uses the same checksum and signature checks as the installer.
+Use `workbench update --check` to check for a release without installing it.
+On Windows, open a new terminal after updating. VS Code manages extension
+updates separately.
 
 To install without the script, download the archive for your platform from the
 [release page](https://github.com/canonic2/canonic/releases), extract it into a

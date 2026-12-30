@@ -122,6 +122,21 @@ pub async fn run(input: CommandLine) -> Result<()> {
         Ok(targets.into_iter().next())
     };
     match input.command {
+        Command::Update { check } => {
+            if !targets.is_empty() {
+                return Err(Error::invalid(
+                    "update runs on this host and takes no --target",
+                ));
+            }
+            let data =
+                canonic_cli_update::hosted("testrun", env!("CARGO_PKG_VERSION"), check, machine)
+                    .map_err(|error| Error::new("UPDATE_FAILED", format!("{error:#}")))?;
+            if machine {
+                print_result(data, true, "Update")
+            } else {
+                super::presentation::line(canonic_cli_update::human(&data).trim_end())
+            }
+        }
         Command::Docs(command) => {
             single_target(targets)?;
             run_documentation(command, machine).await

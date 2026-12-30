@@ -39,7 +39,10 @@ directory containing `hub` or `hub.exe` to your PATH.
 
 ## Update Hub
 
-Run the install command again. For a manual installation, replace the
+Run `hub update` to install the latest stable Hub release with the same
+checksum and signature checks as the installer. Run `hub update --check`
+to see whether an update is available without installing it. On Windows,
+open a new terminal after updating. For a manual installation, replace the
 executable with the one from a newer archive. The
 [changelog](https://canonic.sh/hub/changelog/) lists what changed.
 

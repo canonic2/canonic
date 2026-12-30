@@ -62,6 +62,8 @@ use storage::Store;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
+    #[error("{0}")]
+    Update(String),
     #[error("cancelled; no change confirmed")]
     Cancelled,
     #[error("review storage I/O failed: {0}")]
@@ -286,6 +288,7 @@ impl Error {
         match self {
             Self::Cancelled => "cancelled",
             Self::RegistryRevoked { .. } => "revoked-policy",
+            Self::Update(_) => "update_failed",
             Self::Io(_) | Self::RegistryRead(_) => "io",
             Self::Policy(policy::Error::Interrupted) => "interrupted",
             Self::Policy(policy::Error::Limit)

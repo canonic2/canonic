@@ -40,6 +40,12 @@ pub struct Cli {
 /// Everyday operations, with one confirmation per mutation.
 #[derive(Subcommand)]
 pub enum PublicCommand {
+    /// Install the latest stable release of the command.
+    Update {
+        /// Show whether an update is available without installing it.
+        #[arg(long)]
+        check: bool,
+    },
     /// Set up, repair or with --remove uninstall Shield, reusing saved agent and policy choices.
     Setup {
         /// Select a native agent or hub explicitly. Repeat to select several.
@@ -1002,6 +1008,21 @@ mod mcp_setup_tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn binary_update_accepts_a_check_without_a_project() {
+        let install = Cli::try_parse_from(["shield", "update"]).unwrap();
+        assert!(matches!(
+            install.command,
+            PublicCommand::Update { check: false }
+        ));
+        let check = Cli::try_parse_from(["shield", "update", "--check", "--json"]).unwrap();
+        assert!(check.json);
+        assert!(matches!(
+            check.command,
+            PublicCommand::Update { check: true }
+        ));
     }
 
     #[test]

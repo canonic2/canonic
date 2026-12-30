@@ -26,6 +26,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-supervisor-kit",
     "canonic-registry-kit",
     "canonic-tui-kit",
+    "canonic-cli-update",
 ];
 const MAX_NOTICE_BYTES: u64 = 8_388_608;
 const MAX_NOTICES: usize = 4096;

@@ -32,8 +32,8 @@ the command into `~/.local/bin` and prints a reminder if that directory is missi
 from your PATH. On Windows it adds Testrun to your user PATH. Open a new
 PowerShell window to pick up the change.
 
-Run `testrun --version` to verify the installation. Run the same installer again
-to update. Use the archive steps below to verify a Linux signature with Cosign.
+Run `testrun --version` to verify the installation. Use the archive steps
+below to verify a Linux signature with Cosign.
 
 ## Install a release archive manually
 
@@ -78,7 +78,10 @@ using the target's discovered ID.
 
 <a id="update-an-existing-installation"></a>
 
-Run the install command again. For a manual installation, replace the
+Run `testrun update` to install the latest stable release of the command
+and its resources. It uses the installer's checksum and signature checks.
+Use `testrun update --check` to check the version without changing any files.
+On Windows, open a new terminal after updating. For a manual installation, replace the
 extracted `bin/` and `share/` directories with those from a newer archive.
 
 Installing or updating Testrun does not install Node, Playwright runtime files

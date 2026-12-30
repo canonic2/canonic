@@ -8,6 +8,7 @@ license-file.workspace = true
 description = "Shield project, review and agent application"
 
 [dependencies]
+canonic-cli-update = { path = "../../../cli-update" }
 shield-json.workspace = true
 shield-native.workspace = true
 shield-policy.workspace = true

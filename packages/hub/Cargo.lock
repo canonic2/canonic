@@ -521,6 +521,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-cli-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "canonic-tui-kit",
+ "semver",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "canonic-connection-kit-oauth"
 version = "0.1.0"
 dependencies = [
@@ -562,6 +573,7 @@ dependencies = [
  "assert_fs",
  "base64",
  "canonic-agent-kit",
+ "canonic-cli-update",
  "canonic-connection-kit-oauth",
  "canonic-connection-kit-store",
  "canonic-hub-checkout",

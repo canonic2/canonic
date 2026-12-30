@@ -37,6 +37,7 @@ const RECIPE_FILES: &[&str] = &[
 /// The packages Shield builds from, copied into the builder's source snapshot.
 pub const SOURCES: &[&str] = &[
     "shield",
+    "cli-update",
     "agent-kit",
     "mcp-kit",
     "registry-kit",

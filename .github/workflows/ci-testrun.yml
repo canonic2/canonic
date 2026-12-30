@@ -25,6 +25,7 @@ on:
       - 'packages/workflow-kit/**'
       - 'packages/mcp-kit/**'
       - 'packages/supervisor-kit/**'
+      - 'packages/cli-update/**'
       - 'packages/tui-kit/**'
       - 'tools/docker/linux-release/**'
   workflow_dispatch:

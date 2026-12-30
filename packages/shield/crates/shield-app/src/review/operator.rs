@@ -57,7 +57,7 @@ pub(crate) fn commit_proposal_fixture(context: &Context, id: &str) -> Result<Val
 pub(crate) fn run(input: &Cli) -> ExitCode {
     if !matches!(
         input.command,
-        PublicCommand::Status(_) | PublicCommand::Doctor(_)
+        PublicCommand::Status(_) | PublicCommand::Doctor(_) | PublicCommand::Update { .. }
     ) {
         super::retire_user_records();
     }
@@ -140,6 +140,16 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
     };
     let start = input.project.clone().unwrap_or(std::env::current_dir()?);
     match &input.command {
+        PublicCommand::Update { check } => {
+            return canonic_cli_update::hosted(
+                "shield",
+                env!("CARGO_PKG_VERSION"),
+                *check,
+                input.json,
+            )
+            .map(Output::independent)
+            .map_err(|error| Error::Update(format!("{error:#}")));
+        }
         PublicCommand::Docs(docs) => {
             return diagnostics::docs(&docs.command).map(Output::independent);
         }

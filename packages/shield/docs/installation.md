@@ -64,7 +64,10 @@ host-specific approval behavior, see [Supported agents](introduction.md#supporte
 
 ## Update Shield
 
-1. Run the install command again. For a manually extracted archive, replace
+1. Run `shield update` to install the latest stable Shield release. To check
+   the version first, run `shield update --check`. The command uses the
+   installer's checksum and signature checks. It leaves your packs and
+   project policy alone. For a manually extracted archive, replace
    the executable at its installed path and restart the agent.
 2. Check `shield --version`. In each enrolled project, run `shield status` and
    `shield doctor`. If either reports a changed executable or registration,

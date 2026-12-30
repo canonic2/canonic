@@ -589,6 +589,7 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
         PublicCommand::Status(args) | PublicCommand::Doctor(args) if args.section.is_some() => format!("{}\n",serde_json::to_string_pretty(value).expect("JSON page")),
         PublicCommand::Status(_) => activity::status(value, false),
         PublicCommand::Doctor(_) => activity::status(value, true),
+        PublicCommand::Update { .. } => canonic_cli_update::human(value),
         PublicCommand::Docs(docs) => {
             let (name, args) = super::diagnostics::docs_arguments(&docs.command);
             canonic_mcp_kit::docs::human(
