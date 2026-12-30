@@ -188,7 +188,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 if result["next"]["server"] == "hub" {
                     result = integrations::publish_hub(root, result)?;
                 }
-                if result["state"] == "configured" {
+                if result.get("setup_error").is_none() {
                     integrations::agy_startup::offer(root, agents);
                 }
             }
@@ -209,14 +209,22 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                     crate::cli::public::IntegrationChoice::bits(agents)?,
                 ))
             };
-            return integrations::initialize_in_cache(
+            let result = integrations::initialize_in_cache(
                 &start,
                 choice,
                 input.json,
                 input.cache_dir.as_deref(),
                 *baseline,
-            )
-            .map(Output::independent);
+            )?;
+            if !input.json
+                && !no_setup
+                && result.get("setup_error").is_none()
+                && result["agent_setup"].get("setup_error").is_none()
+                && let Ok(root) = start.canonicalize()
+            {
+                integrations::agy_startup::offer(&root, agents);
+            }
+            return Ok(Output::independent(result));
         }
         PublicCommand::Registry(registry) if registry.scope == Scope::User => {
             if let RegistryCommand::List { page } = &registry.command {
@@ -289,6 +297,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
         }) => {
             let choice = setup.choice()?;
             if let Some(action) = setup.pending {
+                let is_review = matches!(action, crate::cli::public::PendingSetup::Review);
                 let action = match action {
                     crate::cli::public::PendingSetup::Review => {
                         super::integrations::recovery::Action::Review
@@ -297,15 +306,25 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                         super::integrations::recovery::Action::Cancel
                     }
                 };
-                return integrations::recover(&context, action, input.json, setup.dry_run).map(
-                    |value| Output {
-                        value,
-                        context: Some(context),
-                    },
-                );
+                let value = integrations::recover(&context, action, input.json, setup.dry_run)?;
+                if is_review && !input.json && !setup.dry_run && value.get("setup_error").is_none()
+                {
+                    integrations::agy_startup::offer(Path::new(&context.project_root), &[]);
+                }
+                return Ok(Output {
+                    value,
+                    context: Some(context),
+                });
             }
             if setup.repair {
-                return integrations::repair(&context, setup, input.json).map(|value| Output {
+                let value = integrations::repair(&context, setup, input.json)?;
+                if !input.json && !setup.dry_run && value.get("setup_error").is_none() {
+                    integrations::agy_startup::offer(
+                        Path::new(&context.project_root),
+                        &setup.agents,
+                    );
+                }
+                return Ok(Output {
                     value,
                     context: Some(context),
                 });

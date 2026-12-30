@@ -35,20 +35,26 @@ parent contain Shield project roots.
 
 ## Start Antigravity with plain agy
 
-After the project hooks are installed, interactive `shield setup` and
-`shield mcp setup` can offer a separate **Antigravity CLI startup for all
-projects** choice. In a Hub project, interactive `hub setup` opens the
-same Shield review, even when the hooks are already up to date.
-Choose **Save for all projects** once. Then start
-`agy` as usual. Look for `accept-edits` in the status bar.
+After the project hooks are installed, interactive `shield setup`,
+`shield init`, and `shield mcp setup` (including `--repair` and pending
+review) can offer a separate **Antigravity CLI startup for all projects**
+choice. In a Hub project, interactive `hub setup` opens the same Shield
+review, even when the hooks are already up to date. Choose **Save for all
+projects** once. Then start `agy` as usual. Look for `accept-edits` in the
+status bar.
+
+When Antigravity hooks are installed and enforcement is enabled, `shield status`
+and `shield doctor` also show an advisory note if `~/.gemini/antigravity-cli/settings.json`
+still lets `agy` start in `auto` mode or without the terminal sandbox. The note
+clears once you save the startup preference or configure another explicit mode.
 
 This changes two personal defaults in
 `~/.gemini/antigravity-cli/settings.json`. It sets `agentMode` to
 `accept-edits` and `enableTerminalSandbox` to `true`. Antigravity accepts
 workspace edits automatically and uses ordinary command prompts that
 Shield can answer. This skips [auto mode's extra command review](#when-antigravitys-auto-mode-still-asks).
-Existing command rules stay in place. Each project's hook still decides
-according to that project's own Shield policy.
+Existing command rules and `toolPermission` values stay in place. Each
+project's hook still decides according to that project's own Shield policy.
 
 These defaults also apply in folders **without Shield**, where Antigravity
 may ask about more commands. **Keep current settings** is selected by
@@ -57,8 +63,10 @@ alone. To change it, open `/config` in Antigravity and adjust **Agent
 Mode** and **Sandbox Mode**.
 
 Setup skips this offer if the settings already match, if you selected
-default or plan mode explicitly, or if you use a nonstandard **Tool
-Permission**. The offer requires a terminal and working project hooks.
+default or plan mode explicitly, or if `toolPermission` is set to
+`strict` or `always-proceed`. `proceed-in-sandbox` remains eligible and is
+preserved because Antigravity still honors Shield's `force_ask` and `deny`
+under it. The offer requires a terminal and working project hooks.
 MCP tools and dry runs never change your personal settings.
 
 ## Request coverage
@@ -184,10 +192,12 @@ review. If a Shield rule allows all forms of `git push`, a force push can
 run without confirmation. Use a narrow Allow or an explicit Ask for
 commands you want to confirm.
 
-On macOS with Antigravity CLI 1.6.4, a push approved by Shield ran without
-another prompt in fresh and resumed `accept-edits` sessions. Shield Ask
-and native Ask still prompted. Either source of Deny blocked the command.
-Antigravity can still ask about a call Shield leaves to it.
+On macOS with Antigravity CLI 1.6.4 and 1.6.5, commands approved by Shield
+(including `BypassSandbox: true` calls and outside-workspace reads and writes)
+ran without another prompt in `accept-edits` sessions. Shield Ask
+and native Ask still prompted, including for sandboxed commands under
+`toolPermission: "proceed-in-sandbox"`. Either source of Deny blocked the
+command. Antigravity can still ask about a call Shield leaves to it.
 
 If you stay in auto mode, a matching [native command rule](https://antigravity.google/docs/permissions/)
 can settle that review. Check its scope before saving it. Global rules
@@ -206,7 +216,7 @@ a matching Allow.
 | Capability | Gemini CLI | Antigravity CLI |
 | --- | --- | --- |
 | Shared policy, setup/repair/removal, explicit MCP identity | Supported | Supported |
-| Native Allow/Ask/Deny | Verified on 0.67.0 and 0.73.0, including interactive Ask | Verified on 1.5.1, 1.5.27 (headless only), 1.5.28 (interactive Ask and `force_ask` overriding native `permissions.allow`) and 1.6.4 (interactive command decisions in default mode) |
+| Native Allow/Ask/Deny | Verified on 0.67.0 and 0.73.0, including interactive Ask | Verified on 1.5.1, 1.5.27 (headless only), 1.5.28 (interactive Ask and `force_ask` overriding native `permissions.allow`), 1.6.4 (interactive command decisions in default and accept-edits modes) and 1.6.5 (`accept-edits`, `proceed-in-sandbox`, and outside-workspace reads/writes) |
 | Policy confirmation | Native 0.67.0 and 0.73.0 omit MCP form capability | Native 1.5.1 and 1.5.28 (`v1.0.0`) lack usable MCP forms; Shield reports `approval_unavailable` immediately |
 | Skills and current-session files | Editable skills; read-only session outputs | Editable skills and session scratch folder; read-only session outputs and MCP tool schemas |
 | Session grants | Supported; untested in a live session | Supported; untested in a live session |
