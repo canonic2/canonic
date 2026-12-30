@@ -80,7 +80,7 @@ pub(super) fn removes(cli: &Cli) -> bool {
 }
 
 /// Runs a removal's review or its `no_wait` request, which follow no operation
-/// but can queue behind other removals. Neither reports progress: the confirmed
+/// but can scan a large checkout. Neither reports progress: the confirmed
 /// part of the same call numbers its own from the start.
 pub(super) fn quiet(cli: &Cli, context: &Context, margin: Duration) -> Value {
     let stopped = || context.check().is_err();
@@ -237,7 +237,7 @@ mod tests {
             assert_eq!(limit(&confirmed[..4]), None, "{verb}");
             let detached = [&confirmed[..], &["--no-wait"]].concat();
             assert_eq!(limit(&detached), None, "{verb}");
-            // Both can still queue, so both run under the quiet limit.
+            // Both inspect the checkout under the quiet limit.
             assert!(removes(&parse(&confirmed[..4])) && removes(&parse(&detached)));
         }
         assert!(!removes(&parse(&["workspace", "list"])));

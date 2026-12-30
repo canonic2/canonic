@@ -599,7 +599,7 @@ impl Engine {
                 Ok(())
             })?;
         }
-        self.spawn_cleanup(operation, generation);
+        self.spawn_cleanup(operation, generation, true);
         self.operation(operation)
     }
 
@@ -932,11 +932,11 @@ impl Engine {
         // takes this lock again and would report it as a running shell.
         drop(direct);
         drop(admission);
-        self.spawn_cleanup(input.id, &generation);
+        self.spawn_cleanup(input.id, &generation, false);
         self.operation(input.id)
     }
 
-    fn spawn_cleanup(self: &Arc<Self>, operation: &str, generation: &str) {
+    fn spawn_cleanup(self: &Arc<Self>, operation: &str, generation: &str, recovering: bool) {
         let engine = Arc::clone(self);
         let operation = operation.to_owned();
         let generation = generation.to_owned();
@@ -960,7 +960,8 @@ impl Engine {
                 }
                 Err(error) => {
                     engine.drop_forget(&operation);
-                    if let Err(record) = engine.cleanup_unresolved(&operation, &generation, &error)
+                    if let Err(record) =
+                        engine.cleanup_error(&operation, &generation, &error, recovering)
                     {
                         eprintln!("hub manager: {error}; recording cleanup failure: {record}");
                     }
@@ -1357,14 +1358,14 @@ impl Engine {
         workspace: &Workspace,
         inventory: &Inventory,
     ) -> Result<()> {
-        if matches!(
-            inventory.items.first(),
-            Some(Item::GatePreparation { .. } | Item::GitPreparation { .. })
-        ) {
-            return self.preparation_effects(op, workspace, inventory);
-        }
-        if matches!(inventory.items.first(), Some(Item::GateCheckout { .. })) {
-            return self.gate_checkout_effects(op, workspace, inventory);
+        match inventory.items.first() {
+            Some(Item::GatePreparation { .. } | Item::GitPreparation { .. }) => {
+                return self.preparation_effects(op, workspace, inventory);
+            }
+            Some(Item::GateCheckout { .. }) => {
+                return self.gate_checkout_effects(op, workspace, inventory);
+            }
+            _ => {}
         }
         let Some(Item::Checkout {
             directory,
@@ -1484,10 +1485,7 @@ impl Engine {
         {
             receipt
         } else {
-            refreshed = gate::queued(
-                || Ok(false),
-                || self.refresh_gate_receipt(workspace, intent, *discard_changes),
-            )?;
+            refreshed = self.refresh_gate_receipt(workspace, intent, *discard_changes)?;
             &refreshed
         };
         if &receipt.location != directory {
@@ -1496,14 +1494,8 @@ impl Engine {
                 "Hub inventory differs from its provider receipt",
             ));
         }
-        // Only this scan shows whether an earlier attempt already removed the
-        // checkout, so it waits its turn even once cancellation is requested.
-        let scan = || {
-            gate::queued(
-                || Ok(false),
-                || gate::removed(intent, receipt, digest, copied, *discard_changes),
-            )
-        };
+        // A previous attempt may already have removed the checkout.
+        let scan = || gate::removed(intent, receipt, digest, copied, *discard_changes);
         if self.cleanup_cancelled(&op.id)?
             && !(op.cleanup.as_ref().is_some_and(|c| c.kind == "cleanup") && scan()?)
         {
@@ -1516,23 +1508,15 @@ impl Engine {
                 if self.crash_point("remove_before_checkout") {
                     return Ok(None);
                 }
-                // Another removal can hold the source for minutes; a removal
-                // cancelled while it queues deletes nothing.
-                let cancelled = || self.cleanup_cancelled(&op.id);
-                if cancelled()? {
+                if self.cleanup_cancelled(&op.id)? {
                     self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {})?;
                     return Ok(None);
                 }
-                match gate::queued(cancelled, || {
-                    gate::remove(intent, receipt, digest, copied, *discard_changes)
-                }) {
+                match gate::remove(intent, receipt, digest, copied, *discard_changes) {
                     Ok(left) => remaining = left,
-                    // Queued calls end busy only when cancelled.
-                    Err(error) if error.code == gate::SOURCE_BUSY => {
-                        self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {})?;
-                        return Ok(None);
+                    Err(error) if error.code == gate::SOURCE_BUSY || !scan().unwrap_or(false) => {
+                        return Err(error);
                     }
-                    Err(error) if !scan().unwrap_or(false) => return Err(error),
                     Err(_) => {}
                 }
                 if self.crash_point("remove_after_checkout") {
@@ -1546,6 +1530,7 @@ impl Engine {
                 self.finish_checkout_removal_with(op, removed, remaining)
             }
             Ok(None) => Ok(()),
+            Err(error) if error.code == gate::SOURCE_BUSY => Err(error),
             Err(error) => self.stop_checkout(
                 op,
                 Phase::RecoveryRequired,
@@ -1970,7 +1955,13 @@ impl Engine {
         })
     }
 
-    fn cleanup_unresolved(&self, operation: &str, generation: &str, error: &Error) -> Result<()> {
+    fn cleanup_error(
+        &self,
+        operation: &str,
+        generation: &str,
+        error: &Error,
+        recovering: bool,
+    ) -> Result<()> {
         storage::Store::commit_released(lock(&self.store)?, |state| {
             let op = state
                 .operations
@@ -1979,7 +1970,22 @@ impl Engine {
             if op.generation_id != generation || op.phase.terminal() {
                 return Ok(());
             }
-            op.phase = Phase::RecoveryRequired;
+            // Gate refused this call before effects. A previous attempt may
+            // already have deleted the checkout or run a hook. Keep that
+            // inventory and its checkpoints until reconciliation succeeds.
+            let untouched =
+                !recovering && op.cleanup.as_ref().is_some_and(|c| c.results.is_empty());
+            if error.code == gate::SOURCE_BUSY && untouched && op.cancellation_requested {
+                op.phase = Phase::Cancelled;
+                op.detail = None;
+                op.message = None;
+                return Ok(());
+            }
+            op.phase = if error.code == gate::SOURCE_BUSY && untouched {
+                Phase::Failed
+            } else {
+                Phase::RecoveryRequired
+            };
             op.detail = Some(error.code.clone());
             op.message = Some(one_line(
                 &error.message,

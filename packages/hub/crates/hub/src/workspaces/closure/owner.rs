@@ -93,7 +93,7 @@ impl Engine {
     }
 
     /// A closure can be cancelled until its removal is recorded, also while it
-    /// rechecks the inventory or queues behind another removal. Admission
+    /// rechecks the inventory. Admission
     /// refuses the removal request of a cancelled closure under the same lock.
     pub(crate) fn cancel_closure(&self, request: &str, generation: &str) -> Result<Option<Value>> {
         let mut store = lock(&self.store)?;
@@ -351,7 +351,7 @@ impl Engine {
         self.closure_phase(workspace, Phase::Removing, None)?;
         // Another closure of this workspace can follow a cancelled one while
         // this worker still runs.
-        let abandoned = || {
+        let abandoned = || -> Result<bool> {
             Ok(lock(&self.store)?
                 .state
                 .closures
@@ -361,25 +361,21 @@ impl Engine {
         if abandoned()? {
             return Ok(());
         }
-        // A busy source refuses before the removal is admitted, so closing
-        // repeats the same request until its turn or until it is cancelled.
-        let removal = crate::checkout::gate::queued(abandoned, || {
-            match close.selection.as_ref().filter(|s| !s.is_empty()) {
-                Some(selection) => self.cleanup_selected(
-                    workspace,
-                    selection,
-                    close.confirm.as_deref(),
-                    &close.removal_request,
-                ),
-                None => self.remove_workspace(
-                    workspace,
-                    close.delete_checkout,
-                    close.discard_changes,
-                    close.confirm.as_deref(),
-                    &close.removal_request,
-                ),
-            }
-        });
+        let removal = match close.selection.as_ref().filter(|s| !s.is_empty()) {
+            Some(selection) => self.cleanup_selected(
+                workspace,
+                selection,
+                close.confirm.as_deref(),
+                &close.removal_request,
+            ),
+            None => self.remove_workspace(
+                workspace,
+                close.delete_checkout,
+                close.discard_changes,
+                close.confirm.as_deref(),
+                &close.removal_request,
+            ),
+        };
         if removal.is_err() && abandoned()? {
             return Ok(());
         }

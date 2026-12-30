@@ -544,15 +544,13 @@ workspace's worktree. Otherwise runtime checks and cleanup refuse with
 source refuses cleanup.
 
 Each Gate CLI call has a 60-minute deadline, which ends only a call that hangs.
-Gate runs one writer at a time in a main worktree, so a call made while
-other workspaces are being created or removed waits its turn. You can remove
-several workspaces at the same time: their reviews and deletions queue. In a
-terminal, Hub says that it is waiting and Ctrl+C stops the wait. With `--json`,
-each review and each confirmed removal queues for up to 10 minutes. Over MCP, a
-review and the confirmed call each have 100 seconds. A removal that is not
-recorded by then returns `gate_source_busy` or, when the limit passed between
-two steps, `wait_expired`; nothing was deleted, so repeat it. A recorded removal keeps
-waiting until it finishes or you cancel it with `hub operation cancel ID`.
+Hub checks and removes separate ready Gate worktrees in parallel. When a
+writer needs exclusive access to the project or the selected checkout is
+busy, Hub reports `gate_source_busy` for the affected workspace. Retry it
+after the writer finishes. Older Gate versions may wait for their own
+lease timeout before reporting contention. If one scan needs exclusive
+access, Hub can check busy workspaces once more after the other scans end.
+It only does this when Gate can respond without queueing.
 
 A `gate_timeout` error names the Gate CLI operation and reports the elapsed time.
 When checking a remote times out, it also names the repository; that check only

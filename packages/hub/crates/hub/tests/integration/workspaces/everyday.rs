@@ -521,6 +521,26 @@ fn a_terminal_removes_several_workspaces_only_after_delete_is_chosen() {
 }
 
 #[test]
+fn a_terminal_reviews_only_removable_workspaces_and_names_every_skip() {
+    let mut manager = Manager::new();
+    manager.attach();
+    let remove = ["workspace", "remove", "absent", "acme"];
+    let (result, code) = answered(
+        &manager,
+        &manager.project,
+        &remove,
+        "Remove 1 workspace?",
+        "\x1b[B",
+    );
+    assert_eq!(code, Some(1), "{result}");
+    assert!(result.contains("[skipped] absent"), "{result}");
+    assert!(result.contains("1/2 succeeded"), "{result}");
+    assert!(result.contains("[ok] acme"), "{result}");
+    assert!(result.contains("[failed] absent"), "{result}");
+    manager.stop();
+}
+
+#[test]
 fn a_terminal_deletes_data_only_after_delete_is_chosen() {
     let mut manager = Manager::new();
     let id = manager.attach()["data"]["workspace"]["id"]

@@ -25,7 +25,7 @@ pub(super) enum Step {
 }
 
 /// Decides how `cli` proceeds, running any preview. `review` runs the preview of
-/// a removal or data reset, which can queue behind other removals.
+/// a removal or data reset before the host confirms it.
 pub(super) fn step(cli: Cli, review: &dyn Fn(&Cli) -> Value) -> Step {
     match &cli.command {
         Command::Process {
@@ -195,9 +195,16 @@ fn digest(cli: &Cli, review: &dyn Fn(&Cli) -> Value) -> Step {
         command: WorkspaceCommand::Remove { removal, .. },
     } = &mut confirmed.command
     {
-        removal.reviewed_stops = Some(super::commands::Arguments(data).strings("stops"));
+        if data["batch"] == true {
+            removal.reviewed_batch =
+                Some(crate::interface::batch::cleanup::Approval::new(data, digest).into());
+        } else {
+            removal.reviewed_stops = Some(super::commands::Arguments(data).strings("stops"));
+        }
     }
-    let pinned_workspaces: Vec<String> = if data["batch"] == true {
+    let pinned_workspaces: Vec<String> = if data["review_selectors"].is_array() {
+        super::commands::Arguments(data).strings("review_selectors")
+    } else if data["batch"] == true {
         super::commands::Arguments(data).strings("workspace_ids")
     } else {
         data["workspace_id"]

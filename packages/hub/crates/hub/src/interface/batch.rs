@@ -1,6 +1,8 @@
 //! Multi-item preflight, bounded parallel execution, combined confirmation
 //! digests and uniform batch envelopes for Hub's CLI and MCP surfaces.
 
+pub(crate) mod cleanup;
+
 use crate::interface::cli::Cli;
 use crate::workspaces::{self, Error, Result};
 use serde_json::{Value, json};
@@ -80,17 +82,24 @@ pub(crate) fn resolve_workspaces(
     state: &Path,
     selected: &[String],
 ) -> Result<Vec<(String, String)>> {
+    targets(state, selected)?
+        .into_iter()
+        .map(|(label, id)| Ok((label, id?)))
+        .collect()
+}
+
+/// Pin every resolvable selector once, even when an earlier name is missing.
+/// Two selectors for the same workspace remain an invalid invocation.
+fn targets(state: &Path, selected: &[String]) -> Result<Vec<(String, Result<String>)>> {
     let registry = workspaces::storage::Store::snapshot(state)?;
-    let resolved = selected
+    let resolved: Vec<_> = selected
         .iter()
-        .map(|selector| {
-            Ok((
-                selector.clone(),
-                workspaces::select_in(&registry, selector)?,
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let ids: Vec<String> = resolved.iter().map(|(_, id)| id.clone()).collect();
+        .map(|selector| (selector.clone(), workspaces::select_in(&registry, selector)))
+        .collect();
+    let ids: Vec<_> = resolved
+        .iter()
+        .filter_map(|(_, id)| id.as_ref().ok().cloned())
+        .collect();
     validate_unique_resolved(&ids, "workspace")?;
     Ok(resolved)
 }
@@ -101,7 +110,7 @@ pub(crate) fn run_commands(
     items: Vec<(String, Cli)>,
     wait: Option<&workspaces::Wait<'_>>,
 ) -> Value {
-    run_reporting(state_root, items, wait, None)
+    envelope(run_reporting(state_root, items, wait, None))
 }
 
 /// Receives an item's name and one of its progress observations, from the
@@ -113,18 +122,18 @@ pub(crate) type Report<'a> = &'a (dyn Fn(&str, &Value) + Sync);
 /// Items whose operations outlive the command are each recorded without waiting
 /// for another item's operation to finish: a removal can take minutes, and an
 /// item not recorded by the caller's limit is lost.
-pub(crate) fn run_reporting(
+fn run_reporting(
     state_root: Option<&Path>,
     items: Vec<(String, Cli)>,
     wait: Option<&workspaces::Wait<'_>>,
     report: Option<Report<'_>>,
-) -> Value {
+) -> Vec<ItemOutcome> {
     let follows = items
         .iter()
         .all(|(_, single)| workspaces::outlives_command(&single.command, wait));
     let admissions = Admissions::new(MAX_WORKERS);
     let workers = if follows { items.len() } else { MAX_WORKERS };
-    let outcomes = map_with(workers, state_root, items, |(item, single)| {
+    map_with(workers, state_root, items, |(item, single)| {
         let mut admitting = follows.then(|| admissions.enter());
         // The first progress is the recorded operation.
         let mut progress = |value: &Value| {
@@ -135,8 +144,7 @@ pub(crate) fn run_reporting(
         };
         let result = workspaces::command_waiting(&single, Some(&mut progress), wait);
         ItemOutcome::from_workspace_result(item, result)
-    });
-    envelope(outcomes)
+    })
 }
 
 /// Bounds how many items of a batch are being recorded at once.
@@ -367,12 +375,21 @@ pub(crate) fn envelope(outcomes: Vec<ItemOutcome>) -> Value {
     })
 }
 
+pub(crate) fn workspace_count(count: u64) -> String {
+    let noun = if count == 1 {
+        "workspace"
+    } else {
+        "workspaces"
+    };
+    format!("{count} {noun}")
+}
+
 /// Renders a multi-item batch preview or settled batch result for human CLI output.
 pub(crate) fn render(data: &Value) -> (String, u8) {
     if data["confirmation_required"] == true {
         let count = data["count"].as_u64().unwrap_or(0);
         let action = data["action"].as_str().unwrap_or("modify");
-        let mut out = format!("Reviewing {action} for {count} workspaces:");
+        let mut out = format!("Reviewing {action} for {}:", workspace_count(count));
         for entry in data["workspaces"].as_array().into_iter().flatten() {
             let address = entry["address"]
                 .as_str()
@@ -385,6 +402,12 @@ pub(crate) fn render(data: &Value) -> (String, u8) {
             } else {
                 let _ = write!(out, "\n  - {address} ({id})");
             }
+        }
+        for entry in data["skipped"].as_array().into_iter().flatten() {
+            let item = crate::escape_controls(entry["item"].as_str().unwrap_or("workspace"));
+            let reason =
+                crate::escape_controls(entry["error"]["message"].as_str().unwrap_or("blocked"));
+            let _ = write!(out, "\n  [skipped] {item}: {reason}");
         }
         if let Some(digest) = data["digest"].as_str() {
             let _ = write!(out, "\n\nDigest: {digest}");
@@ -399,7 +422,7 @@ pub(crate) fn render(data: &Value) -> (String, u8) {
         let _ = write!(out, ", {failed} failed");
     }
     for entry in data["results"].as_array().into_iter().flatten() {
-        let item = entry["item"].as_str().unwrap_or("item");
+        let item = crate::escape_controls(entry["item"].as_str().unwrap_or("item"));
         if entry["ok"] == true {
             let detail = entry["data"]["workspace"]["address"]
                 .as_str()
@@ -411,12 +434,20 @@ pub(crate) fn render(data: &Value) -> (String, u8) {
                 let _ = write!(out, "\n       {note}");
             }
         } else {
-            let code = entry["error"]["code"].as_str().unwrap_or("failed");
-            let message = entry["error"]["message"]
+            let code = entry["error"]["code"]
                 .as_str()
                 .or_else(|| entry["data"]["operation"]["detail"].as_str())
                 .unwrap_or("failed");
-            let _ = write!(out, "\n  [failed] {item}: {code}: {message}");
+            let message = entry["error"]["message"]
+                .as_str()
+                .or_else(|| entry["data"]["operation"]["message"].as_str())
+                .or_else(|| entry["data"]["operation"]["detail"].as_str())
+                .unwrap_or("failed");
+            let _ = write!(
+                out,
+                "\n  [failed] {item}: {code}: {}",
+                crate::escape_controls(message)
+            );
         }
     }
     (out, u8::from(failed > 0))

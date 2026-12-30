@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 args = sys.argv[1:]
 if args == ["--version"]:
@@ -140,10 +141,19 @@ elif args[:2] == ["worktree", "remove"]:
     if not report or report["location"] != args[2]:
         refuse("unknown worktree")
     heads = {name: detail["head_oid"] for name, detail in report["repository_details"].items()}
-    # A separate file, so a test can release the source while calls repeat.
+    assert os.environ.get("GATE_WORKTREE_REMOVE_NO_WAIT") == "1"
+    if state.get("overlap"):
+        state_path.with_name(f"scan-{os.getpid()}").touch()
+        deadline = time.monotonic() + 10
+        while len(list(state_path.parent.glob("scan-*"))) < 2:
+            if time.monotonic() >= deadline:
+                refuse("the second removal preview never entered Gate")
+            time.sleep(0.01)
     busy = state_path.with_suffix(".busy")
-    if busy.exists() and busy.read_text() in ("all", "confirm" if "--confirm" in args else "preview"):
-        refuse("worktree lease wait ended before admission", "source_busy", {"retryable": True, "lease_acquired": False})
+    if busy.exists() and busy.read_text() in ("all", "once", "confirm" if "--confirm" in args else "preview"):
+        if busy.read_text() == "once":
+            busy.unlink()
+        refuse("worktree is busy", "source_busy", {"retryable": True, "lease_acquired": False, "nonblocking": True})
     discard = "--discard-changes" in args
     if state.get("removed") and state.get("removed_discard", False) != discard:
         refuse(state.get("discard_mismatch_message", "discard selection differs from retained removal"))

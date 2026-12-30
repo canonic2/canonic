@@ -1787,9 +1787,7 @@ fn hint(code: &str) -> Option<&'static str> {
         "manager_unavailable" | "manager_busy" => "hub doctor checks the manager",
         "nothing_to_recover" => "hub workspace show -w WORKSPACE shows its state",
         "runtime_configuration" => "hub config check validates hub.yml and hub.local.yml",
-        "gate_source_busy" => {
-            "another Gate operation still holds this project; repeat the command after it finishes"
-        }
+        "gate_source_busy" => "retry this workspace when the checkout or project is free",
         "git_repository" => {
             "this folder is not a Git working tree; use hub workspace attach NAME PATH to register a directory"
         }
@@ -1920,7 +1918,7 @@ pub(crate) fn drain_progress(data: &Value) -> Option<String> {
 pub(crate) fn confirm(command: &Command, plan: &Value) -> std::io::Result<bool> {
     use canonic_tui_kit::runtime::prompts::{Selection, select};
     let subject = if plan["batch"] == true {
-        format!("{} workspaces", plan["count"])
+        crate::interface::batch::workspace_count(plan["count"].as_u64().unwrap_or(0))
     } else {
         crate::escape_controls(text(&plan["address"]))
     };

@@ -279,6 +279,7 @@ fn workspaces(name: &str, get: &Arguments<'_>) -> Option<Command> {
                     discard_changes: get.flag("discard_changes"),
                     forget: get.flag("forget"),
                     reviewed_stops: None,
+                    reviewed_batch: None,
                 },
                 dry_run: get.flag("dry_run"),
                 confirm: None,

@@ -347,8 +347,10 @@ checkout can take longer: the reply then shows the operation still running, with
 the `operation_show` call that follows it. Don't repeat the removal.
 `wait_expired` means the limit passed before the deletion started: nothing was
 deleted for that workspace, so review it again. A slow answer never causes it.
-`gate_source_busy` means other Gate work held the project until the limit, before
-anything was recorded: repeat the call. The review before confirmation and
+`gate_source_busy` means another operation has the checkout or project
+locked. Retry that workspace when the lock is free. With multiple workspaces,
+the prompt lists the candidates and the ones Hub will skip. The result
+reports failures alongside successes. The review before confirmation and
 `workspace_remove_preview` have their own 100 seconds.
 After `manager_timeout`, check its `request_id` with `operation_show`
 before you repeat the removal. With `_meta.progressToken`, the call
@@ -826,8 +828,9 @@ answer approves the operation. A retry must declare form support again.
 The question stays answerable while the connection is live. A valid answer
 consumes it once. A retry with a missing answer, mismatched call or missing form
 support leaves the question pending. A removal or reset whose inventory changed
-needs a fresh review. Removal also checks the reviewed list of running
-executions before stopping anything. Up to
+needs a fresh review. When removing several workspaces, Hub skips any that
+changed or were blocked at review and continues with the others. It checks
+each workspace's list of running executions before stopping anything. Up to
 32 confirmations can be pending, subject to the retained-byte limit.
 If Hub returns `confirmation_capacity`, answer or cancel a pending form
 before requesting a new preview. If the setup plan itself exceeds the limit,

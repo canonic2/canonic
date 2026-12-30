@@ -544,6 +544,23 @@ workspace. For a read-only assessment of the default removal, start with
 hub workspace remove -w 'acme#feature'
 ```
 
+To remove several workspaces, pass their names together.
+
+```sh
+hub workspace remove feature fix tests
+```
+
+Hub checks them in parallel. The prompt lists the workspaces it can remove
+and explains each one it will skip, including a missing name, a checkout
+with uncommitted changes or a busy worktree. Choose **Delete** to remove
+only the listed candidates. If none can be removed, there is no prompt.
+Hub reports each result in the order you supplied and exits with status 1
+if any workspace failed. Resolve those blockers and retry just those names.
+
+With `--json`, a mixed review lists the candidates under `workspaces` and
+the failures under `skipped`. Repeat the same selection with `--confirm DIGEST`.
+If the set of candidates or their inventories changed, review again.
+
 In a terminal, Hub shows one short review of what it will delete, keep and stop.
 Choose **Delete** to confirm. **Cancel** is selected first. By default it deletes:
 
@@ -687,8 +704,8 @@ message. Then, from outside the workspace, review and confirm the removal again.
 While a closure is still waiting for its session or removing the checkout, a
 second removal reports that the workspace is already closing; let it finish, or
 cancel it with `hub operation cancel` and its exact operation. You can cancel a
-closure while it waits for its session, while its removal queues behind other
-workspaces, and when it is blocked. That reopens
+closure while it waits for its session, while it checks the checkout
+and when it is blocked. That reopens
 launch and cleanup admission without undoing stops already requested. Once its
 removal is recorded, or when that removal's cleanup is blocked, the closure cannot be
 cancelled this way; it settles automatically or reports what blocks it.
