@@ -14,6 +14,7 @@
 | `owner` | `Connection` holds resource responsibility while detecting owner-channel EOF |
 | `connection` | `Handoff`, product-owned `Connection`, transferable lifetime/capacity `Guard` |
 | `pipe` | Windows only: `Pipe`, an owner-only named pipe for clients that cannot open `AF_UNIX` sockets |
+| `rejoin` | With the `rejoin` feature on macOS and Linux: worker `Registration` and `Session`, helper `Helper` and `Custody`, typed `Outcome`. See [the guide](rejoin.md) |
 | `server` | Synchronous `serve`, `Handler`, dispatch `Context`, bounded `Options` |
 | `worker` | Stable-frontend `Supervisor`, process adapter `Worker`, `Dispatch`, replacement `Request`/`Selection`, phase/outcome and commit uncertainty |
 

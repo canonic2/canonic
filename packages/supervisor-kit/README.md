@@ -53,6 +53,10 @@ admission quiescence, irreversible fencing and bounded file/socket copies. Your
 application coordinates durable ownership and adoption; automatic version retirement
 does not migrate running work.
 
+When an application's native handle cannot move between processes,
+[keep it in a helper](docs/rejoin.md). A worker that restarts after a crash can
+then regain control of the same application. This needs the `rejoin` feature.
+
 To keep a host connection open across implementation updates,
 [replace workers behind a stable frontend](docs/worker-replacement.md).
 The generic supervisor handles between-call cutover and retained obligations;

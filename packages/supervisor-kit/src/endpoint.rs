@@ -212,11 +212,11 @@ impl Root {
 }
 
 #[cfg(target_os = "linux")]
-const SOCKET_PATH_LIMIT: usize = 108;
+pub(crate) const SOCKET_PATH_LIMIT: usize = 108;
 #[cfg(windows)]
-const SOCKET_PATH_LIMIT: usize = 108;
+pub(crate) const SOCKET_PATH_LIMIT: usize = 108;
 #[cfg(all(unix, not(target_os = "linux")))]
-const SOCKET_PATH_LIMIT: usize = 104;
+pub(crate) const SOCKET_PATH_LIMIT: usize = 104;
 
 /// Windows roots must name a local drive letter: UNC, device and verbatim
 /// forms are refused before they are opened. Unix paths have no prefix.
@@ -269,9 +269,9 @@ fn home_dir(home: Home) -> Result<PathBuf> {
 /// What identifies a path across replacement: device and inode on Unix,
 /// volume serial number and 128-bit file ID on Windows.
 #[cfg(unix)]
-type Identity = (u64, u64);
+pub(crate) type Identity = (u64, u64);
 #[cfg(windows)]
-type Identity = crate::windows::Identity;
+pub(crate) type Identity = crate::windows::Identity;
 
 #[cfg(unix)]
 fn create_private_dir(path: &Path) -> io::Result<()> {
@@ -291,7 +291,7 @@ const EXCLUSION_ANCHOR: &str = "manager.lock";
 const LIVENESS_ANCHOR: &str = "liveness.lock";
 
 /// Open an existing anchor without creating it or following a link.
-fn open_existing(path: &Path) -> Result<Option<File>> {
+pub(crate) fn open_existing(path: &Path) -> Result<Option<File>> {
     match no_follow().read(true).write(true).open(path) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -315,7 +315,7 @@ fn no_follow() -> OpenOptions {
 }
 
 #[cfg(unix)]
-fn open_anchor(path: &Path) -> io::Result<File> {
+pub(crate) fn open_anchor(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     no_follow()
         .read(true)
@@ -327,7 +327,7 @@ fn open_anchor(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(windows)]
-fn open_anchor(path: &Path) -> io::Result<File> {
+pub(crate) fn open_anchor(path: &Path) -> io::Result<File> {
     crate::windows::open_anchor(path)
 }
 
@@ -360,7 +360,7 @@ fn private(path: &Path, socket: bool) -> Result<Identity> {
 }
 
 #[cfg(unix)]
-fn private_file(file: &File) -> Result<()> {
+pub(crate) fn private_file(file: &File) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     if !meta.is_file()
@@ -374,7 +374,7 @@ fn private_file(file: &File) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn private_file(file: &File) -> Result<()> {
+pub(crate) fn private_file(file: &File) -> Result<()> {
     if crate::windows::private_file(file, true)? {
         Ok(())
     } else {
@@ -383,24 +383,24 @@ fn private_file(file: &File) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn file_identity(file: &File) -> io::Result<Identity> {
+pub(crate) fn file_identity(file: &File) -> io::Result<Identity> {
     use std::os::unix::fs::MetadataExt;
     file.metadata().map(|meta| (meta.dev(), meta.ino()))
 }
 
 #[cfg(windows)]
-fn file_identity(file: &File) -> io::Result<Identity> {
+pub(crate) fn file_identity(file: &File) -> io::Result<Identity> {
     crate::windows::file_identity(file)
 }
 
 #[cfg(unix)]
-fn path_identity(path: &Path) -> io::Result<Identity> {
+pub(crate) fn path_identity(path: &Path) -> io::Result<Identity> {
     use std::os::unix::fs::MetadataExt;
     fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
 
 #[cfg(windows)]
-fn path_identity(path: &Path) -> io::Result<Identity> {
+pub(crate) fn path_identity(path: &Path) -> io::Result<Identity> {
     crate::windows::path_identity(path)
 }
 
@@ -445,6 +445,35 @@ fn restrict_socket(path: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn restrict_socket(path: &Path) -> io::Result<()> {
     crate::windows::restrict_socket(path)
+}
+
+/// Bind a private nonblocking listener, replacing only an owned stale socket.
+/// The caller holds the kernel lock that excludes every other binder of `path`.
+pub(crate) fn bind_socket(path: &Path) -> Result<(Listener, Identity)> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            let identity = private(path, true)?;
+            remove_socket(path, identity)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let listener = Listener::bind(path)?;
+    restrict_socket(path)?;
+    let identity = private(path, true)?;
+    listener.set_nonblocking(true)?;
+    Ok((listener, identity))
+}
+
+/// Remove the socket `bind_socket` published, preserving any replacement.
+pub(crate) fn unlink_socket(path: &Path, bound: Identity) -> Result<()> {
+    match owned_socket(path) {
+        Ok(Some(identity)) if identity == bound => remove_socket(path, identity)?,
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
 }
 
 /// Check a kernel-reported UID, also usable by platform adapters and forged-peer tests.
@@ -609,7 +638,7 @@ pub fn peer_pid(stream: &Stream) -> Result<u32> {
 
 /// Kernel-owned exclusive lock. The anchors are never unlinked or rewritten.
 pub struct Lease {
-    root: Root,
+    pub(crate) root: Root,
     // Drop closes the liveness file before the exclusion file.
     liveness: File,
     exclusion: File,
@@ -712,18 +741,7 @@ impl Lease {
     fn bind_once(&self, control: bool) -> Result<Endpoint<'_>> {
         self.verify()?;
         let path = self.root.socket(control);
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {
-                let identity = private(&path, true)?;
-                remove_socket(&path, identity)?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        let listener = Listener::bind(&path)?;
-        restrict_socket(&path)?;
-        let identity = private(&path, true)?;
-        listener.set_nonblocking(true)?;
+        let (listener, identity) = bind_socket(&path)?;
         Ok(Endpoint {
             lease: self,
             listener,
@@ -772,15 +790,7 @@ impl Endpoint<'_> {
     /// Returns root/lease replacement or I/O errors. Foreign replacements are preserved.
     pub fn unlink(&self) -> Result<()> {
         self.lease.verify()?;
-        match owned_socket(&self.path) {
-            Ok(Some(identity)) if identity == self.identity => {
-                remove_socket(&self.path, identity)?;
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        Ok(())
+        unlink_socket(&self.path, self.identity)
     }
 }
 impl Drop for Endpoint<'_> {

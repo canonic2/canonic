@@ -19,6 +19,10 @@ keep the process alive.
 - [Build a live manager handover](live-handover.md) shows how an update can
   preserve running resources. It covers admission fences, standby copies,
   platform boundaries and application-owned commit and recovery.
+- [Rejoin an application after its worker restarts](rejoin.md) keeps an
+  application's native handle in a helper process, so a crashed worker's
+  successor regains control. It also specifies the protocol for helpers in
+  other languages.
 - [Replace workers behind a stable frontend](worker-replacement.md) shows how a
   host connection can outlive implementation updates. It covers dispatch
   reservations, process-adapter callbacks, bounded deferral and shutdown.
