@@ -2,6 +2,7 @@
 use super::{
     Error, FailureEvidence, Proxy, Reply, Request, Result, Status, proxy::definite_failure,
 };
+use crate::codex::wire;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -22,10 +23,9 @@ pub struct CodexHost {
 }
 impl CodexHost {
     fn turns(&mut self, thread: &str, limit: usize) -> Result<Vec<Value>> {
-        let result = self.rpc.call(
-            "thread/turns/list",
-            json!({"threadId":thread,"limit":limit,"sortDirection":"desc","itemsView":"notLoaded"}),
-        )?;
+        let result = self
+            .rpc
+            .call(wire::TURNS, wire::turns(thread, limit, "notLoaded"))?;
         let turns = result["data"]
             .as_array()
             .filter(|turns| turns.len() <= limit)
@@ -55,7 +55,7 @@ impl CodexHost {
         let mut rpc = Proxy::codex(Path::new(socket))?;
         let reply = rpc.call(
             "initialize",
-            json!({"clientInfo":{"name":service,"title":title,"version":version}}),
+            crate::codex::initialize(service, version, Some(title), None),
         )?;
         let home = reply["codexHome"]
             .as_str()
@@ -130,10 +130,7 @@ impl CodexHost {
     pub fn request(&mut self, request: Request) -> Result<Reply<Observation>> {
         match request {
             Request::Inspect { thread_id } => {
-                let result = self.rpc.call(
-                    "thread/read",
-                    json!({"threadId":thread_id,"includeTurns":false}),
-                )?;
+                let result = self.rpc.call(wire::READ, wire::read(&thread_id, false))?;
                 let mut proof = Self::observed(&result["thread"], Some(&thread_id))?;
                 if proof.status.active() {
                     let turns = self.turns(&thread_id, 1)?;
@@ -219,8 +216,7 @@ impl CodexHost {
                 })
             }
             Request::Archive { thread_id } => {
-                self.rpc
-                    .call("thread/archive", json!({"threadId":thread_id}))?;
+                self.rpc.call(wire::ARCHIVE, wire::target(&thread_id))?;
                 Ok(Reply::Archived)
             }
         }

@@ -144,7 +144,7 @@ impl Prepared {
         json::edit_settings(&self.source, root, rules, hooks)
     }
 
-    fn edit_path(
+    pub(crate) fn edit_path(
         &self,
         path: &[&str],
         name: &str,

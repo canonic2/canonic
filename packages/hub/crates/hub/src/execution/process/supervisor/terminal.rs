@@ -127,7 +127,7 @@ fn private_pty(size: nix::pty::Winsize) -> Result<(File, File)> {
 }
 
 /// Hub's own arguments for the helper that becomes `command` on the PTY.
-fn helper_arguments(command: &Command, receipt: &std::path::Path) -> Vec<String> {
+fn helper_arguments(command: &Command, receipt: &std::path::Path) -> Result<Vec<String>> {
     let mut arguments = vec![
         "terminal-child".to_owned(),
         "--receipt".to_owned(),
@@ -138,7 +138,7 @@ fn helper_arguments(command: &Command, receipt: &std::path::Path) -> Vec<String>
     if let Some(sandbox) = &command.sandbox {
         arguments.extend([
             "--profile".to_owned(),
-            super::super::sandbox::profile(sandbox),
+            super::super::sandbox::profile(sandbox)?,
         ]);
     }
     arguments.extend([
@@ -146,7 +146,7 @@ fn helper_arguments(command: &Command, receipt: &std::path::Path) -> Vec<String>
         command.executable.path.to_string_lossy().into_owned(),
     ]);
     arguments.extend(command.arguments.iter().cloned());
-    arguments
+    Ok(arguments)
 }
 
 fn start(
@@ -168,7 +168,7 @@ fn start(
         .map_err(|_| Error::new("terminal_open", "PTY device number is out of range"))?;
     storage::verify(&command.cwd)?;
     super::verify_executable(command)?;
-    let arguments = helper_arguments(command, receipt);
+    let arguments = helper_arguments(command, receipt)?;
     trace::spawned(command.executable.path.as_os_str());
     let mut output = master.try_clone()?;
     let mut sink = client.try_clone()?;

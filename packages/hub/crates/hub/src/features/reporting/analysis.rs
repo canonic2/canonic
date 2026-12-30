@@ -13,7 +13,7 @@ pub(super) use compare::compare;
 
 use super::{
     Agent, Coverage, ExecutionMetadata, Filters, Metadata, Outcome, Tokens, storage, time,
-    tokens::{Normalized, ratio, round},
+    tokens::{Normalized, percentile, ratio, round},
 };
 use crate::workspaces::{Error, Result, model};
 use serde::{Deserialize, Serialize};
@@ -578,12 +578,6 @@ fn spread(values: &mut [u64]) -> (Option<f64>, Option<u64>, Option<u64>) {
     let sum: u128 = values.iter().map(|value| u128::from(*value)).sum();
     let mean = (!values.is_empty()).then(|| round(sum as f64 / values.len() as f64));
     (mean, percentile(values, 50), percentile(values, 95))
-}
-
-/// The nearest-rank percentile of sorted values.
-fn percentile(sorted: &[u64], percent: usize) -> Option<u64> {
-    let rank = (sorted.len() * percent).div_ceil(100).max(1);
-    sorted.get(rank - 1).copied()
 }
 
 /// A change from `baseline` to `candidate` in percent of the baseline.

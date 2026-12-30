@@ -40,6 +40,14 @@ pub(crate) const HOST: Host = Host {
     launch: Some(PROVIDER.launch),
 };
 
+#[cfg(feature = "relay")]
+pub(crate) const ACP: crate::relay::AcpConfig = crate::relay::AcpConfig {
+    id: SURFACE.id,
+    name: SURFACE.name,
+    launch_args: &["acp"],
+    elicitation_form: false,
+};
+
 #[cfg(feature = "terminal")]
 pub(crate) const PROVIDER: Integration = Integration {
     clients: &["antigravity", "antigravity-cli", "agy"],
@@ -56,9 +64,8 @@ pub(crate) const PROVIDER: Integration = Integration {
     observation: Observation::None,
     capabilities: crate::terminal::launch_capabilities,
     #[cfg(feature = "relay")]
-    protocol: crate::relay::AdapterConfig::Acp(crate::relay::AcpConfig {
-        surface: &SURFACE,
-        launch_args: &["acp"],
-        elicitation_form: false,
-    }),
+    protocol: crate::relay::AdapterConfig::Antigravity {
+        config: ACP,
+        questions: false,
+    },
 };

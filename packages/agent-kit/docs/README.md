@@ -11,11 +11,24 @@ library reviews, writes, repairs and removes only the entries it owns.
 
 ## Guides
 
+- [Integrate an OpenCode project](opencode.md) covers settings, policy,
+  permissions, command routing, skills and server operations.
+
 - [Integrate coding agents](coding-agents.md) covers CLI turns, tool approvals,
   workspace settings and subagent tracking.
 
+- [Manage agent conversations](conversations.md) covers multiplexed ACP,
+  native observations, portable context, parallel tasks, direct model requests
+  and OpenCode server operations.
+
+- [Host agents, plugins and workflows](hosting.md) covers native ACP
+  commands, OS guards, plugin execution and recovery after a restart.
+
 - [Model sessions](sessions.md) covers direct Messages destinations and
   native Claude Code turns with client-owned tools.
+
+- [Connect models, client tools and MCP servers](gateway.md) covers provider
+  translation, MCP discovery and tool routing, custom hosts and catalog checks.
 
 - <a id="integrate-your-server"></a>[Set up your server](server-setup.md) shows
   how to add guided setup to your application, choose tool approvals, publish a

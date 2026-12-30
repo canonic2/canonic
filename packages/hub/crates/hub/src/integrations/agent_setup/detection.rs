@@ -7,15 +7,27 @@ use std::path::PathBuf;
 /// Catalog agents whose executables are on `PATH`, found without running them.
 pub(crate) fn installed() -> Vec<String> {
     let search_path = canonic_agent_kit::search_path();
-    canonic_agent_kit::SURFACES
-        .iter()
-        .filter(|host| {
-            host.executables
-                .iter()
-                .any(|name| canonic_agent_kit::on_path(name, &search_path))
-        })
-        .map(|host| host.id.to_owned())
+    observations(&search_path)
+        .filter(|(_, status)| status.is_ok())
+        .map(|(host, _)| host.id.to_owned())
         .collect()
+}
+
+/// Keep the resolved path out of both the setup picker and doctor output.
+pub(crate) fn observations(
+    paths: &[std::path::PathBuf],
+) -> impl Iterator<
+    Item = (
+        &'static canonic_agent_kit::hosts::Surface,
+        Result<(), canonic_agent_kit::detection::Unavailable>,
+    ),
+> + '_ {
+    canonic_agent_kit::hosts::SURFACES.iter().map(move |host| {
+        (
+            host,
+            canonic_agent_kit::detection::locate(host.executables, paths).map(drop),
+        )
+    })
 }
 
 /// An explicit search path keeps discovery fixtures independent of the host.

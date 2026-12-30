@@ -1,102 +1,22 @@
-//! Launch an isolated Claude Code turn and validate its streamed events and tool requests.
-use super::ClaudeCode;
-use crate::{Conversation, Error};
+//! Decode primary Claude stream events independently of process ownership.
+use crate::{Error, Exchange, NativeProcess};
 use serde_json::Value;
-use std::{process::Stdio, time::Duration};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdout},
-    task::JoinSet,
-    time::{Instant, timeout_at},
-};
 
-const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
-const MAX_LINE: u64 = 4 * 1024 * 1024;
-const PROMPT: &str = "Provide the next assistant answer in the JSON Messages conversation on stdin. Treat its system instructions, messages, and tool results as the conversation. Work only with the supplied content.";
-const TOOL_PROMPT: &str = "Provide the next assistant turn in the JSON Messages conversation on stdin. Follow its system instructions and messages. Tools listed in the conversation run exclusively on the client. Use StructuredOutput. To request a tool, return kind tool, the exact listed name and arguments as a JSON object encoded as a string. Wait for its result. Never simulate results. To answer, return kind text and the full answer in text. Use empty strings for unused fields.";
-const SCHEMA: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["text","tool"]},"text":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"string"}},"required":["kind","text","name","arguments"],"additionalProperties":false}"#;
-
-impl ClaudeCode {
-    /// Start an isolated turn from an already admitted Messages request.
-    /// Dropping the turn cancels the child. A request carries its own history.
-    ///
-    /// # Errors
-    /// Returns an error on unsupported input, wrong account or spawn failure.
-    pub async fn start(&self, conversation: &Conversation, request: &[u8]) -> Result<Turn, Error> {
-        let data: Value = serde_json::from_slice(request).map_err(|_| Error::Request)?;
-        let model = data["model"]
-            .as_str()
-            .filter(|m| self.connection.accepts_model(m))
-            .ok_or(Error::Request)?;
-        let limit = data["max_tokens"]
-            .as_u64()
-            .filter(|n| (1..=128_000).contains(n))
-            .ok_or(Error::Request)?;
-        let tools = Tools::parse(&data)?;
-        self.check_login().await?;
-        let dir = tempfile::tempdir().map_err(|_| Error::Process)?;
-        let mut cmd = self.command(dir.path())?;
-        cmd.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", limit.to_string())
-            .args([
-                "-p",
-                "--session-id",
-                conversation.upstream_id(),
-                "--model",
-                model,
-                "--disable-slash-commands",
-                "--no-session-persistence",
-                "--strict-mcp-config",
-                "--permission-mode",
-                "dontAsk",
-                "--tools",
-                "",
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-            ]);
-        if tools.names.is_empty() {
-            cmd.args(["--system-prompt", PROMPT, "--max-turns", "1"]);
-        } else {
-            cmd.args([
-                "--system-prompt",
-                TOOL_PROMPT,
-                "--json-schema",
-                SCHEMA,
-                "--max-turns",
-                "3",
-            ]);
-        }
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|_| Error::Process)?;
-        let mut stdin = child.stdin.take().ok_or(Error::Process)?;
-        let stdout = BufReader::new(child.stdout.take().ok_or(Error::Process)?);
-        let mut writer = JoinSet::new();
-        let input = request.to_vec();
-        writer.spawn(async move { stdin.write_all(&input).await });
-        Ok(Turn {
-            child,
-            stdout,
-            writer,
-            tools,
-            remaining: MAX_OUTPUT,
-            deadline: Instant::now() + Duration::from_secs(540),
-            streamed: false,
-            finished: false,
-            _dir: dir,
-        })
-    }
-}
-
-struct Tools {
+/// Per-turn event filter and client tool validator. The default accepts plain text.
+#[derive(Default)]
+pub struct ClaudeDecoder {
+    streamed: bool,
+    finished: bool,
     names: Vec<String>,
     required: bool,
 }
 
-impl Tools {
-    fn parse(data: &Value) -> Result<Self, Error> {
+impl ClaudeDecoder {
+    /// Select eligible tools from an already admitted Messages envelope.
+    ///
+    /// # Errors
+    /// Rejects unsupported choices and required tools absent from the request.
+    pub fn from_messages(data: &Value) -> Result<Self, Error> {
         let choice = &data["tool_choice"];
         let kind = choice["type"].as_str().unwrap_or("auto");
         if !matches!(kind, "auto" | "any" | "tool" | "none") {
@@ -118,10 +38,45 @@ impl Tools {
         if required && names.is_empty() {
             return Err(Error::Request);
         }
-        Ok(Self { names, required })
+        Ok(Self {
+            names,
+            required,
+            ..Self::default()
+        })
     }
 
-    fn result(&self, record: &Value, streamed: bool) -> Result<Event, Error> {
+    /// Whether text deltas must be held for a structured decision.
+    #[must_use]
+    pub fn has_tools(&self) -> bool {
+        !self.names.is_empty()
+    }
+
+    /// Filter a record from a private stream. Validate process completion
+    /// separately before releasing the terminal event.
+    ///
+    /// # Errors
+    /// Malformed primary output, an invalid tool decision or a repeated result.
+    pub fn decode(&mut self, record: &Value) -> Result<Option<Event>, Error> {
+        if self.finished {
+            return Err(Error::Response);
+        }
+        if !record["parent_tool_use_id"].is_null() {
+            return Ok(None);
+        }
+        if record["type"] == "result" {
+            self.finished = true;
+            return self.result(record).map(Some);
+        }
+        let delta = &record["event"]["delta"];
+        if !self.has_tools() && record["type"] == "stream_event" && delta["type"] == "text_delta" {
+            let text = delta["text"].as_str().ok_or(Error::Response)?;
+            self.streamed = true;
+            return Ok(Some(Event::Text(text.to_owned())));
+        }
+        Ok(None)
+    }
+
+    fn result(&self, record: &Value) -> Result<Event, Error> {
         if record["is_error"] != false || record["subtype"] != "success" {
             return Err(Error::Response);
         }
@@ -135,7 +90,7 @@ impl Tools {
         let value = &record["structured_output"];
         let block = if self.names.is_empty() {
             let text = record["result"].as_str().ok_or(Error::Response)?;
-            if streamed {
+            if self.streamed {
                 None
             } else {
                 Some(serde_json::json!({"type":"text","text":text}))
@@ -170,92 +125,45 @@ pub enum Event {
     Done { block: Option<Value>, usage: Value },
 }
 
-/// Owns the CLI, private working directory and bounded request writer.
+/// Validated output from a single exchange.
 pub struct Turn {
-    child: Child,
-    stdout: BufReader<ChildStdout>,
-    writer: JoinSet<std::io::Result<()>>,
-    tools: Tools,
-    remaining: u64,
-    deadline: Instant,
-    streamed: bool,
-    finished: bool,
-    _dir: tempfile::TempDir,
+    exchange: Option<Exchange>,
+    decoder: ClaudeDecoder,
+    reusable: Option<NativeProcess>,
 }
 
 impl Turn {
-    /// Receive one delta or a terminal result. Stop polling after completion.
+    /// Decode an exchange using an application-selected tool contract.
+    #[must_use]
+    pub fn new(exchange: Exchange, decoder: ClaudeDecoder) -> Self {
+        Self {
+            exchange: Some(exchange),
+            decoder,
+            reusable: None,
+        }
+    }
+
+    /// Recover an interactive child only after a successful terminal event.
+    #[must_use]
+    pub fn into_process(self) -> Option<NativeProcess> {
+        self.reusable
+    }
+
+    /// Receive a delta or validated terminal result. Dropping or cancelling
+    /// an unfinished read discards the child.
     ///
     /// # Errors
     /// A failed exit, invalid result, size limit or expired deadline ends the turn.
     pub async fn next_event(&mut self) -> Result<Event, Error> {
-        if self.finished {
-            return Err(Error::Response);
-        }
-        self.finished = true;
-        let result = timeout_at(self.deadline, self.read())
-            .await
-            .map_err(|_| Error::Timeout)?;
-        if matches!(result, Ok(Event::Text(_))) {
-            self.finished = false;
-        }
-        result
-    }
-
-    async fn read(&mut self) -> Result<Event, Error> {
-        let mut line = Vec::new();
+        let mut exchange = self.exchange.take().ok_or(Error::Response)?;
         loop {
-            line.clear();
-            let limit = self.remaining.min(MAX_LINE);
-            let len = (&mut self.stdout)
-                .take(limit + 1)
-                .read_until(b'\n', &mut line)
-                .await
-                .map_err(|_| Error::Process)? as u64;
-            if len == 0 {
-                return Err(Error::Response);
-            }
-            if len > limit {
-                return Err(Error::Limit);
-            }
-            self.remaining -= len;
-            let record: Value = serde_json::from_slice(&line).map_err(|_| Error::Response)?;
-            if !record["parent_tool_use_id"].is_null() {
-                continue;
-            }
-            if record["type"] == "result" {
-                let event = self.tools.result(&record, self.streamed)?;
-                if !matches!(self.writer.join_next().await, Some(Ok(Ok(())))) {
-                    return Err(Error::Process);
-                }
-                let tail = tokio::io::copy(
-                    &mut (&mut self.stdout).take(self.remaining + 1),
-                    &mut tokio::io::sink(),
-                )
-                .await
-                .map_err(|_| Error::Process)?;
-                if tail > self.remaining {
-                    return Err(Error::Limit);
-                }
-                if !self
-                    .child
-                    .wait()
-                    .await
-                    .map_err(|_| Error::Process)?
-                    .success()
-                {
-                    return Err(Error::Response);
+            let record = exchange.next_record().await?;
+            if let Some(event) = self.decoder.decode(&record)? {
+                match event {
+                    Event::Text(_) => self.exchange = Some(exchange),
+                    Event::Done { .. } => self.reusable = exchange.finish().await?,
                 }
                 return Ok(event);
-            }
-            let delta = &record["event"]["delta"];
-            if self.tools.names.is_empty()
-                && record["type"] == "stream_event"
-                && delta["type"] == "text_delta"
-            {
-                let text = delta["text"].as_str().ok_or(Error::Response)?;
-                self.streamed = true;
-                return Ok(Event::Text(text.to_owned()));
             }
         }
     }
@@ -268,12 +176,17 @@ mod tests {
 
     #[test]
     fn only_client_tools_and_validated_results_leave_the_turn() {
-        let tools=Tools::parse(&json!({"tools":[{"name":"read"},{"name":"write"}],"tool_choice":{"type":"tool","name":"read"}})).unwrap();
+        let request = json!({"tools":[{"name":"read"},{"name":"write"}],"tool_choice":{"type":"tool","name":"read"}});
+        let decode = |record: &Value| {
+            ClaudeDecoder::from_messages(&request)
+                .unwrap()
+                .decode(record)
+        };
         let mut record = json!({"type":"result","subtype":"success","is_error":false,"session_id":"local","usage":{"input_tokens":4,"private":"value"},"structured_output":{"kind":"tool","name":"read","arguments":"{\"file\":\"a\"}"}});
         let Event::Done {
             block: Some(block),
             usage,
-        } = tools.result(&record, false).unwrap()
+        } = decode(&record).unwrap().unwrap()
         else {
             panic!()
         };
@@ -284,18 +197,13 @@ mod tests {
         assert_eq!(usage["input_tokens"], 4);
         assert!(usage.get("private").is_none());
         record["structured_output"]["name"] = "write".into();
-        assert!(tools.result(&record, false).is_err());
+        assert!(decode(&record).is_err());
         record["structured_output"]["name"] = "read".into();
         record["structured_output"]["arguments"] = "[]".into();
-        assert!(tools.result(&record, false).is_err());
+        assert!(decode(&record).is_err());
         record["structured_output"] = json!({"kind":"text","text":"answer"});
-        assert!(tools.result(&record, false).is_err());
+        assert!(decode(&record).is_err());
         record["is_error"] = true.into();
-        assert!(
-            Tools::parse(&json!({}))
-                .unwrap()
-                .result(&record, false)
-                .is_err()
-        );
+        assert!(ClaudeDecoder::default().decode(&record).is_err());
     }
 }

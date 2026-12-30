@@ -23,28 +23,42 @@ canonic-agent-kit-skills = { path = "crates/agent-kit-skills", version = "=0.19.
 canonic-agent-kit-lint = { path = "crates/agent-kit-lint", version = "=0.19.0" }
 
 anyhow = "1"
+base64 = "0.23"
 canonic-mcp-kit = { path = "../mcp-kit", version = "0.39.0" }
 canonic-tui-kit = { path = "../tui-kit", version = "0.9.0" }
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7.0"
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
+html5gum = { version = "0.9.2", default-features = false }
 http = "1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jsonc-parser = { version = "0.34", features = ["cst","serde_json"] }
 memchr = "2"
 nix = { version = "0.32", features = ["fs"] }
+opencode-ai = { version = "0.1.1", default-features = false, features = ["all-providers", "all-media", "catalog", "experimental"] }
 percent-encoding = "2.3"
 pty-process = "0.5.4"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+ring = { version = "0.17", default-features = false }
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "limits"] }
+semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }
 serde_json = "1.0"
 sha2 = "0.11"
 tempfile = "3.27"
 thiserror = "2.0"
+time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1", features = ["io-util", "process", "time", "rt"] }
 toml_edit = "0.25"
+unicode-general-category = "1.1"
 unicode-normalization = "0.1"
+unicode-segmentation = "1.13"
+url = "2.5"
 vt100 = { version = "0.18", default-features = false }
+zstd = { version = "0.14", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

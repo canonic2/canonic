@@ -51,12 +51,21 @@ function stopTree(child) {
 async function converse(binary, args, { input, timeout, ...options }) {
   // Its own process group, so stopping it reaches the processes it started. The
   // terminal's Ctrl-C doesn't reach that group, so an interruption stops it here.
-  const child = spawn(binary, args, { ...options, detached: process.platform !== 'win32', windowsHide: true });
-  await once(child, 'spawn');
   const interruption = new AbortController();
   const interrupt = () => interruption.abort();
   const signals = ['SIGINT', 'SIGTERM'];
+  // The server can start work before Node reports the spawn event.
   for (const name of signals) process.on(name, interrupt);
+  try {
+    const child = spawn(binary, args, { ...options, detached: process.platform !== 'win32', windowsHide: true });
+    await once(child, 'spawn');
+    return await exchange(child, input, timeout, interruption.signal);
+  } finally {
+    for (const name of signals) process.off(name, interrupt);
+  }
+}
+
+async function exchange(child, input, timeout, interruption) {
   const output = { stdout: '', stderr: '' };
   for (const name of ['stdout', 'stderr']) {
     child[name].setEncoding('utf8').on('data', text => { output[name] = (output[name] + text).slice(0, MAX_OUTPUT); });
@@ -66,20 +75,19 @@ async function converse(binary, args, { input, timeout, ...options }) {
   child.stdin.end(input);
   try {
     const [status, signal] = await once(child, 'close', {
-      signal: AbortSignal.any([AbortSignal.timeout(timeout), interruption.signal]),
+      signal: AbortSignal.any([AbortSignal.timeout(timeout), interruption]),
     });
     if (status !== 0) throw new Error(`it stopped with ${signal ?? `status ${status}`}: ${output.stderr.trim().slice(0, 500)}`);
     return output.stdout;
   } catch (error) {
     if (error.name !== 'AbortError') throw error;
-    const reason = interruption.signal.aborted ? 'it was interrupted' : `it did not answer and stop within ${timeout / 1000} seconds`;
+    const reason = interruption.aborted ? 'it was interrupted' : `it did not answer and stop within ${timeout / 1000} seconds`;
     throw new Error(reason, { cause: error });
   } finally {
     stopTree(child);
     if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
     // A process that left the group can still hold these open.
     for (const stream of child.stdio) stream.destroy();
-    for (const name of signals) process.off(name, interrupt);
   }
 }
 

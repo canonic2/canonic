@@ -91,8 +91,8 @@ pub fn read_file(path: &Path) -> Result<Option<(Vec<u8>, u32)>> {
     read_bounded(path, LIMIT)
 }
 
-/// [`read_file`] with its own size bound, for a file that grows past [`LIMIT`].
-pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Option<(Vec<u8>, u32)>> {
+/// Share file-type and link checks with bounded streaming readers.
+pub(crate) fn open_regular(path: &Path) -> Result<Option<File>> {
     let refused = || {
         Error::invalid(format!(
             "Configuration is not a bounded regular file: {}",
@@ -122,10 +122,18 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Option<(Vec<u8>, u
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    if !file.metadata()?.is_file() {
         return Err(refused());
     }
+    Ok(Some(file))
+}
+
+/// [`read_file`] with its own size bound, for a file that grows past [`LIMIT`].
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Option<(Vec<u8>, u32)>> {
+    let Some(file) = open_regular(path)? else {
+        return Ok(None);
+    };
+    let metadata = file.metadata()?;
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if metadata.len() > limit || bytes.len() as u64 > limit {
@@ -330,6 +338,18 @@ pub(crate) fn stage_bounded(
     private: bool,
     limit: u64,
 ) -> Result<Staged> {
+    stage_with_source(path, contents, private, limit, None)
+}
+
+/// When staging a move, use the source permissions from the start. This
+/// avoids widening access to a private file even on the temporary inode.
+pub(crate) fn stage_with_source(
+    path: &Path,
+    contents: &[u8],
+    private: bool,
+    limit: u64,
+    source: Option<&Path>,
+) -> Result<Staged> {
     if contents.len() as u64 > limit {
         return Err(Error::invalid(format!(
             "Generated configuration exceeds {} MiB",
@@ -341,7 +361,22 @@ pub(crate) fn stage_bounded(
         .parent()
         .ok_or_else(|| Error::invalid("Configuration has no parent"))?;
     directory(parent, private)?;
-    let permissions = fs::metadata(path).ok().map(|m| m.permissions());
+    let permissions = if let Some(source) = source {
+        safe(source)?;
+        let metadata = fs::symlink_metadata(source)?;
+        if !metadata.is_file() {
+            return Err(Error::invalid("Move source is not a regular file"));
+        }
+        let mode = metadata.permissions();
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::Permissions::from_mode(mode.mode() & 0o777)
+        };
+        Some(mode)
+    } else {
+        fs::metadata(path).ok().map(|m| m.permissions())
+    };
     let temporary = parent.join(format!(
         ".canonic-setup-{}-{}",
         std::process::id(),

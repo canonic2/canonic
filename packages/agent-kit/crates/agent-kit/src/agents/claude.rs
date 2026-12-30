@@ -71,7 +71,7 @@ pub(crate) const PROVIDER: Integration = Integration {
     observation: Observation::Screen(&crate::terminal::claude::ClaudeScreen),
     capabilities,
     #[cfg(feature = "relay")]
-    protocol: crate::relay::AdapterConfig::Claude,
+    protocol: crate::relay::AdapterConfig::Claude(crate::relay::ClaudeInputs::NONE),
 };
 
 /// Claude Code's settings file for permission rules. Project rules go in the

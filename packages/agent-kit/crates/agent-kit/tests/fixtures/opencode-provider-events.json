@@ -1,0 +1,51 @@
+{
+  "chat-reasoning": [
+    {"id":"one","model":"sample","choices":[{"index":0,"delta":{"role":"assistant","reasoning_text":"first "}}]},
+    {"id":"one","model":"sample","choices":[{"index":0,"delta":{"reasoning_content":"duplicate","reasoning_text":"second"}}]},
+    {"id":"one","model":"sample","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"signature":"opaque","text":"first second"}]}}]},
+    {"id":"one","model":"sample","choices":[{"index":0,"delta":{"content":"AB"},"finish_reason":"stop"}]}
+  ],
+  "chat-completions": [
+    {"id":"one","model":"sample","choices":[{"index":0,"delta":{"role":"assistant","content":"A"}}]},
+    {"id":"one","model":"sample","choices":[{"index":0,"delta":{"content":"B"},"finish_reason":"stop"}]}
+  ],
+  "mistral-chat": [
+    {"id":"one","model":"sample","choices":[{"index":0,"delta":{"role":"assistant","content":"A"}}]},
+    {"id":"one","model":"sample","choices":[{"index":0,"delta":{"content":"B"},"finish_reason":"stop"}],
+      "usage":{"prompt_tokens":5,"completion_tokens":8,"completion_tokens_details":{"reasoning_tokens":6}}}
+  ],
+  "interactions": [
+    {"event_type":"interaction.created","interaction":{"id":"job-1","status":"in_progress","model":"sample"}},
+    {"event_type":"step.start","index":0,"step":{"type":"model_output"}},
+    {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"AB"}},
+    {"event_type":"step.stop","index":0},
+    {"event_type":"interaction.completed","interaction":{"id":"job-1","status":"completed"}}
+  ],
+  "responses": [
+    {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}},
+    {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"AB"},
+    {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[],"usage":null}}
+  ],
+  "cohere-chat": [
+    {"type":"message-start"},
+    {"type":"content-delta","index":0,"delta":{"message":{"content":{"text":"AB"}}}},
+    {"type":"content-end","index":0},
+    {"type":"message-end","delta":{"finish_reason":"COMPLETE"}}
+  ],
+  "messages": [
+    {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"sample","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":0}}},
+    {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},
+    {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"AB"}},
+    {"type":"content_block_stop","index":0},
+    {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}},
+    {"type":"message_stop"}
+  ],
+  "gemini-policy": [
+    {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"AB"}]}}]},
+    {"candidates":[{"index":0,"finishReason":"ESCALATION","finishMessage":"private notice"}]},
+    {"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}
+  ],
+  "generate-content": [
+    {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"AB"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}
+  ]
+}

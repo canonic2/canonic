@@ -18,8 +18,27 @@ use std::{
     reason = "fixture commands commonly run only for their Git effects"
 )]
 pub fn git(root: &Path, args: &[&str]) -> String {
+    run_git(root, args, &[])
+}
+
+/// Pause a disposable worktree with tracked edits held in an autostash.
+///
+/// # Panics
+/// Panics if Git fails or the paused worktree still has visible changes.
+pub fn pause_rebase(root: &Path) {
+    fs::write(root.join("tracked"), "uncommitted work\n").unwrap();
+    run_git(
+        root,
+        &["rebase", "-i", "--autostash", "HEAD"],
+        &[("GIT_SEQUENCE_EDITOR", "echo break >")],
+    );
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+}
+
+fn run_git(root: &Path, args: &[&str], environment: &[(&str, &str)]) -> String {
     let output = Command::new("git")
         .current_dir(root)
+        .envs(environment.iter().copied())
         .args([
             "-c",
             "user.name=Acme",

@@ -2645,6 +2645,31 @@ mod git {
     }
 
     #[test]
+    fn a_rebase_started_after_confirmation_blocks_checkout_recovery() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        let plan = remove(&f, None).unwrap();
+        f.crash_at("remove_before_checkout");
+        let operation = remove(&f, Some(plan["digest"].as_str().unwrap())).unwrap();
+        f.wait_crash("remove_before_checkout");
+        canonic_hub_checkout::test_support::pause_rebase(&checkout);
+        f.restart();
+        f.recover(&operation).unwrap();
+        let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "failed", "{done}");
+        assert_eq!(done["operation"]["detail"], "checkout_in_progress");
+        assert_eq!(remove(&f, None).unwrap_err().code, "checkout_in_progress");
+        git(&checkout, &["rebase", "--abort"]);
+        assert_eq!(
+            fs::read_to_string(checkout.join("tracked")).unwrap(),
+            "uncommitted work\n"
+        );
+        assert_eq!(remove(&f, None).unwrap_err().code, "checkout_dirty");
+    }
+
+    #[test]
     fn checkout_deletion_survives_manager_loss_on_both_sides_of_the_effect() {
         let mut f = Fixture::new();
         let repository = Repository::new();

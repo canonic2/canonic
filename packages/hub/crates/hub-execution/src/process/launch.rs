@@ -61,7 +61,7 @@ pub fn process(command: &Command) -> Result<Process> {
         helper
             .arg("sandbox-child")
             .arg("--profile")
-            .arg(super::sandbox::profile(sandbox))
+            .arg(super::sandbox::profile(sandbox)?)
             .arg("--program")
             .arg(command.program())
             .arg("--")

@@ -40,6 +40,77 @@ jobs:
       library: true
       tests: all()
 
+  opencode:
+    name: Test / OpenCode SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/agent-kit
+    env:
+      FIXTURE: ${{ github.workspace }}/packages/agent-kit/tests/opencode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install locked comparison packages
+        working-directory: packages/agent-kit/tests/opencode
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Compare provider requests, replies and job recovery
+        run: node crates/agent-kit/tests/opencode-providers.test.mjs "$FIXTURE"
+      - name: Compare the generated Promise client
+        run: node crates/agent-kit/tests/opencode-client.test.mjs "$FIXTURE" "$FIXTURE/operations.json" - "$FIXTURE/rpc.mjs"
+      - name: Compare the generated Effect client and binary methods
+        run: node crates/agent-kit/tests/opencode-client.test.mjs "$FIXTURE" "$FIXTURE/operations.json" "$FIXTURE/effect.mjs" "$FIXTURE/rpc.mjs"
+      - name: Check the native Effect client without binary methods
+        run: node crates/agent-kit/tests/opencode-client-effect.test.mjs "$FIXTURE/effect.mjs"
+      - name: Check plugin callbacks, typed RPC and interrupts
+        run: node crates/agent-kit/tests/opencode-effect.test.mjs "$FIXTURE" --opencode
+      - name: Check client-hosted tools over WebSocket
+        run: node tests/opencode/client-mcp.test.mjs
+      - name: Check registered service discovery on loopback
+        run: node tests/opencode/service.test.mjs
+      - name: Check persistent terminal framing on loopback
+        run: node tests/opencode/terminal.test.mjs
+      - name: Check model, tool and UI simulation peers
+        run: node tests/opencode/simulation.test.mjs
+      - name: Compare published HTTP contracts with the recorded OpenAPI document
+        run: node tests/opencode/contracts.test.mjs
+      - name: Check the published client against application-owned Effect handlers
+        run: node tests/opencode/host.test.mjs
+
+  opencode-native:
+    name: Test / OpenCode offline
+    # Fresh VM. The native processes also run inside Seatbelt.
+    runs-on: nomac
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-macos
+        with:
+          working-directory: packages/agent-kit
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/agent-kit -> target
+          shared-key: agent-kit-macos
+          save-if: 'false'
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-nextest
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Reopen private sessions across SDK, ACP and server restarts
+        working-directory: packages/agent-kit
+        run: node tests/opencode/native/ci.mjs
+
   consumer-check:
     name: Test / Scripts
     runs-on: ubuntu-24.04
@@ -50,3 +121,13 @@ jobs:
           persist-credentials: false
       - name: Test consumer check selection
         run: python3 -B -m unittest discover -s .github/scripts -p test_agent_kit_consumer_checks.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Rescan trusted workflow definitions
+        working-directory: packages/agent-kit
+        run: node --test crates/agent-kit/tests/workflow-source.test.mjs
+      - name: Check private Code Mode checkpoint ownership and release
+        working-directory: packages/agent-kit
+        run: node --test crates/agent-kit/tests/opencode-checkpoints.test.mjs

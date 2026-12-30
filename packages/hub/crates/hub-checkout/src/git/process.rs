@@ -98,14 +98,52 @@ impl Git {
         args: &[&str],
         remaining: Duration,
     ) -> Result<String> {
-        let (_, bytes) = self.execute_for(
-            root,
-            args,
-            None,
-            &[],
-            &[],
-            remaining.min(Duration::from_secs(30)),
-        ).map_err(|mut error| {
+        use canonic_agent_kit::worktree::fetch::{Failure, retry_once};
+
+        let operation = match args.first() {
+            Some(&"fetch") => "fetch",
+            Some(&"ls-remote") => "ls-remote",
+            _ => {
+                return Err(Error::new(
+                    "git_failed",
+                    "expected a read from a Git remote",
+                ));
+            }
+        };
+        let budget = remaining.min(Duration::from_secs(30));
+        let started = Instant::now();
+        let (_, bytes) = retry_once(|_| {
+            let Some(timeout) = budget.checked_sub(started.elapsed()).filter(|left| !left.is_zero()) else {
+                return Err((Failure::Other, Error::new("git_timeout", "Git remote deadline elapsed")));
+            };
+            let mut failure = Failure::Other;
+            self.execute_for(
+                root, args, None,
+                |status, stderr| {
+                    if status.success() {
+                        return Ok(());
+                    }
+                    if status.code().is_some() {
+                        failure = Failure::git(&String::from_utf8_lossy(stderr));
+                    }
+                    // The transport can echo credentials, URLs and arbitrary
+                    // remote output. Return only a fixed description.
+                    let detail = match failure {
+                        Failure::Interrupted => "the transfer was interrupted",
+                        Failure::Unavailable => "the remote was unreachable or disconnected",
+                        Failure::RefChanged => "a reference changed during the transfer",
+                        Failure::Other => "check the remote address, access and repository settings",
+                    };
+                    Err(Error::new("git_failed", format!("Git {operation} failed: {detail}")))
+                },
+                &[], timeout,
+            ).map_err(|error| {
+                // Hub publishes tracking refs separately under its own
+                // compare-and-swap check. Do not replay a local ref update.
+                let kind = if failure == Failure::Interrupted { failure } else { Failure::Other };
+                (kind, error)
+            })
+        }).map_err(|mut error| {
             error.message.push_str("; resolve the remote error, or use --no-fetch to explicitly select available cached refs");
             error
         })?;
@@ -203,6 +241,7 @@ impl Git {
             // Native user transport configuration is intentional for these two
             // operations; no checkout/filter, alias or hook is executed by them.
             command
+                .env("LC_ALL", "C")
                 .env_remove("GIT_CONFIG_GLOBAL")
                 .env_remove("GIT_CONFIG_NOSYSTEM");
             if cfg!(any(test, feature = "test-support"))
@@ -236,7 +275,13 @@ impl Git {
             root,
             args,
             input,
-            accepted,
+            |status, stderr| {
+                if status.success() || status.code().is_some_and(|code| accepted.contains(&code)) {
+                    Ok(())
+                } else {
+                    Err(exit_error(root, args, status, stderr))
+                }
+            },
             environment,
             Duration::from_secs(30),
         )
@@ -247,7 +292,7 @@ impl Git {
         root: &Path,
         args: &[&str],
         input: Option<Vec<u8>>,
-        accepted: &[i32],
+        check: impl FnOnce(std::process::ExitStatus, &[u8]) -> Result<()>,
         environment: &[(&str, &Path)],
         timeout: Duration,
     ) -> Result<(i32, Vec<u8>)> {
@@ -327,13 +372,8 @@ impl Git {
                 "git_timeout",
                 "Git exceeded its process deadline; inspect before recovery",
             )),
-            Some(status)
-                if !(status.success()
-                    || status.code().is_some_and(|code| accepted.contains(&code))) =>
-            {
-                Err(exit_error(root, args, status, &stderr))
-            }
             Some(status) => {
+                check(status, &stderr)?;
                 written?;
                 Ok((status.code().unwrap_or(0), stdout))
             }
@@ -374,6 +414,9 @@ fn read(mut stream: impl Read) -> std::io::Result<Vec<u8>> {
         saved.extend_from_slice(&buffer[..count.min(remaining)]);
     }
 }
+
+#[cfg(test)]
+mod transport;
 
 #[cfg(all(test, unix))]
 mod tests {

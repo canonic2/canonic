@@ -236,50 +236,33 @@ fn git_metadata(checkout: &Path, provider_entries: &[PathBuf]) -> Vec<Writable> 
     found
 }
 
-/// The Seatbelt profile for a frozen sandbox. Later rules win, so the denial of
-/// every write comes first and the allowed roots follow.
+/// Keep Hub's device and inspection policy local. A profile error must
+/// stop both the terminal and the non-interactive launch paths.
 #[cfg(unix)]
-#[must_use]
-pub fn profile(sandbox: &Sandbox) -> String {
+pub fn profile(sandbox: &Sandbox) -> Result<String> {
+    use canonic_agent_kit::sandbox::{Seatbelt, Writable as Rule};
     use std::fmt::Write;
+
     let SandboxMode::WriteGuard = sandbox.mode;
-    let mut text = String::from(
-        "(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  (subpath \"/dev\")",
-    );
-    for writable in &sandbox.writable {
-        let path = writable.path.to_string_lossy();
-        if writable.prefix {
-            let _ = write!(text, "\n  (regex #\"^{}\")", regex(&path));
+    let mut guard = Seatbelt::default();
+    guard.writable.push(Rule::Tree(Path::new("/dev")));
+    for root in &sandbox.writable {
+        guard.writable.push(if root.prefix {
+            Rule::Prefix(&root.path)
         } else {
-            let _ = write!(text, "\n  (subpath {})", quote(&path));
-        }
+            Rule::Tree(&root.path)
+        });
     }
-    text.push_str(")\n");
+    let mut text = guard
+        .profile()
+        .map_err(|error| Error::new("sandbox_path", error.to_string()))?;
     for program in UNCONFINED {
         let _ = writeln!(
             text,
-            "(allow process-exec (literal {}) (with no-sandbox))",
-            quote(program)
+            "(allow process-exec (literal \"{program}\") (with no-sandbox))"
         );
     }
-    text
-}
-
-#[cfg(unix)]
-fn quote(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-#[cfg(unix)]
-fn regex(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if "\\.+*?()|[]{}^$\"".contains(character) {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
+    Ok(text)
 }
 
 /// Whether this process already runs inside a sandbox, where macOS refuses another.

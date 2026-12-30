@@ -16,6 +16,12 @@ who may use it and supplies the Messages conversation, including prior turns.
 | `KimiCodeCom`, `KimiCodeAi` | Direct Messages with a Kimi Code membership key in the corresponding region. |
 | `KimiPlatformCom`, `KimiPlatformAi` | Direct Messages with a metered Kimi Platform key in the corresponding region. |
 
+For another Messages-compatible provider, call `Direct::custom` with an
+`Endpoint` (host, path and `Auth::Bearer` or `Auth::ApiKey`), a model catalog
+path and a key. Choose the host and both paths from trusted application
+configuration. Check the key format and model eligibility in your application.
+Both requests use that host. Custom endpoints omit Anthropic beta features.
+
 ## Prepare a Messages request
 
 Use `sessions::messages::prepare_model` for JSON bytes or `prepare_value` for a
@@ -75,6 +81,9 @@ after that record is committed. Dropping an unsaved enrollment removes its
 new directory. This does not sign out of the CLI or clear credentials stored
 by the operating system. Use `ClaudeCode::from_profile` with the same root, connection,
 program and saved ID on subsequent runs.
+Private profiles set both `TMPDIR` and `CLAUDE_CODE_TMPDIR` to their
+own `tmp` directory. If you supply a sandbox, allow writes there for
+Claude Code's temporary tool output.
 
 For multiple chats, create `Conversations::new(idle, total, per_owner)`.
 Choose an owner scope from the authenticated user, account and account
@@ -89,6 +98,12 @@ Use a Tokio runtime with I/O and timers enabled. Supply a trusted absolute
 path to a recent Claude Code executable with restricted mode and structured
 output support. Keep one conversation per account and chat. Submit only one
 turn at a time for that conversation.
+
+`ClaudeCode::start` uses the restricted preset. It passes a lone user string
+to stdin as written. For history, structured content or client tools it sends
+the JSON envelope without `system`. It delivers a client's system string in a
+private file, joining text blocks with two newlines. Without that field it
+leaves the CLI system prompt alone. It adds no instructions to the prompt.
 
 ```rust,no_run
 use canonic_agent_kit::sessions::{ClaudeCode, Connection, Conversation, Error, Event};
@@ -117,7 +132,7 @@ A text turn can stream deltas. A tool-enabled turn returns one validated block
 at completion. For `tool_use`, assign a unique tool ID, check the arguments
 against your schema and policy, execute the approved tool on your client,
 and include the tool call and matching result in the next request.
-Always send the full conversation. The library disables transcript persistence
+Always send the full conversation on this path. The preset disables transcript persistence
 and built-in tools. A dropped turn cancels its child. Discard partial output
 after an error. Reconnect the account if login fails and start a new
 conversation when changing accounts.
@@ -126,6 +141,100 @@ Use `messages::Reply::new` with the client-facing model name to turn native
 output into Messages. Choose either `json(turn)` to collect a complete body
 or `encode(event)` once per event for streaming. The reply assigns fresh
 message and tool IDs. Inspect `usage()` after a terminal event.
+
+## Choose instructions and process lifetime
+
+`ClaudeRequest::from_messages` prepares the same turn for editing. Change
+`input` to supply exact stdin bytes. To use the library's JSON conversation
+instructions and tool guidance, choose `ClaudeRequest::json_conversation`.
+That preset sends the full request, including `system`, as data. You can
+replace either preset's instructions before launch.
+
+```rust,no_run
+use canonic_agent_kit::sessions::{ClaudeCode, ClaudeRequest, Conversation, Error, SystemPrompt, Turn};
+use std::time::Duration;
+
+async fn run(cli: &ClaudeCode, chat: &Conversation, body: &[u8]) -> Result<Turn, Error> {
+    let mut request = ClaudeRequest::from_messages(chat, body)?;
+    request.options.system_prompt = SystemPrompt::Append("Use short sentences.".into());
+    request.options.max_turns = Some(2);
+    request.limits.timeout = Some(Duration::from_secs(90));
+    request.start(cli).await
+}
+```
+
+`SystemPrompt::None` passes no flag. `Replace` and `Append` use the
+[Claude Code prompt file flags](https://code.claude.com/docs/en/cli-reference).
+Selecting `Append` appends to Claude's own prompt. Combine any client and
+application instructions yourself when you need both.
+
+For raw access, call `ClaudeCode::launch` with `ClaudeOptions::restricted()`
+or build options from scratch. The default options leave tools and storage
+to the CLI. Treat arguments and environment overrides as trusted code. They
+can change the account, persistence and tool access. Private directories
+and a reduced environment provide no OS sandbox.
+
+1. Set `stream_input` for a long-lived Claude process. Pass your own complete
+   newline-terminated user frame to `process.exchange(bytes, InputMode::Interactive, limits)`.
+   Use `InputMode::Once` for a final write followed by EOF.
+2. Call `next_record` for unfiltered JSON and `send` to answer native requests.
+   Raw records may contain private data. For filtered Claude events, wrap the
+   exchange with `Turn::new(exchange, ClaudeDecoder::default())` or use
+   `ClaudeDecoder::from_messages` to validate client tool decisions.
+3. After validating the terminal record, call `exchange.finish().await`.
+   A filtered turn does this before returning `Event::Done`. Recover its
+   interactive process with `turn.into_process()`. Recheck login, owner,
+   account, launch settings and matching history before reusing it. Drop it
+   on a mismatch. The library never pools processes.
+
+For a different JSON-lines CLI, pass a trusted Tokio command with absolute
+program and working directory to `NativeProcess::spawn`. Call `env_clear`
+and supply the intended environment. `ClaudeCode::base_command` makes a
+profile-bound command for your own supervisor without checking login.
+Keep commands private. Use `Limits` to bound record and total bytes and set
+the exchange timeout. Supply `timeout: None` when your supervisor manages
+execution time separately from a human wait. Drop an unfinished exchange to
+cancel the child and its Unix process group.
+
+The launcher discards standard error by default. To inspect native
+diagnostics separately, pass an already open file to
+`NativeProcess::spawn_with_stderr`. For example, use an anonymous
+temporary file and retain a duplicate handle for private inspection.
+For ACP, pass that fresh child to `acp::native::Process::from_native`
+before initialization. The child writes directly to the supplied file.
+Exchange byte limits cover the protocol only. Bound storage and access
+separately. Treat diagnostics as private and keep raw bytes out of
+errors, logs and transcripts.
+
+For a one-shot launcher use `NativeProcess::capture_with_tail` with a
+positive diagnostic byte budget. It drains both streams concurrently.
+The result keeps stdout and the final stderr bytes separate, flags
+truncation and reports the actual exit status. Check `input_written`
+before using the reply. A launcher can close stdin early. A complete
+write alone does not establish prompt acceptance.
+
+With Claude wrappers you can pass the exit code, whether the first
+native message arrived, a bounded private stderr slice, the current
+time in Unix milliseconds and your ISO timestamp parser to
+`claude::launcher::refusal`. Use the parser only for zoned reset times.
+A quota refusal can include the earliest future reset. An access-mode
+refusal is separate. Treat a missing result as inconclusive. If the
+tail omitted relevant text, check the account through the application
+before making a decision. The helper never signs in or retries.
+
+For an idle deadline, call `exchange.renew_timeout()` immediately after
+confirming that a record advances the expected operation. This restarts
+the original interval without increasing the byte budget. An expired
+exchange stays closed. Ignore unrelated traffic when measuring progress.
+
+For a live human question on an interactive exchange, call
+`exchange.wait_for_input(&mut answer)` with a pinned answer future. A
+ready child record takes priority over the answer. On `Wait::Agent`,
+handle that record, check for withdrawal or termination and wait again
+only while the question is live. On `Wait::Input`, recheck authorization
+before sending a response. The exchange pauses its execution timer while
+waiting and carries partial child output into the next read. An outer
+timeout must account for human waits separately.
 
 ## Configure OpenCode
 

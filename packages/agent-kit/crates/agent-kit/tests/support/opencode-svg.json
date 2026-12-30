@@ -1,0 +1,6 @@
+{
+  "data": [{"b64_json": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4="}],
+  "output_format": "svg",
+  "usage": {"input_tokens": 10, "output_tokens": 11, "total_tokens": 21},
+  "svg_usage": {"model": "author", "input_tokens": 25, "output_tokens": 60, "reasoning_tokens": 20, "total_tokens": 85}
+}

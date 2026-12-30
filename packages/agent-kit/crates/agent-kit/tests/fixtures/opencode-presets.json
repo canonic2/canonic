@@ -1,0 +1,275 @@
+{
+  "amazonBedrock": {
+    "provider": "amazon-bedrock",
+    "model": "openai.gpt-oss-120b",
+    "api": "chat-completions",
+    "host": "bedrock-mantle.us-east-1.api.aws",
+    "auth": "authorization",
+    "path": "/v1/chat/completions",
+    "settings": {
+      "region": "us-east-1"
+    }
+  },
+  "anthropicCompatible": {
+    "provider": "anthropic-compatible",
+    "model": "claude-sonnet-4-5",
+    "api": "messages",
+    "host": "adapter.invalid",
+    "auth": "x-api-key",
+    "path": "/v1/messages",
+    "settings": {
+      "baseURL": "https://adapter.invalid/v1"
+    }
+  },
+  "googleVertex": {
+    "provider": "google-vertex",
+    "model": "gemini-2.5-flash",
+    "api": "generate-content",
+    "host": "aiplatform.googleapis.com",
+    "auth": "x-goog-api-key",
+    "path": "/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent"
+  },
+  "openaiCompatible": {
+    "provider": "openai-compatible",
+    "model": "gpt-4.1-mini",
+    "api": "chat-completions",
+    "host": "adapter.invalid",
+    "auth": "authorization",
+    "path": "/v1/chat/completions",
+    "settings": {
+      "baseURL": "https://adapter.invalid/v1"
+    }
+  },
+  "alibaba": {
+    "provider": "alibaba",
+    "model": "qwen-plus",
+    "api": "chat-completions",
+    "host": "dashscope-intl.aliyuncs.com",
+    "auth": "authorization",
+    "path": "/compatible-mode/v1/chat/completions",
+    "settings": {
+      "region": "ap-southeast-1"
+    }
+  },
+  "azure": {
+    "provider": "azure",
+    "model": "gpt-4.1-mini",
+    "api": "responses",
+    "host": "example.openai.azure.com",
+    "auth": "api-key",
+    "path": "/openai/v1/responses",
+    "settings": {
+      "resourceName": "example"
+    }
+  },
+  "cloudflareWorkersAI": {
+    "provider": "cloudflare-workers-ai",
+    "model": "@cf/meta/llama-3.1-8b-instruct",
+    "api": "chat-completions",
+    "host": "api.cloudflare.com",
+    "auth": "authorization",
+    "path": "/client/v4/accounts/example/ai/v1/chat/completions",
+    "settings": {
+      "accountId": "example"
+    }
+  },
+  "cloudflareAIGateway": {
+    "provider": "cloudflare-ai-gateway",
+    "model": "groq/llama-3.3-70b-versatile",
+    "api": "chat-completions",
+    "host": "api.cloudflare.com",
+    "auth": "authorization",
+    "path": "/client/v4/accounts/example/ai/v1/chat/completions",
+    "settings": {
+      "accountId": "example",
+      "gatewayId": "test"
+    },
+    "headers": {
+      "cf-aig-gateway-id": "test"
+    }
+  },
+  "meta": {
+    "provider": "meta",
+    "model": "muse-spark",
+    "api": "responses",
+    "host": "api.meta.ai",
+    "auth": "authorization",
+    "path": "/responses"
+  },
+  "vercelAIGateway": {
+    "provider": "vercel-ai-gateway",
+    "model": "openai/gpt-4.1-mini",
+    "api": "responses",
+    "host": "ai-gateway.vercel.sh",
+    "auth": "authorization",
+    "path": "/responses"
+  },
+  "anthropic": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5",
+    "api": "messages",
+    "host": "api.anthropic.com",
+    "auth": "x-api-key",
+    "path": "/messages"
+  },
+  "baseten": {
+    "provider": "baseten",
+    "model": "meta-llama/Llama-3.3-70B-Instruct",
+    "api": "chat-completions",
+    "host": "inference.baseten.co",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "cerebras": {
+    "provider": "cerebras",
+    "model": "gpt-oss-120b",
+    "api": "chat-completions",
+    "host": "api.cerebras.ai",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "cohere": {
+    "provider": "cohere",
+    "model": "command-a-03-2025",
+    "api": "cohere-chat",
+    "host": "api.cohere.com",
+    "auth": "authorization",
+    "path": "/chat"
+  },
+  "deepinfra": {
+    "provider": "deepinfra",
+    "model": "meta-llama/Llama-3.3-70B-Instruct",
+    "api": "chat-completions",
+    "host": "api.deepinfra.com",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "deepseek": {
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "api": "chat-completions",
+    "host": "api.deepseek.com",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "digitalocean": {
+    "provider": "digitalocean",
+    "model": "llama3.3-70b-instruct",
+    "api": "chat-completions",
+    "host": "inference.do-ai.run",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "fireworks": {
+    "provider": "fireworks",
+    "model": "accounts/fireworks/models/llama-v3p3-70b-instruct",
+    "api": "chat-completions",
+    "host": "api.fireworks.ai",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "google": {
+    "provider": "google",
+    "model": "gemini-2.5-flash",
+    "api": "generate-content",
+    "host": "generativelanguage.googleapis.com",
+    "auth": "x-goog-api-key",
+    "path": ":streamGenerateContent"
+  },
+  "groq": {
+    "provider": "groq",
+    "model": "llama-3.3-70b-versatile",
+    "api": "chat-completions",
+    "host": "api.groq.com",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "minimax": {
+    "provider": "minimax",
+    "model": "MiniMax-M2",
+    "api": "messages",
+    "host": "api.minimax.io",
+    "auth": "authorization",
+    "path": "/messages"
+  },
+  "mistral": {
+    "provider": "mistral",
+    "model": "mistral-large-latest",
+    "api": "mistral-chat",
+    "host": "api.mistral.ai",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "moonshot": {
+    "provider": "moonshotai",
+    "model": "kimi-k2.5",
+    "api": "chat-completions",
+    "host": "api.moonshot.ai",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "openai": {
+    "provider": "openai",
+    "model": "gpt-4.1-mini",
+    "api": "responses",
+    "host": "api.openai.com",
+    "auth": "authorization",
+    "path": "/responses"
+  },
+  "opencode": {
+    "provider": "opencode",
+    "model": "gpt-5-nano",
+    "api": "responses",
+    "host": "opencode.ai",
+    "auth": "authorization",
+    "path": "/responses"
+  },
+  "openrouter": {
+    "provider": "openrouter",
+    "model": "openai/gpt-4.1-mini",
+    "api": "chat-completions",
+    "host": "openrouter.ai",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "togetherai": {
+    "provider": "togetherai",
+    "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    "api": "chat-completions",
+    "host": "api.together.xyz",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "venice": {
+    "provider": "venice",
+    "model": "llama-3.3-70b",
+    "api": "chat-completions",
+    "host": "api.venice.ai",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "xai": {
+    "provider": "xai",
+    "model": "grok-4",
+    "api": "responses",
+    "host": "api.x.ai",
+    "auth": "authorization",
+    "path": "/responses"
+  },
+  "zai": {
+    "provider": "zai",
+    "model": "glm-4.6",
+    "api": "chat-completions",
+    "host": "api.z.ai",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  },
+  "zaiCodingPlan": {
+    "provider": "zai-coding-plan",
+    "model": "glm-4.6",
+    "api": "chat-completions",
+    "host": "api.z.ai",
+    "auth": "authorization",
+    "path": "/chat/completions"
+  }
+}

@@ -32,6 +32,7 @@ use crate::{
 use canonic_agent_kit::runtime::{Input as TerminalInput, MESSAGE_BYTES, NotReady, QUIET};
 use canonic_agent_kit::terminal::{
     Provider,
+    output::Window,
     stream::{NOT_OBSERVABLE, Tracker},
 };
 use canonic_mcp_kit::page::{self, Position, Scope};
@@ -649,7 +650,7 @@ impl ProtocolSession {
 pub(crate) fn open_protocol(
     root: &Path,
     input: &Start,
-    arguments: impl IntoIterator<Item = String>,
+    protocol: &canonic_agent_kit::relay::Launch,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<ProtocolSession> {
     let launch = Launch::new(root, input)?;
@@ -671,7 +672,7 @@ pub(crate) fn open_protocol(
     )?;
     let argv = std::iter::once(setup.program)
         .chain(setup.arguments)
-        .chain(arguments)
+        .chain(protocol.arguments())
         .collect::<Vec<_>>();
     let (execution, stream, owner) = admit_shell(
         root,
@@ -879,58 +880,24 @@ impl State {
         }
     }
 
-    fn available_bytes(&self) -> usize {
-        let end = self.output.len();
-        if self.closed || end == 0 {
-            return end;
-        }
-        // A trailing UTF-8 sequence needs at most four bytes. Earlier malformed
-        // bytes must not obscure an incomplete sequence at this boundary.
-        let floor = end.saturating_sub(4);
-        let mut start = end - 1;
-        while start > floor && self.output[start] & 0xc0 == 0x80 {
-            start -= 1;
-        }
-        if std::str::from_utf8(&self.output[start..end])
-            .is_err_and(|error| error.error_len().is_none())
-        {
-            start
-        } else {
-            end
+    fn window(&self) -> Window<'_> {
+        Window {
+            start: self.start,
+            bytes: &self.output,
+            closed: self.closed,
         }
     }
 
+    fn available_bytes(&self) -> usize {
+        self.window().available()
+    }
+
     fn page(&self, cursor: Option<u64>, limit: usize) -> Result<(Value, Option<u64>)> {
-        let end = self.end();
-        let cursor = cursor.unwrap_or(self.start);
-        if cursor > end {
-            return Err(page::Error::InvalidCursor.into());
-        }
-        let offset = usize::try_from(cursor.max(self.start) - self.start)
-            .expect("cursor refers to retained bytes");
-        let available = self.available_bytes().max(offset);
-        let mut next = (offset + limit).min(available);
-        // A valid UTF-8 character spans at most four bytes. A longer run of
-        // continuation bytes is malformed and must still advance the cursor.
-        let floor = next
-            .saturating_sub(3)
-            .max(offset + usize::from(next > offset));
-        while next > floor
-            && self
-                .output
-                .get(next)
-                .is_some_and(|byte| byte & 0xc0 == 0x80)
-        {
-            next -= 1;
-        }
-        let position = (next < available || !self.closed).then_some(self.start + next as u64);
-        Ok((
-            self.report(
-                &String::from_utf8_lossy(&self.output[offset..next]),
-                cursor < self.start,
-            ),
-            position,
-        ))
+        let output = self
+            .window()
+            .page(cursor, limit)
+            .map_err(|_| page::Error::InvalidCursor)?;
+        Ok((self.report(&output.text, output.truncated), output.next))
     }
 
     /// One read's text with the terminal's capture state.

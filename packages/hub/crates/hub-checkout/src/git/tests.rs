@@ -136,6 +136,54 @@ fn separate_files_indexes_and_shared_refs_preserve_all_source_bytes() {
 }
 
 #[test]
+fn a_clean_paused_rebase_preserves_the_autostash_even_after_a_discard_preview() {
+    let fixture = Fixture::new();
+    let (intent, receipt) = fixture.create("paused");
+    let (neighbor, other) = fixture.create("neighbor");
+    let root = &intent.destination;
+    let tracked = root.join("tracked");
+    assert!(!removal_check(&intent, &receipt).unwrap().dirty);
+    assert_eq!(discard::evidence(&intent, &receipt).unwrap().count, 0);
+
+    crate::test_support::pause_rebase(root);
+    for error in [
+        removal_check(&intent, &receipt).unwrap_err(),
+        discard::evidence(&intent, &receipt).unwrap_err(),
+        remove(&intent, &receipt).unwrap_err(),
+        discard::remove(&intent, &receipt, true).unwrap_err(),
+    ] {
+        assert_eq!(error.code, "checkout_in_progress");
+    }
+    assert!(!removed(&intent, &receipt).unwrap());
+    remove(&neighbor, &other).unwrap();
+    git(root, &["rebase", "--abort"]);
+    assert_eq!(fs::read_to_string(tracked).unwrap(), "uncommitted work\n");
+    assert!(removal_check(&intent, &receipt).unwrap().dirty);
+}
+
+#[test]
+fn a_missing_worktree_preserves_its_paused_registration() {
+    let fixture = Fixture::new();
+    let (intent, receipt) = fixture.create("gone");
+    fs::remove_dir_all(&intent.destination).unwrap();
+    assert!(removal_check(&intent, &receipt).unwrap().missing);
+    let marker = receipt.administration.path.join("MERGE_AUTOSTASH");
+    fs::write(&marker, &fixture.commit).unwrap();
+    for error in [
+        removal_check(&intent, &receipt).unwrap_err(),
+        remove(&intent, &receipt).unwrap_err(),
+        discard::remove(&intent, &receipt, true).unwrap_err(),
+    ] {
+        assert_eq!(error.code, "checkout_in_progress");
+    }
+    assert_eq!(fs::read_to_string(&marker).unwrap(), fixture.commit);
+    assert!(!removed(&intent, &receipt).unwrap());
+    fs::remove_file(marker).unwrap();
+    remove(&intent, &receipt).unwrap();
+    assert!(removed(&intent, &receipt).unwrap());
+}
+
+#[test]
 fn checked_removal_deletes_only_a_clean_worktree_and_keeps_its_branch() {
     let f = Fixture::new();
     let (a, ra) = f.create("alpha");
@@ -222,6 +270,67 @@ fn linked_sources_existing_branches_pins_and_removal_checks() {
     assert_eq!(
         fs::read_to_string(old.destination.join("tracked")).unwrap(),
         "committed\n"
+    );
+}
+
+#[test]
+fn branch_conflicts_name_the_blocker_before_fetch_and_again_before_add() {
+    let fixture = Fixture::new();
+    git(&fixture.source, &["branch", "feature"]);
+    git(&fixture.source, &["branch", "release/one"]);
+    for (wanted, blocked) in [("feature/login", "feature"), ("release", "release/one")] {
+        let path = fixture.path("unused");
+        let error = discover_for_base(
+            &fixture.source,
+            &path,
+            wanted.into(),
+            true,
+            Some("HEAD".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "git_branch");
+        assert_eq!(error.context["requested_branch"], wanted);
+        assert_eq!(error.context["conflicting_branch"], blocked);
+        assert!(error.message.contains(&format!("{blocked:?}")));
+        assert!(!path.exists());
+    }
+    let intent = discover(
+        &fixture.source,
+        &fixture.path("available"),
+        "features/login".into(),
+        true,
+        None,
+    )
+    .unwrap();
+    fs::create_dir(&intent.destination).unwrap();
+    let binding = storage::binding(&intent.destination).unwrap();
+    git(&fixture.source, &["branch", "features"]);
+    let error = prepare(&intent, &binding, false).unwrap_err();
+    assert_eq!(error.context["conflicting_branch"], "features");
+    assert!(fs::read_dir(&intent.destination).unwrap().next().is_none());
+    assert_eq!(
+        git(&fixture.source, &["rev-parse", "refs/heads/features"]),
+        fixture.commit
+    );
+}
+
+#[test]
+fn recovery_requires_the_exact_branch_even_at_an_identical_commit() {
+    let fixture = Fixture::new();
+    let (intent, receipt) = fixture.create("topic");
+    git(&intent.destination, &["switch", "-c", "topic\u{a0}"]);
+    let error = prepare(&intent, &receipt.directory, true).unwrap_err();
+    assert_eq!(error.code, "git_revision");
+    let git = Git::for_intent(&intent);
+    assert_eq!(
+        git.text(&intent.destination, &["symbolic-ref", "HEAD"])
+            .unwrap(),
+        "refs/heads/topic\u{a0}"
+    );
+    assert_eq!(
+        git.text(&intent.destination, &["rev-parse", "HEAD"])
+            .unwrap(),
+        intent.commit
     );
 }
 

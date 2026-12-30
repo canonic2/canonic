@@ -1,7 +1,7 @@
 //! Native protocol traffic over Hub's managed execution pipes.
-use super::{Stop, StopCheck, agent_stopped, error};
+use super::{Provider, Stop, StopCheck, agent_stopped, error};
 use crate::{
-    execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
+    execution::process::terminal::{DATA, MAX_FRAME, STDERR, read_frame, write_frame},
     features::reporting::Outcome,
     workspaces::{
         Error, Result,
@@ -9,21 +9,24 @@ use crate::{
     },
 };
 use canonic_agent_kit::{
+    claude::launcher::{self, Refusal},
     relay::{self, Reader},
     runtime::{Frames, Transport},
 };
 use serde_json::json;
 use std::{
+    collections::VecDeque,
     io::{self, BufRead, Read},
     net::Shutdown,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) struct Connection {
     session: ProtocolSession,
+    startup: Option<Arc<OnceLock<Vec<u8>>>>,
     frames: Frames,
     root: PathBuf,
     stop: StopCheck,
@@ -37,9 +40,11 @@ impl Connection {
     pub(super) fn new(
         root: &Path,
         session: ProtocolSession,
+        provider: Provider,
         source: Reader,
         stop: StopCheck,
     ) -> Result<Self> {
+        let startup = (provider == Provider::Claude).then(|| Arc::new(OnceLock::new()));
         let frames = session
             .stream
             .set_write_timeout(Some(Duration::from_millis(500)))
@@ -49,6 +54,8 @@ impl Connection {
                     source,
                     Output {
                         stream,
+                        startup: startup.clone(),
+                        tail: VecDeque::new(),
                         bytes: Vec::new(),
                         read: 0,
                     },
@@ -68,6 +75,7 @@ impl Connection {
             })?;
         Ok(Self {
             session,
+            startup,
             frames,
             root: root.to_owned(),
             stop,
@@ -89,6 +97,12 @@ impl Connection {
         }
         self.session
             .failure(&self.root, || self.stop().is_some())
+            .map(|mut failure| {
+                if let Some(bytes) = self.startup.as_ref().and_then(|slot| slot.get()) {
+                    explain_refusal(&mut failure, bytes);
+                }
+                failure
+            })
             .or_else(|| self.stop().map(Stop::error))
             .or_else(|| {
                 self.stop_reason()
@@ -170,9 +184,64 @@ impl Drop for Connection {
     }
 }
 
+fn reset_ms(text: &str) -> Option<i64> {
+    let seconds = crate::features::reporting::time::instant(text).ok()?;
+    // The report parser validates fractions and offsets but returns whole seconds.
+    let fraction = text.split_once('.').map_or("", |(_, part)| part);
+    let millis = fraction
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .chain(std::iter::repeat(b'0'))
+        .take(3)
+        .fold(0, |total, byte| total * 10 + i64::from(byte - b'0'));
+    i64::try_from(seconds)
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(millis)
+}
+
+fn explain_refusal(failure: &mut Error, bytes: &[u8]) {
+    if failure
+        .context
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        != Some("target_failed")
+    {
+        return;
+    }
+    let code = failure
+        .context
+        .get("exit_code")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok());
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    let now = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
+    let detail = match launcher::refusal(code, false, bytes, now, reset_ms) {
+        Some(Refusal::Root) => "Claude Code refused to bypass permissions under root or sudo.",
+        Some(Refusal::Usage { reset_ms }) => {
+            if let Some(reset) = reset_ms {
+                failure
+                    .context
+                    .insert("usage_reset_ms".into(), json!(reset));
+            }
+            "The Claude launcher refused to start because of a usage limit."
+        }
+        None => return,
+    };
+    failure
+        .context
+        .entry("detail".to_owned())
+        .or_insert_with(|| json!(detail));
+}
+
 /// The agent's protocol output as one byte stream.
 struct Output {
     stream: UnixStream,
+    // Only publish the tail on clean pipe EOF with no protocol output.
+    startup: Option<Arc<OnceLock<Vec<u8>>>>,
+    tail: VecDeque<u8>,
     bytes: Vec<u8>,
     read: usize,
 }
@@ -182,11 +251,26 @@ impl BufRead for Output {
         while self.read == self.bytes.len() {
             match read_frame(&self.stream)? {
                 Some((DATA, bytes)) => {
+                    if !bytes.is_empty() && self.startup.take().is_some() {
+                        self.tail = VecDeque::new();
+                    }
                     self.bytes = bytes;
                     self.read = 0;
                 }
+                Some((STDERR, bytes)) if self.startup.is_some() => {
+                    const LIMIT: usize = 8192;
+                    let tail = &bytes[bytes.len().saturating_sub(LIMIT)..];
+                    self.tail
+                        .drain(..(self.tail.len() + tail.len()).saturating_sub(LIMIT));
+                    self.tail.extend(tail);
+                }
                 Some(_) => {}
-                None => return Ok(&[]),
+                None => {
+                    if let Some(slot) = self.startup.take() {
+                        let _ = slot.set(std::mem::take(&mut self.tail).into());
+                    }
+                    return Ok(&[]);
+                }
             }
         }
         Ok(&self.bytes[self.read..])

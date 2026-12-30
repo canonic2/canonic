@@ -4,6 +4,8 @@ mod acp;
 mod adapter;
 mod claude;
 mod codex;
+mod deferred;
+mod launch;
 mod reader;
 #[cfg(test)]
 mod tests;
@@ -12,14 +14,19 @@ use crate::{
     terminal::Provider,
     usage::{Coverage, Outcome, Tokens},
 };
-pub(crate) use acp::AcpConfig;
+pub use acp::AcpConfig;
 pub(crate) use adapter::AdapterConfig;
 pub use adapter::ProtocolStart;
 use adapter::{Context, RelayProtocol, Source};
 use canonic_mcp_kit::elicitation::Relay;
 pub use canonic_mcp_kit::elicitation::{Request, Requests, Response};
+pub use claude::{ClaudeInputs, ClaudePlans, ClaudeQuestions};
+pub use codex::{CodexInputs, CodexTool, HistoryImport};
+pub(crate) use deferred::Inbox;
+pub use deferred::{DeferredQuestion, Delivery, QuestionItem};
+pub use launch::{Launch, LaunchOptions};
 use reader::Observation;
-pub use reader::{FRAME_BYTES, Reader, Received};
+pub use reader::{FRAME_BYTES, Monitor, Reader, Received};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -106,9 +113,38 @@ pub struct Resume {
     pub preceding: Option<PrecedingTurn>,
 }
 
+/// A foreground integration. Custom ACP agents gain no implicit terminal,
+/// registration, workspace trust or connected-control capabilities.
+#[derive(Clone, Copy)]
+pub enum Integration {
+    Builtin(Provider),
+    Acp(AcpConfig),
+}
+
+impl From<Provider> for Integration {
+    fn from(provider: Provider) -> Self {
+        Self::Builtin(provider)
+    }
+}
+
+impl From<AcpConfig> for Integration {
+    fn from(config: AcpConfig) -> Self {
+        Self::Acp(config)
+    }
+}
+
+impl Integration {
+    pub(crate) fn protocol(self) -> AdapterConfig {
+        match self {
+            Self::Builtin(provider) => provider.integration().protocol,
+            Self::Acp(config) => AdapterConfig::Acp(config),
+        }
+    }
+}
+
 #[must_use]
-pub fn launch_arguments(provider: Provider, model: Option<&str>) -> Vec<String> {
-    provider.integration().protocol.launch_arguments(model)
+pub fn launch_arguments(provider: impl Into<Integration>, model: Option<&str>) -> Vec<String> {
+    provider.into().protocol().launch_arguments(model)
 }
 
 /// A native request that the relay could not offer to the caller.
@@ -134,16 +170,48 @@ fn request_name(frame: &Value) -> String {
     name
 }
 
+/// Default retained answer size, independent of the native frame limit.
+pub const DEFAULT_TEXT_BYTES: usize = 64 * 1024;
+
+/// Keep a prefix. If a scalar straddles the boundary, never fill the gap
+/// with later text from the same answer.
+struct AnswerText {
+    value: String,
+    limit: usize,
+    truncated: bool,
+}
+
+impl AnswerText {
+    fn new(limit: usize) -> Self {
+        Self {
+            value: String::new(),
+            limit,
+            truncated: false,
+        }
+    }
+
+    fn append(&mut self, chunk: &str) {
+        if self.truncated {
+            return;
+        }
+        let remaining = self.limit.saturating_sub(self.value.len());
+        let end = chunk.floor_char_boundary(chunk.len().min(remaining));
+        self.value.push_str(&chunk[..end]);
+        self.truncated = end < chunk.len();
+    }
+}
+
 /// A state machine for one private connection. Stop driving it on error.
 pub struct Turn {
     protocol: Box<dyn RelayProtocol>,
+    pub(crate) inbox: Inbox,
     observation: Observation,
     execution: String,
     seen: VecDeque<Value>,
     declined: Vec<DeclinedRequest>,
     declined_total: usize,
     questions: Relay<Source>,
-    text: String,
+    text: AnswerText,
     ended_at: Option<Instant>,
     outcome: Option<Outcome>,
 }
@@ -152,12 +220,51 @@ impl Turn {
     /// Start the reader before sending the returned initialization message.
     #[must_use]
     pub fn start(
-        provider: Provider,
+        provider: impl Into<Integration>,
         client: &Client<'_>,
         execution: String,
         start: ProtocolStart,
     ) -> (Self, Reader, Value) {
-        let config = provider.integration().protocol;
+        Self::begin(
+            provider.into().protocol(),
+            client,
+            execution,
+            start,
+            None,
+            codex::Options::default(),
+            None,
+        )
+    }
+
+    /// Start Codex with explicit native thread instructions. The user input
+    /// remains a separate turn. Use the same instructions when resuming.
+    #[must_use]
+    pub fn start_codex(
+        client: &Client<'_>,
+        execution: String,
+        start: ProtocolStart,
+        base_instructions: String,
+    ) -> (Self, Reader, Value) {
+        Self::begin(
+            AdapterConfig::Codex(CodexInputs::NONE),
+            client,
+            execution,
+            start,
+            Some(base_instructions),
+            codex::Options::default(),
+            None,
+        )
+    }
+
+    fn begin(
+        config: AdapterConfig,
+        client: &Client<'_>,
+        execution: String,
+        start: ProtocolStart,
+        base_instructions: Option<String>,
+        codex: codex::Options,
+        acp: Option<std::sync::Arc<crate::acp::Setup>>,
+    ) -> (Self, Reader, Value) {
         let filter = config.filter();
         let measure = start.measure;
         let observation = Observation::new(filter, measure);
@@ -165,19 +272,21 @@ impl Turn {
             source: observation.clone(),
             filter,
             measure,
+            monitor: None,
         };
-        let mut protocol = config.build(start);
+        let mut protocol = config.build(start, base_instructions, codex, acp);
         let init = protocol.initialize(client);
         (
             Self {
                 protocol,
+                inbox: Inbox::default(),
                 observation,
                 execution,
                 seen: VecDeque::new(),
                 declined: Vec::new(),
                 declined_total: 0,
                 questions: Relay::default(),
-                text: String::new(),
+                text: AnswerText::new(DEFAULT_TEXT_BYTES),
                 ended_at: None,
                 outcome: None,
             },
@@ -187,11 +296,22 @@ impl Turn {
     }
     #[must_use]
     pub fn text(&self) -> &str {
-        &self.text
+        &self.text.value
+    }
+
+    /// Whether the retained answer is a prefix of a larger answer.
+    #[must_use]
+    pub fn text_truncated(&self) -> bool {
+        self.text.truncated
     }
     #[must_use]
     pub fn progress(&self) -> &'static str {
         self.protocol.progress()
+    }
+    /// Outstanding startup failures on this turn's bound Codex thread.
+    #[must_use]
+    pub fn mcp_startup_failures(&self) -> &[crate::codex::startup::Failure] {
+        self.protocol.mcp_startup_failures()
     }
     /// The first 16 declines, including a decline whose reply failed to send.
     #[must_use]
@@ -264,6 +384,9 @@ impl Turn {
         if self.outcome.is_some() {
             return Ok(self.outcome);
         }
+        if frame.is_some_and(|message| self.inbox.acknowledge(message)) {
+            return Ok(None);
+        }
         if let Some(frame) = frame
             && let Some(id) = self.protocol.request_id(frame).cloned()
         {
@@ -271,6 +394,7 @@ impl Turn {
             return Ok(None);
         }
         let mut ctx = Context {
+            inbox: &mut self.inbox,
             send_frame: &mut send,
             observation: &self.observation,
             questions: &mut self.questions,

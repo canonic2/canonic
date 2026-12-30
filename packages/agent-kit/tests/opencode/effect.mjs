@@ -1,0 +1,7 @@
+export { OpenCode } from "@opencode/client/effect"
+export { OpenCode as BinaryClient } from "@opencode/client"
+export { Effect, Scope, Exit, Stream, Schema } from "effect"
+export { Mcp } from "@opencode/schema/mcp"
+export { Session } from "@opencode/schema/session"
+export { SessionMessage } from "@opencode/schema/session-message"
+export { FetchHttpClient } from "effect/http"

@@ -503,14 +503,38 @@ fn selects_filter(attributes: &[u8]) -> bool {
     })
 }
 
-fn branch_available(intent: &Intent) -> Result<()> {
-    let git = Git::for_intent(intent);
+/// Check local name conflicts before resolving a remote base. A matching
+/// local branch still needs separate tip and occupancy checks.
+pub(crate) fn branch_exists(git: &Git, source: &Path, branch: &str) -> Result<bool> {
+    use canonic_agent_kit::worktree::branch::{self, Local};
     let refs = git.text(
-        &intent.source.path,
+        source,
         &["for-each-ref", "--format=%(refname)", "refs/heads/"],
     )?;
-    let branch_ref = format!("refs/heads/{}", intent.branch);
-    let exists = refs.lines().any(|line| line == branch_ref);
+    match branch::local(branch, refs.lines()) {
+        Local::Present => Ok(true),
+        Local::Absent => Ok(false),
+        Local::Blocked(other) => {
+            let mut error = Error::new(
+                "git_branch",
+                format!(
+                    "Branch {branch:?} conflicts with local branch {other:?}. Choose a different branch name."
+                ),
+            );
+            error
+                .context
+                .insert("requested_branch".into(), serde_json::json!(branch));
+            error
+                .context
+                .insert("conflicting_branch".into(), serde_json::json!(other));
+            Err(error)
+        }
+    }
+}
+
+fn branch_available(intent: &Intent) -> Result<()> {
+    let git = Git::for_intent(intent);
+    let exists = branch_exists(&git, &intent.source.path, &intent.branch)?;
     if exists == intent.new_branch {
         return Err(Error::new(
             "git_branch",
@@ -518,6 +542,7 @@ fn branch_available(intent: &Intent) -> Result<()> {
         ));
     }
     if !intent.new_branch {
+        let branch_ref = format!("refs/heads/{}", intent.branch);
         let current = git.text(&intent.source.path, &["rev-parse", "--verify", &branch_ref])?;
         let registrations = git.run(
             &intent.source.path,
@@ -845,7 +870,11 @@ pub fn repository_view(root: &Path) -> Result<serde_json::Value> {
 
 pub fn removal_check(intent: &Intent, saved: &Receipt) -> Result<RemovalCheck> {
     if missing(&saved.directory.path)? {
-        return missing_registration(intent, saved);
+        let check = missing_registration(intent, saved)?;
+        if !missing(&saved.administration.path)? {
+            require_idle(saved)?;
+        }
+        return Ok(check);
     }
     inspect(intent, saved)?;
     let git = Git::for_intent(intent);
@@ -866,13 +895,32 @@ pub fn removal_check(intent: &Intent, saved: &Receipt) -> Result<RemovalCheck> {
             serde_json::json!({"kind":kind,"path":entry.path})
         })
         .collect();
+    let head = git.text(&saved.directory.path, &["rev-parse", "HEAD"])?;
+    require_idle(saved)?;
     Ok(RemovalCheck {
-        head: git.text(&saved.directory.path, &["rev-parse", "HEAD"])?,
+        head,
         dirty: !status.is_empty(),
         blockers,
-        locked: saved.administration.path.join("locked").exists(),
+        locked: saved.administration.path.join("locked").try_exists()?,
         missing: false,
     })
+}
+
+// A clean index can hide a rebase or merge autostash. Discard consent
+// covers the files in the inventory, never the operation's saved work.
+fn require_idle(saved: &Receipt) -> Result<()> {
+    use canonic_agent_kit::worktree::{self, Operation};
+
+    storage::verify(&saved.administration)?;
+    if let Some(operation) = worktree::operation(&saved.administration.path)? {
+        let message = if operation == Operation::Write {
+            "Git holds a HEAD or index lock. Wait for Git to finish and preview removal again."
+        } else {
+            "A Git operation may hold saved work. Check git status in the worktree and resolve the operation before removing it."
+        };
+        return Err(Error::new("checkout_in_progress", message));
+    }
+    Ok(())
 }
 
 fn missing(path: &Path) -> Result<bool> {
@@ -1028,6 +1076,7 @@ pub fn remove(intent: &Intent, saved: &Receipt) -> Result<()> {
             ));
         }
         if !missing(&saved.administration.path)? {
+            require_idle(saved)?;
             // The path is absent; force authorizes only its verified stale registration.
             git.run(
                 &saved.common.path,
@@ -1035,6 +1084,8 @@ pub fn remove(intent: &Intent, saved: &Receipt) -> Result<()> {
             )?;
         }
     } else {
+        inspect(intent, saved)?;
+        require_idle(saved)?;
         git.run(&saved.common.path, &["worktree", "remove", "--", path])?;
     }
     Ok(())

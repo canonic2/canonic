@@ -115,6 +115,8 @@ fn environment(kind: Connection, path: &Path) -> Result<Vec<(&'static str, OsStr
         ("LANG", "en_US.UTF-8".into()),
         ("CLAUDE_CONFIG_DIR", path.join("config").into()),
         ("TMPDIR", path.join("tmp").into()),
+        // Claude Code uses its own temporary root for native tool output.
+        ("CLAUDE_CODE_TMPDIR", path.join("tmp").into()),
         ("XDG_CONFIG_HOME", path.join(".config").into()),
         ("XDG_DATA_HOME", path.join(".local/share").into()),
         ("XDG_CACHE_HOME", path.join(".cache").into()),
@@ -273,9 +275,21 @@ mod tests {
         for kind in [Connection::Bedrock, Connection::Foundry, Connection::Vertex] {
             let cli =
                 ClaudeCode::from_profile(kind, Path::new("/bin/sh"), &root, pending.id()).unwrap();
-            let status=cli.base_command(&path).unwrap().as_std_mut()
-                .args(["-c",r#"test "$HOME" = "$1" && test "$CLAUDE_CONFIG_DIR" = "$1/config" && test -z "$USER$LOGNAME""#,"fixture"])
-                .arg(&path).status().unwrap();
+            let mut command = cli.base_command(&path).unwrap();
+            let status = command
+                .as_std_mut()
+                .args([
+                    "-c",
+                    r#"test "$HOME" = "$1" &&
+                    test "$CLAUDE_CONFIG_DIR" = "$1/config" &&
+                    test "$TMPDIR" = "$1/tmp" &&
+                    test "$CLAUDE_CODE_TMPDIR" = "$TMPDIR" &&
+                    test -z "$USER$LOGNAME""#,
+                    "fixture",
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
             assert!(status.success());
         }
         let cli = ClaudeCode::from_profile(

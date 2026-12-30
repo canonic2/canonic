@@ -6,7 +6,24 @@
 //! folder's path. Its trust dialog saves `hasTrustDialogAccepted: true` there,
 //! and it saves per-folder history and decisions beside it. This module edits
 //! only the selected record and keeps every other byte of the file.
+#[cfg(feature = "relay")]
+pub mod context;
+#[cfg(feature = "relay")]
+pub mod fork;
+#[cfg(feature = "relay")]
+pub mod goals;
+pub mod launcher;
+#[cfg(feature = "relay")]
+pub mod mcp;
+#[cfg(feature = "relay")]
+pub mod models;
+#[cfg(feature = "relay")]
+pub mod rewind;
 pub mod session;
+#[cfg(feature = "relay")]
+pub mod steering;
+#[cfg(feature = "relay")]
+pub mod tasks;
 #[cfg(all(feature = "control", unix))]
 pub mod transcript;
 #[cfg(unix)]

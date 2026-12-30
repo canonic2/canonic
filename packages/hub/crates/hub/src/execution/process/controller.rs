@@ -377,5 +377,6 @@ pub(crate) fn call_until(
 #[cfg(unix)]
 pub(crate) use canonic_supervisor_kit::frame::Deadline as Wire;
 
+pub(crate) mod recovery;
 #[cfg(unix)]
 pub(crate) mod server;

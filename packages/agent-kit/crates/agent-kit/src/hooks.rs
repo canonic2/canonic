@@ -145,14 +145,10 @@ pub fn hooks_path(
         "codex" => match scope {
             Scope::Project => root.join(".codex/hooks.json"),
             Scope::User => {
-                let dir = match agent_homes.get("codex") {
-                    Some(dir) => {
-                        absolute(dir, "CODEX_HOME")?;
-                        dir.clone()
-                    }
-                    None => home.join(".codex"),
-                };
-                dir.join("hooks.json")
+                if let Some(dir) = agent_homes.get("codex") {
+                    absolute(dir, "CODEX_HOME")?;
+                }
+                crate::codex::home::resolve(agent_homes, home).join("hooks.json")
             }
         },
         "gemini" => match scope {

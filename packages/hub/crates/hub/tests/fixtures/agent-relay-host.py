@@ -155,6 +155,8 @@ if kind in ("gemini", "agy", "copilot", "opencode"):
         result = {"models": {"currentModelId": "fixture-acp-default"}}
         if kind != "copilot":
             result["sessionId"] = "fixture-acp-session"
+        if kind == "opencode":
+            result["configOptions"] = [{"id": "model", "category": "model"}]
         send({"jsonrpc": "2.0", "id": session_req["id"], "result": result})
     else:
         assert session_req["method"] == "session/new"
@@ -164,11 +166,18 @@ if kind in ("gemini", "agy", "copilot", "opencode"):
             "result": {
                 "sessionId": "fixture-acp-session",
                 "models": {"currentModelId": "fixture-acp-default"},
+                "configOptions": [{"id": "model", "category": "model"}] if kind == "opencode" else [],
             },
         })
     next_req = receive()
-    if next_req["method"] == "session/set_model":
-        model_id = next_req["params"]["modelId"]
+    if next_req["method"] in ("session/set_model", "session/set_config_option"):
+        if kind == "opencode":
+            assert next_req["method"] == "session/set_config_option"
+            assert next_req["params"]["configId"] == "model"
+            model_id = next_req["params"]["value"]
+        else:
+            assert next_req["method"] == "session/set_model"
+            model_id = next_req["params"]["modelId"]
         if model_id == "fixture-bad-model":
             send({"jsonrpc": "2.0", "id": next_req["id"], "error": {"code": -32602, "message": "unknown model"}})
             sys.exit(0)
@@ -250,6 +259,22 @@ elif kind == "codex":
     assert (prompt == "Ask again") == follow_up
     turn_id = "fixture-resumed-turn" if follow_up else "fixture-turn"
     send({"id": turn["id"], "result": {"turn": {"id": turn_id}}})
+    if prompt == "Ask without waiting":
+        for name, status in [("docs", "failed"), ("calendar", "failed"), ("docs", "ready")]:
+            send({"method": "mcpServer/startupStatus/updated", "params": {
+                "threadId": "fixture-thread", "name": name, "environmentId": "dev",
+                "status": status, "failureReason": "reauthenticationRequired" if status == "failed" else None,
+                "error": "private-diagnostic" if status == "failed" else None}})
+        for item in [
+            {"type": "agentMessage", "text": "Review complete"},
+            {"type": "agentMessage", "id": "private-id", "text": "Which branch?",
+             "delivery": "async", "questions": [{"title": "Which branch?", "options": ["work", "test"]}]},
+        ]:
+            send({"method": "item/completed", "params": {
+                "threadId": "fixture-thread", "turnId": turn_id, "item": item}})
+        send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
+             "turn": {"id": turn_id, "status": "completed"}}})
+        sys.exit(0)
     if prompt in ("Nested child", "Nested grandchild"):
         grandchild = pathlib.Path(sys.argv[0]).parent / "trace-grandchild"
         if prompt == "Nested child" and grandchild.exists():
@@ -376,6 +401,18 @@ elif kind == "codex":
         codex_history(history, turn_id, tail)
 else:
     assert start["request"]["subtype"] == "initialize"
+    if "fixture-root" in sys.argv:
+        print("fixture private startup stderr: --dangerously-skip-permissions cannot be used with root/sudo privileges", file=sys.stderr)
+        sys.exit(37)
+    if "fixture-limit" in sys.argv or "fixture-late-limit" in sys.argv:
+        if "fixture-late-limit" in sys.argv:
+            send({"type": "control_response", "response": {"subtype": "success", "request_id": start["request_id"]}})
+            assert receive()["type"] == "user"
+        print("--dangerously-skip-permissions cannot be used with root/sudo privileges", file=sys.stderr)
+        print("x" * 16384, file=sys.stderr)
+        print("fixture private startup stderr: refusing to launch, usage limit reached", file=sys.stderr)
+        print("resets at 2099-01-01T02:00:00.125+02:00", file=sys.stderr)
+        sys.exit(37)
     if "--model" in sys.argv and sys.argv[sys.argv.index("--model") + 1] == "fixture-process-group":
         start_child_in_own_group()
     send({"type": "control_response", "response": {"subtype": "success", "request_id": start["request_id"]}})
@@ -384,6 +421,13 @@ else:
     assert user["type"] == "user"
     prompt = user["message"]["content"]
     send({"type": "system", "subtype": "init", "session_id": "fixture-session"})
+    if "fixture-echo" in sys.argv:
+        assert sys.argv.count("--model") == 1 and sys.argv[sys.argv.index("--model") + 1] == "fixture-echo"
+        assert prompt not in sys.argv
+        assert not any(arg.startswith(("--system-prompt", "--append-system-prompt")) for arg in sys.argv)
+        send({"type": "result", "subtype": "success", "is_error": False,
+              "session_id": "fixture-session", "result": prompt})
+        sys.exit(0)
     usage = {"input_tokens": 3, "output_tokens": 7, "cache_read_input_tokens": 11,
              "cache_creation_input_tokens": 13}
     model_usage = {"fixture-claude": {"inputTokens": 3, "outputTokens": 7, "cacheReadInputTokens": 11,

@@ -24,7 +24,7 @@ fn the_profile_denies_every_write_before_allowing_roots() {
             },
         ],
     };
-    let text = profile(&sandbox);
+    let text = profile(&sandbox).unwrap();
     let deny = text.find("(deny file-write*)").unwrap();
     let allow = text.find("(allow file-write*").unwrap();
     assert!(text.starts_with("(version 1)\n(allow default)\n"));

@@ -63,6 +63,11 @@ tip requires reconciliation first. Git's protection against checking out a branc
 in two worktrees still applies. Workspace names keep the branch's case and
 punctuation, replacing slashes with hyphens to make a single folder component.
 
+In an ordinary Git checkout, a local branch named `feature` blocks
+`feature/login`, and a local `feature/login` blocks `feature`. Hub names the
+conflicting branch before fetching the base. Choose a different branch name,
+such as `features/login`. Hub leaves the existing branch in place.
+
 GitHub references need an authenticated `gh` command and exactly one project
 remote matching that repository. A PR uses its head branch and commit, including
 a fork PR's head acquired through the target repository's pull ref. Fork PRs
@@ -81,6 +86,10 @@ the description also retains the original selector on a final `Source:` line.
 Repeating an accepted request ID uses its recorded selection before lookup,
 even if creation has since made the branch or the remote is unavailable.
 Use `--no-fetch` to use cached Git objects; GitHub metadata still needs access.
+If a connection drops while reading a Git remote, Hub retries the interrupted
+command once within its original deadline. A refused connection, a certificate
+problem or an HTTP error stops the command. Check the remote and your access
+with Git directly if you need its full diagnostic.
 Malformed references, failed lookups and ambiguous project matches stop creation.
 References do not open an interactive terminal automatically: add `--shell` or
 `-- COMMAND` to enter the created checkout.
@@ -410,7 +419,11 @@ reports the discovered project and its state, native runtime support, listener
 inspection, the manager and gateway, installed Git, the project configuration
 (`configuration` with `--json`, the `hub.yml` line in human output) and
 `agent_hosts`, the human `agents` line: each known coding agent with
-`detected: true` or `false`, found on `PATH` without running it. For Compose
+`detected: true` or `false`, found on `PATH` without running it. In JSON,
+`cli_status` distinguishes `detected`, `missing`, `not_executable` (including
+a directory or broken link), `unverified` (metadata unavailable) and
+`no_command` (no unambiguous CLI name). This check reveals no agent
+executable paths and makes no claim about versions or sign-in. For Compose
 contexts the project configuration selects, it checks the Docker endpoint, Compose version and Linux containers with
 the startup time limits. Doctor never starts a manager, runs project commands or
 installs anything.

@@ -1,0 +1,13 @@
+{
+  "name": "agent-kit-opencode-offline",
+  "private": true,
+  "devDependencies": {
+    "@opencode/cli": "2.7.0",
+    "@opencode/sdk": "2.7.0",
+    "solid-js": "1.9.10"
+  },
+  "optionalDependencies": {
+    "@oven/bun-darwin-aarch64": "1.3.14",
+    "@vscode/ripgrep-darwin-arm64": "1.18.0"
+  }
+}

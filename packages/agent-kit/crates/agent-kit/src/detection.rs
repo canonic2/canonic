@@ -1,6 +1,10 @@
-//! Local CLI discovery for catalog-driven MCP setup defaults, without execution.
+//! Inspect local CLI candidates without running them. Registration defaults
+//! and a single interactive launch are separate choices.
 use super::{Context, Options, agents};
 use std::path::PathBuf;
+
+mod choice;
+pub use choice::{Choice, choose};
 
 /// Read the process `PATH` entries without executing any candidate.
 #[must_use]
@@ -35,10 +39,7 @@ pub fn defaults_on_path(
         .iter()
         .filter(|surface| {
             surface.auto_discoverable(options.scope)
-                && surface
-                    .executables
-                    .iter()
-                    .any(|name| on_path(name, search_path))
+                && locate(surface.executables, search_path).is_ok()
                 && agents::destination(context, surface.id, options.scope).is_ok()
         })
         .map(|surface| surface.id.to_owned())
@@ -53,38 +54,115 @@ pub fn defaults_on_path(
 /// scripts and directories.
 #[must_use]
 pub fn on_path(name: &str, search_path: &[PathBuf]) -> bool {
-    #[cfg(windows)]
-    return windows_on_path(name, search_path);
-    #[cfg(not(windows))]
-    search_path.iter().any(|directory| {
-        if !directory.is_absolute() {
-            return false;
-        }
-        let path = directory.join(name);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            path.metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            false
-        }
-    })
+    candidates(name, search_path).any(|path| executable(&path) == Ok(true))
 }
 
-// Windows agent installers provide either an executable or an npm command shim.
-// PowerShell scripts alone are not ordinary executable PATH candidates.
+/// Why metadata inspection or a host's later compatibility check refused a launch.
+/// Values contain no executable path, process output or account information.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// No unambiguous command name was supplied.
+    NoCommand,
+    /// No entry with the requested name was found on the eligible search path.
+    Missing,
+    /// A matching name was present but was not a runnable file.
+    NotExecutable,
+    /// Metadata could not be read, or inspection is unsupported on this platform.
+    Unverified,
+    /// A host-provided version or protocol check rejected the provider.
+    Incompatible,
+}
+
+/// A private discovery result. Check compatibility and consent separately.
+pub type Probe = Result<PathBuf, Unavailable>;
+
+/// Find the first executable by alias, then by absolute directory. On Windows
+/// each directory is checked for native programs and command shims. Does not
+/// run, log or authorize the result. Returns the original path through a symlink.
+///
+/// # Errors
+/// Returns a path-free reason if no name resolves. A later successful
+/// match wins over a broken, inaccessible or non-executable candidate.
+/// Supply bare command names without path separators.
+pub fn locate(names: impl IntoIterator<Item = impl AsRef<str>>, search_path: &[PathBuf]) -> Probe {
+    let mut reason = Unavailable::NoCommand;
+    for alias in names {
+        let name = alias.as_ref();
+        if name.trim().is_empty()
+            || name.contains(['/', '\\', ':'])
+            || name.chars().any(char::is_control)
+            || matches!(name, "." | "..")
+        {
+            return Err(Unavailable::NoCommand);
+        }
+        if reason == Unavailable::NoCommand {
+            reason = Unavailable::Missing;
+        }
+        for path in candidates(name, search_path) {
+            match executable(&path) {
+                Ok(true) => return Ok(path),
+                Ok(false) => reason = Unavailable::NotExecutable,
+                Err(Unavailable::Unverified) if reason != Unavailable::NotExecutable => {
+                    reason = Unavailable::Unverified;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    Err(reason)
+}
+
+fn candidates<'a>(name: &'a str, search_path: &'a [PathBuf]) -> impl Iterator<Item = PathBuf> + 'a {
+    let directories = search_path.iter().filter(|path| path.is_absolute());
+    #[cfg(windows)]
+    return directories.flat_map(move |directory| windows_candidates(directory, name));
+    #[cfg(not(windows))]
+    directories.map(move |directory| directory.join(name))
+}
+
+fn executable(path: &std::path::Path) -> Result<bool, Unavailable> {
+    let metadata = match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => match path.metadata() {
+            Ok(target) => target,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(Unavailable::Unverified),
+        },
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Unavailable::Missing);
+        }
+        Err(_) => return Err(Unavailable::Unverified),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(windows)]
+    {
+        Ok(metadata.is_file())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = metadata;
+        Err(Unavailable::Unverified)
+    }
+}
+
+// The supported Windows package types share this order. A PowerShell-only
+// script is not a native PATH match.
 #[cfg(any(windows, test))]
+fn windows_candidates(directory: &std::path::Path, name: &str) -> [PathBuf; 4] {
+    ["exe", "com", "cmd", "bat"].map(|ext| directory.join(format!("{name}.{ext}")))
+}
+
+#[cfg(test)]
 fn windows_on_path(name: &str, search_path: &[PathBuf]) -> bool {
     search_path.iter().any(|directory| {
         directory.is_absolute()
-            && ["exe", "com", "cmd", "bat"]
+            && windows_candidates(directory, name)
                 .iter()
-                .any(|extension| directory.join(format!("{name}.{extension}")).is_file())
+                .any(|path| path.is_file())
     })
 }
 

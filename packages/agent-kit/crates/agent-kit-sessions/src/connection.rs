@@ -34,7 +34,7 @@ pub enum Auth {
 }
 
 impl Connection {
-    /// All billing routes, in stable display order.
+    /// Built-in billing routes, in stable display order.
     pub const ALL: [Self; 9] = [
         Self::Claude,
         Self::Anthropic,

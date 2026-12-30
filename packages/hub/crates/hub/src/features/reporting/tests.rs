@@ -80,6 +80,10 @@ fn report_is_private_rebuildable_and_references_same_execution() {
     .unwrap();
     let shown = show(root, &id).unwrap();
     assert_eq!(shown["outcome"], "completed");
+    assert_eq!(shown["coverage"], "partial");
+    assert_eq!(shown["tokens"]["total"], 1);
+    assert!(shown["executions"][0].get("normalized_tokens").is_none());
+    assert_eq!(shown["executions"][1]["normalized_tokens"]["total"], 1);
     assert!(shown["wall_elapsed_ms"].is_u64());
     assert_eq!(shown["executions"][1]["parent_execution_id"], parent);
     assert_eq!(shown["executions"][1]["workspace_id"], other);
@@ -90,10 +94,11 @@ fn report_is_private_rebuildable_and_references_same_execution() {
         agent: Some(Agent::CLAUDE),
         ..Filters::default()
     };
-    assert_eq!(
-        list(root, &filters, &pagination::Arguments::default()).unwrap()["items"][0]["id"],
-        id
-    );
+    let page = list(root, &filters, &pagination::Arguments::default()).unwrap();
+    let item = &page["items"][0];
+    assert_eq!(item["id"], id);
+    assert_eq!(item["coverage"], shown["coverage"]);
+    assert_eq!(item["tokens"]["total"], shown["tokens"]["total"]);
     filters.role = Some("author".into());
     assert_eq!(
         list(root, &filters, &pagination::Arguments::default()).unwrap()["items"],

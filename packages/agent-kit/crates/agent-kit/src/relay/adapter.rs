@@ -5,7 +5,7 @@ use super::{
     PrecedingTurn, Resume,
     acp::{AcpConfig, AcpRelay},
     claude::ClaudeRelay,
-    codex::CodexRelay,
+    codex::{CodexInputs, CodexRelay},
     error,
     reader::{Filter, Observation},
 };
@@ -17,21 +17,21 @@ use std::{path::PathBuf, time::Instant};
 pub(super) const UNSUPPORTED: &str = "Cannot relay this native request or elicitation capability";
 pub(super) const INVALID: &str = "Cannot relay the invalid or unsupported input definition";
 pub(super) const MISMATCH: &str = "Native request does not match this execution";
-pub(super) const MAX_TEXT_BYTES: usize = 64 * 1024;
 
 /// Native protocol and launch parameters for one provider.
 #[derive(Clone, Copy)]
 pub(crate) enum AdapterConfig {
-    Codex,
-    Claude,
+    Codex(CodexInputs),
+    Claude(super::ClaudeInputs),
+    Antigravity { config: AcpConfig, questions: bool },
     Acp(AcpConfig),
 }
 impl AdapterConfig {
     pub(super) fn launch_arguments(self, model: Option<&str>) -> Vec<String> {
         match self {
-            Self::Codex => CodexRelay::launch_arguments(),
-            Self::Claude => ClaudeRelay::launch_arguments(model),
-            Self::Acp(config) => config
+            Self::Codex(_) => CodexRelay::launch_arguments(),
+            Self::Claude(_) => ClaudeRelay::launch_arguments(model),
+            Self::Antigravity { config, .. } | Self::Acp(config) => config
                 .launch_args
                 .iter()
                 .map(|arg| (*arg).to_owned())
@@ -41,17 +41,30 @@ impl AdapterConfig {
 
     pub(super) fn filter(self) -> Filter {
         match self {
-            Self::Codex => Filter::Codex,
-            Self::Claude => Filter::Claude,
-            Self::Acp(_) => Filter::Acp,
+            Self::Codex(inputs) => Filter::Codex {
+                files: inputs.file_changes,
+            },
+            Self::Claude(_) => Filter::Claude,
+            Self::Acp(_) | Self::Antigravity { .. } => Filter::Acp,
         }
     }
 
-    pub(super) fn build(self, start: ProtocolStart) -> Box<dyn RelayProtocol> {
+    pub(super) fn build(
+        self,
+        start: ProtocolStart,
+        base_instructions: Option<String>,
+        codex: super::codex::Options,
+        acp: Option<std::sync::Arc<crate::acp::Setup>>,
+    ) -> Box<dyn RelayProtocol> {
         match self {
-            Self::Codex => Box::new(CodexRelay::new(start)),
-            Self::Claude => Box::new(ClaudeRelay::new(start)),
-            Self::Acp(config) => Box::new(AcpRelay::new(config, start)),
+            Self::Codex(inputs) => {
+                Box::new(CodexRelay::new(start, base_instructions, inputs, codex))
+            }
+            Self::Claude(inputs) => Box::new(ClaudeRelay::new(start, inputs)),
+            Self::Antigravity { config, questions } => {
+                Box::new(AcpRelay::antigravity(config, start, questions).with_setup(acp))
+            }
+            Self::Acp(config) => Box::new(AcpRelay::new(config, start).with_setup(acp)),
         }
     }
 }
@@ -69,7 +82,16 @@ pub struct ProtocolStart {
 pub(super) enum Reply {
     Mcp(super::InputKind),
     CodexCommand,
+    CodexScoped {
+        approval: Box<crate::codex::approvals::Offer>,
+        file: Option<String>,
+        tool: Option<Box<super::CodexTool>>,
+    },
+    CodexFile(String),
+    CodexQuestions,
+    ClaudeInput(super::claude::Interaction),
     ClaudePermission(Value),
+    AcpQuestion(Vec<String>),
     AcpPermission {
         allow: String,
         reject: Option<String>,
@@ -80,9 +102,13 @@ impl Reply {
     pub(super) fn kind(&self) -> super::InputKind {
         match self {
             Self::Mcp(kind) => *kind,
-            Self::ClaudePermission(_) | Self::CodexCommand | Self::AcpPermission { .. } => {
-                super::InputKind::Approval
-            }
+            Self::CodexQuestions | Self::AcpQuestion(_) => super::InputKind::Question,
+            Self::ClaudeInput(input) => input.kind(),
+            Self::ClaudePermission(_)
+            | Self::CodexCommand
+            | Self::CodexScoped { .. }
+            | Self::CodexFile(_)
+            | Self::AcpPermission { .. } => super::InputKind::Approval,
         }
     }
 }
@@ -95,10 +121,11 @@ pub(super) struct Source {
 
 /// Shared host I/O and turn state exposed to a [`RelayProtocol`] step.
 pub(super) struct Context<'a> {
+    pub(super) inbox: &'a mut super::Inbox,
     pub(super) send_frame: &'a mut dyn FnMut(&Value) -> Result<()>,
     pub(super) observation: &'a Observation,
     pub(super) questions: &'a mut Relay<Source>,
-    pub(super) text: &'a mut String,
+    pub(super) text: &'a mut super::AnswerText,
     pub(super) ended_at: &'a mut Option<Instant>,
 }
 
@@ -117,15 +144,9 @@ impl Context<'_> {
 
     pub(super) fn set_text(&mut self, text: &Value) {
         if let Some(text) = text.as_str() {
-            text[..text.floor_char_boundary(MAX_TEXT_BYTES)].clone_into(self.text);
-        }
-    }
-
-    pub(super) fn append_text(&mut self, chunk: &str) {
-        let remaining = MAX_TEXT_BYTES.saturating_sub(self.text.len());
-        if remaining > 0 {
-            let end = chunk.floor_char_boundary(chunk.len().min(remaining));
-            self.text.push_str(&chunk[..end]);
+            self.text.value.clear();
+            self.text.truncated = false;
+            self.text.append(text);
         }
     }
 
@@ -137,10 +158,22 @@ impl Context<'_> {
 
 /// Per-protocol state machine driving one foreground native turn.
 pub(super) trait RelayProtocol: Send {
+    fn history_import(&self) -> Option<super::HistoryImport> {
+        None
+    }
+
+    fn mcp_startup_failures(&self) -> &[crate::codex::startup::Failure] {
+        &[]
+    }
+
+    fn active_codex_turn(&self) -> Option<(&str, &str)> {
+        None
+    }
+
     fn initialize(&mut self, client: &super::Client) -> Value;
     fn request_id<'a>(&self, frame: &'a Value) -> Option<&'a Value>;
     fn parse_request(
-        &self,
+        &mut self,
         frame: &Value,
         id: &Value,
         execution: &str,

@@ -12,6 +12,17 @@ fn host(replies: Vec<Value>) -> CodexHost {
 }
 
 #[test]
+fn archive_uses_one_explicit_request_and_does_not_require_relay_features() {
+    let mut host = host(vec![json!({"id":1,"result":{}})]);
+    let reply = host
+        .request(Request::Archive {
+            thread_id: "selected".into(),
+        })
+        .unwrap();
+    assert!(matches!(reply, Reply::Archived));
+}
+
+#[test]
 fn active_and_waiting_inspection_reads_the_exact_current_turn() {
     for (flags, expected) in [
         (json!([]), Status::Working),

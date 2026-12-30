@@ -402,6 +402,12 @@ them in the workspace. It prints the checkout, its current commit, the branches
 it deletes or keeps and a digest, and changes nothing; otherwise it refuses with
 `checkout_dirty` or `checkout_locked`. Explicit discard is available below.
 
+For ordinary Git, `checkout_in_progress` means a Git operation or write
+lock remains. A paused rebase may hold your edits in an autostash even
+when the worktree looks clean. Check `git status` in that worktree and
+resolve the operation before trying again. Restore a moved or unmounted
+checkout first. The same protection applies with `--discard-changes`.
+
 For a removed workspace, pass its exact workspace ID with `-w` to the same command. Failed or
 interrupted preparation can also be deleted when the saved intent and directory
 or reciprocal Git receipts prove ownership. Hub previews only resources that

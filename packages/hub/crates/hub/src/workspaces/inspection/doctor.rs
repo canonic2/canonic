@@ -216,7 +216,7 @@ pub(crate) fn inspect(cli: &crate::interface::cli::Cli) -> Value {
             "gateway": gateway,
         },
         "git": {"installed": git.is_some(), "path": on_path("git"), "version": git},
-        "agent_hosts": agent_hosts(&crate::integrations::agent_setup::detection::installed()),
+        "agent_hosts": agent_hosts(),
         "configuration": match &configuration {
             Ok(config) => json!({"valid":true,"location":config.location.as_ref().map(configuration::location::Location::view),"services":config.recipe.services.len(),"commands":config.recipe.commands.len(),
                 "relaxed_targets":config.recipe.services.iter().filter(|(_, service)| service.isolation == Some(configuration::model::Isolation::Relaxed)).map(|(name, _)| name).collect::<Vec<_>>() }),
@@ -253,19 +253,30 @@ pub(crate) fn inspect_selected(cli: &crate::interface::cli::Cli, execution: Opti
 
 /// Every agent host in the catalog and whether its CLI is installed, found on
 /// `PATH` without running it.
-fn agent_hosts(installed: &[String]) -> Value {
-    use crate::integrations::hosts::{SURFACES, Scope};
-
-    json!(
-        SURFACES
-            .iter()
-            .map(|surface| json!({
-                "id": surface.id,
-                "name": surface.name,
-                "detected": installed.iter().any(|id| id == surface.id),
-                "project_selection_reason": surface.automatic_refusal(Scope::Project),
-                "user_selection_reason": surface.automatic_refusal(Scope::User),
-            }))
-            .collect::<Vec<_>>()
+fn agent_hosts() -> Value {
+    use crate::integrations::hosts::Scope;
+    use canonic_agent_kit::detection::Unavailable;
+    let paths = canonic_agent_kit::search_path();
+    Value::Array(
+        crate::integrations::agent_setup::detection::observations(&paths)
+            .map(|(surface, observation)| {
+                let status = match observation {
+                    Ok(()) => "detected",
+                    Err(Unavailable::Missing) => "missing",
+                    Err(Unavailable::NotExecutable) => "not_executable",
+                    Err(Unavailable::Unverified) => "unverified",
+                    Err(Unavailable::NoCommand) => "no_command",
+                    Err(Unavailable::Incompatible) => "incompatible",
+                };
+                json!({
+                    "id": surface.id,
+                    "name": surface.name,
+                    "detected": observation.is_ok(),
+                    "cli_status":status,
+                    "project_selection_reason": surface.automatic_refusal(Scope::Project),
+                    "user_selection_reason": surface.automatic_refusal(Scope::User),
+                })
+            })
+            .collect::<Vec<_>>(),
     )
 }
