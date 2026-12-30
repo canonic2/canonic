@@ -1552,6 +1552,64 @@ mod git {
     }
 
     #[test]
+    fn an_unmerged_branch_names_where_its_work_was_searched_from_a_branch_or_detached_source() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        fs::write(checkout.join("feature"), "unmerged").unwrap();
+        git(&checkout, &["add", "feature"]);
+        git(&checkout, &["commit", "-m", "workspace work"]);
+        let source = &repository.source;
+        let main = git(source, &["symbolic-ref", "--short", "HEAD"]);
+        git(source, &["config", "remote.origin.url", "/unused"]);
+        git(
+            source,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        );
+        git(source, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(source, &["branch", "--set-upstream-to=origin/main", &main]);
+        git(
+            source,
+            &["update-ref", "refs/remotes/upstream/trunk", "HEAD"],
+        );
+        git(
+            source,
+            &[
+                "symbolic-ref",
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/trunk",
+            ],
+        );
+        let searched = || {
+            let kept = clean(&f, &workspace, all(), None).unwrap();
+            let reason = kept["targets"]["branches"][0]["retained_reason"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(reason.starts_with("branch_unmerged"), "{reason}");
+            reason
+        };
+        // The source branch's upstream and each remote's default.
+        let reason = searched();
+        assert!(
+            reason.contains("not found in the source HEAD, origin/main, upstream/trunk,"),
+            "{reason}"
+        );
+        // A detached source has no upstream of its own.
+        git(source, &["switch", "--detach"]);
+        let reason = searched();
+        assert!(
+            reason.contains("not found in the source HEAD, upstream/trunk,"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn a_deletion_preview_names_a_live_process_working_in_the_checkout() {
         let f = Fixture::new();
         let repository = Repository::new();

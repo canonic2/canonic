@@ -67,6 +67,9 @@ pub(crate) struct Engine {
     /// Recent removal previews by digest. A confirmation that names one is
     /// admitted when stopping work only deleted entries it listed.
     pub(crate) reviewed_inventories: Mutex<Vec<(String, super::removal::Inventory)>>,
+    /// Gate removal plans, by digest, that Gate last reported live and no
+    /// removal attempt has acted on since. Memory only and bounded.
+    pub(crate) live_gate_plans: Mutex<Vec<String>>,
     /// Accepted registrations waiting for one of [`PREPARATION_WORKERS`].
     preparations: Mutex<Preparations>,
     /// Workspaces whose agent recovery failed when this manager opened the
@@ -563,6 +566,7 @@ impl Engine {
             copying: Mutex::new(BTreeMap::new()),
             removal_forgets: Mutex::new(Vec::new()),
             reviewed_inventories: Mutex::new(Vec::new()),
+            live_gate_plans: Mutex::new(Vec::new()),
             preparations: Mutex::default(),
             agent_recoveries: BTreeMap::new(),
             #[cfg(unix)]

@@ -106,7 +106,8 @@ impl Target {
             preexisting: !created,
         };
         git.run(repository, &["check-ref-format", &target.reference()])?;
-        target.head = target.current(git)?;
+        // The repository was bound just above, so its identity needs no second check.
+        target.head = target.tip(git)?;
         let other = checkout.and_then(|checkout| target.checked_out(git, checkout, removing));
         if target.head.is_none()
             && let Some(other) = other
@@ -164,7 +165,8 @@ impl Target {
             preexisting: false,
             ..self.clone()
         };
-        other.head = Some(other.current(git).ok()??);
+        // `other` shares the repository bound for this plan.
+        other.head = Some(other.tip(git).ok()??);
         let created = (!self.preexisting).then(|| self.reference());
         other.blocked = if other.created_in(git, &checkout, created.as_deref()) {
             other
@@ -248,6 +250,7 @@ impl Target {
         format!("refs/heads/{}", self.branch)
     }
 
+    /// [`Self::tip`], once the repository is verified to be the one planned.
     fn current(&self, git: &Git) -> Result<Option<String>> {
         storage::verify(&self.repository)?;
         storage::verify(&self.common)?;
@@ -261,6 +264,11 @@ impl Target {
                 "branch repository identity changed",
             ));
         }
+        self.tip(git)
+    }
+
+    /// The branch's commit, or `None` for a branch that does not exist.
+    fn tip(&self, git: &Git) -> Result<Option<String>> {
         // Enumerating an exact ref distinguishes verified absence from a Git failure.
         let listing = git.text(
             &self.repository.path,
@@ -276,19 +284,10 @@ impl Target {
         }))
     }
 
+    /// Refuses a branch that another worktree has checked out or whose work
+    /// would be lost. The caller reads the branch first, which binds or
+    /// verifies the repository's identity for this check too.
     fn check(&self, git: &Git, removing: Option<&Path>) -> Result<()> {
-        storage::verify(&self.repository)?;
-        storage::verify(&self.common)?;
-        let common = git.text(
-            &self.repository.path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
-        if !storage::binding(Path::new(&common))?.same(&self.common) {
-            return Err(Error::new(
-                "branch_repository_changed",
-                "branch repository identity changed",
-            ));
-        }
         let worktrees = git.text(
             &self.repository.path,
             &["worktree", "list", "--porcelain", "-z"],
@@ -307,15 +306,12 @@ impl Target {
                 ));
             }
         }
-        if self.integrated(git)? || self.pushed(git)? {
+        let Some(searched) = self.unintegrated(git)? else {
+            return Ok(());
+        };
+        if self.pushed(git)? {
             return Ok(());
         }
-        let mut searched = vec!["the source HEAD".to_owned()];
-        searched.extend(
-            self.remote_targets(git)?
-                .into_iter()
-                .map(|target| target.name.trim_start_matches("refs/remotes/").to_owned()),
-        );
         Err(Error::new(
             "branch_unmerged",
             format!(
@@ -391,13 +387,15 @@ impl Target {
         Ok(!found.trim().is_empty())
     }
 
-    /// Whether the source's current HEAD or one of its [remote
+    /// `None` when the source's current HEAD or one of its [remote
     /// targets](Self::remote_targets), as last fetched, already holds the
     /// branch's work, independent of the branch's own upstream: HEAD
     /// contains the tip, or merging the tip into one of them, or into a
     /// recent commit of its first-parent history, would leave that commit's
-    /// tree unchanged, as after a squash merge.
-    fn integrated(&self, git: &Git) -> Result<bool> {
+    /// tree unchanged, as after a squash merge. Otherwise the places that were
+    /// searched: the source HEAD, then each remote target without
+    /// `refs/remotes/`.
+    fn unintegrated(&self, git: &Git) -> Result<Option<Vec<String>>> {
         let merged = git.text(
             &self.repository.path,
             &["branch", "--merged", "HEAD", "--format=%(refname)"],
@@ -406,18 +404,28 @@ impl Target {
             .lines()
             .any(|reference| reference == self.reference())
         {
-            return Ok(true);
+            return Ok(None);
         }
-        let objects = git.text(
-            &self.repository.path,
+        let path = &self.repository.path;
+        // One call reads HEAD's commit and tree and the object folder, which
+        // comes last because only a path can span lines.
+        let source = git.text(
+            path,
             &[
                 "rev-parse",
+                "HEAD",
+                "HEAD^{tree}",
                 "--path-format=absolute",
                 "--git-path",
                 "objects",
             ],
         )?;
-        let path = &self.repository.path;
+        let mut fields = source.splitn(3, '\n');
+        let (Some(commit), Some(tree), Some(objects)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(Error::new("git_output", "unexpected git rev-parse output"));
+        };
         // Only Git's built-in merges decide: a configured merge driver could
         // resolve a conflict as the kept version, making work the kept commit
         // lacks look integrated, and would run a program. `false` reports a
@@ -440,26 +448,29 @@ impl Target {
             Ok(git
                 .merged_tree(
                     path,
-                    Path::new(&objects),
+                    Path::new(objects),
                     &drivers,
                     commit,
                     &self.reference(),
                 )?
                 .is_some_and(|merged| merged == tree))
         };
-        let head = git.text(path, &["rev-parse", "HEAD", "HEAD^{tree}"])?;
-        let Some((commit, tree)) = head.split_once('\n') else {
-            return Err(Error::new("git_output", "unexpected git rev-parse output"));
-        };
+        let targets = self.remote_targets(git)?;
+        let mut searched = vec!["the source HEAD".to_owned()];
+        searched.extend(
+            targets
+                .iter()
+                .map(|target| target.name.trim_start_matches("refs/remotes/").to_owned()),
+        );
         let mut kept = vec![(commit.to_owned(), tree.to_owned())];
-        for target in self.remote_targets(git)? {
+        for target in targets {
             if !kept.iter().any(|(seen, _)| *seen == target.commit) {
                 kept.push((target.commit, target.tree));
             }
         }
         for (commit, tree) in &kept {
             if unchanged(commit, tree)? {
-                return Ok(true);
+                return Ok(None);
             }
         }
         // Later commits that change the same lines again make the merge at
@@ -473,11 +484,11 @@ impl Target {
                     return Err(Error::new("git_output", "unexpected git rev-list output"));
                 };
                 if unchanged(commit, tree)? {
-                    return Ok(true);
+                    return Ok(None);
                 }
             }
         }
-        Ok(false)
+        Ok(Some(searched))
     }
 
     /// `commit tree` lines, after each commit's `commit <oid>` header, for at

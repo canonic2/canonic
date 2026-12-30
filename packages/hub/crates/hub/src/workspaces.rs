@@ -1035,7 +1035,8 @@ pub(crate) fn command_waiting(
                     + std::time::Duration::from_secs(if cleanup { 120 } else { 5 }),
             )
         };
-        // A reporting wait backs off while nothing changes; a short script
+        // A reporting wait backs off while nothing changes, and a script's wait
+        // for a deletion backs off to a person's pace; any other short script
         // wait keeps its fine-grained polling.
         let mut delay = std::time::Duration::from_millis(if deadline.is_some() && wait.is_none() {
             10
@@ -1081,6 +1082,8 @@ pub(crate) fn command_waiting(
                 } else {
                     (delay * 2).min(std::time::Duration::from_secs(1))
                 };
+            } else if cleanup {
+                delay = (delay * 2).min(std::time::Duration::from_millis(100));
             }
             result = next;
             polled_preparation = result.get("preparation").is_some();

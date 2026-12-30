@@ -38,6 +38,9 @@ const FORGET_OUTCOMES: usize = 64;
 /// Recent removal previews whose digest a confirmation may still name.
 const REVIEWED_INVENTORIES: usize = 16;
 
+/// Gate removal plans remembered as live until an attempt acts on them.
+const LIVE_GATE_PLANS: usize = 16;
+
 /// A removal that forgets its workspace record, as the manager remembers it.
 #[derive(Debug, Clone)]
 pub(crate) struct Forget {
@@ -1059,6 +1062,32 @@ impl Engine {
         }
     }
 
+    /// Records Gate's latest report of the removal plan `digest`: live, or
+    /// already removed.
+    fn note_gate_plan(&self, digest: &str, live: bool) {
+        let Ok(mut plans) = lock(&self.live_gate_plans) else {
+            return;
+        };
+        plans.retain(|kept| kept != digest);
+        if live {
+            plans.push(digest.into());
+            if plans.len() > LIVE_GATE_PLANS {
+                plans.remove(0);
+            }
+        }
+    }
+
+    /// Whether Gate last reported the removal plan `digest` live and no
+    /// attempt has acted on it since. The caller is that attempt.
+    fn take_live_gate_plan(&self, digest: &str) -> bool {
+        let Ok(mut plans) = lock(&self.live_gate_plans) else {
+            return false;
+        };
+        let known = plans.len();
+        plans.retain(|kept| kept != digest);
+        plans.len() != known
+    }
+
     /// Drops a removal's forget: the removal did not finish cleanly.
     fn drop_forget(&self, operation: &str) {
         if let Ok(mut forgets) = lock(&self.removal_forgets) {
@@ -1494,15 +1523,21 @@ impl Engine {
                 "Hub inventory differs from its provider receipt",
             ));
         }
-        // A previous attempt may already have removed the checkout.
         let scan = || gate::removed(intent, receipt, digest, copied, *discard_changes);
-        if self.cleanup_cancelled(&op.id)?
-            && !(op.cleanup.as_ref().is_some_and(|c| c.kind == "cleanup") && scan()?)
-        {
+        // The manager's latest preview found this plan live. Gate's confirmed
+        // call recomputes the inventory and refuses a changed one before any
+        // effect, so such an attempt needs no preview of its own.
+        let live = self.take_live_gate_plan(digest);
+        // A cancelled removal still records a checkout Gate already removed.
+        let cancelled = self.cleanup_cancelled(&op.id)?;
+        let removed =
+            cancelled && op.cleanup.as_ref().is_some_and(|c| c.kind == "cleanup") && scan()?;
+        if cancelled && !removed {
             return self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {});
         }
         let outcome = (|| {
-            let removed = scan()?;
+            // A previous attempt may already have removed the checkout.
+            let removed = removed || (!live && scan()?);
             let mut remaining = None;
             if !removed {
                 if self.crash_point("remove_before_checkout") {
@@ -1514,10 +1549,14 @@ impl Engine {
                 }
                 match gate::remove(intent, receipt, digest, copied, *discard_changes) {
                     Ok(left) => remaining = left,
-                    Err(error) if error.code == gate::SOURCE_BUSY || !scan().unwrap_or(false) => {
-                        return Err(error);
-                    }
-                    Err(_) => {}
+                    Err(error) if error.code == gate::SOURCE_BUSY => return Err(error),
+                    // Gate may have finished before it failed.
+                    Err(error) => match scan() {
+                        Ok(true) => {}
+                        // Gate refused an inventory that changed after the confirmation.
+                        Err(changed) if changed.code == "checkout_changed" => return Err(changed),
+                        _ => return Err(error),
+                    },
                 }
                 if self.crash_point("remove_after_checkout") {
                     return Ok(None);
@@ -1827,6 +1866,7 @@ impl Engine {
                 .ok_or_else(|| Error::new("recovery_required", "Gate provider receipt missing"))?;
             // The registry's frozen copy list, never a file the workspace could edit.
             let plan = gate::removal_plan(&intent, receipt, &copied, discard_changes)?;
+            self.note_gate_plan(&plan.digest, !plan.removed);
             return Ok(Inventory {
                 version: VERSION,
                 workspace_id: workspace.id.clone(),
