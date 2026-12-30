@@ -116,17 +116,19 @@ fn execute(input: &cli::Run) -> Result<u8, Box<dyn std::error::Error>> {
         Err(_) => child.take().map(|mut child| child.abort()),
         Ok(_) => None,
     };
-    let receipt = observe(&context, details, disposition);
     match handoff {
         Ok((decision, result)) => {
-            if let Some(result) = result {
-                result?;
+            if let Some(Err(error)) = result {
+                observe(&context, details, disposition);
+                return Err(error.into());
             }
             if decision["allowed"] != true {
+                observe(&context, details, disposition);
                 return Err(refusal(&context, &decision));
             }
         }
         Err(error) => {
+            let receipt = observe(&context, details, disposition);
             match aborted {
                 Some(Ok(outcome)) => record_completion(&context, &receipt, &operation, &outcome),
                 Some(Err(cleanup)) => eprintln!("Shield cleanup after handoff failure: {cleanup}"),
@@ -135,19 +137,73 @@ fn execute(input: &cli::Run) -> Result<u8, Box<dyn std::error::Error>> {
             return Err(prelaunch_error.map_or_else(|| error.into(), Into::into));
         }
     }
-    let mut child = child.ok_or(Error::Changed)?;
-    let outcome = match child.wait(&signals, started, input.timeout_ms) {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            match child.abort() {
-                Ok(outcome) => record_completion(&context, &receipt, &operation, &outcome),
+    let Some(child) = child else {
+        observe(&context, details, disposition);
+        return Err(Error::Changed.into());
+    };
+    supervise(
+        &context,
+        child,
+        &signals,
+        started,
+        input.timeout_ms,
+        details,
+        &operation,
+    )
+}
+
+/// Supervises a spawned child while recording its settled decision concurrently
+/// so bounded history-lock waits never delay interrupts, timeouts or cleanup,
+/// while guaranteeing the decision is published before completion.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn supervise(
+    context: &review::Context,
+    child: OwnedChild,
+    signals: &Signals,
+    started: Instant,
+    timeout_ms: u64,
+    details: Value,
+    operation: &Value,
+) -> Result<u8, Box<dyn std::error::Error>> {
+    let trace = crate::diagnostics::trace::current();
+    let (waited, receipt) = std::thread::scope(|scope| {
+        let recorded = std::thread::Builder::new().spawn_scoped(scope, move || {
+            let _trace = trace
+                .as_ref()
+                .map(crate::diagnostics::trace::Request::enter);
+            observe(context, details, "allow")
+        });
+        let mut child = child;
+        let waited = match child.wait(signals, started, timeout_ms) {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => Err((error, child.abort())),
+        };
+        // Drop the child before joining observation so any fallback cleanup in
+        // OwnedChild::drop never waits behind the history lock.
+        drop(child);
+        let receipt = if let Ok(handle) = recorded {
+            handle
+                .join()
+                .unwrap_or_else(|_| json!({"status":"failed","request_id":null,"event_id":null}))
+        } else {
+            eprintln!("Shield history unavailable; execution disposition is unchanged.");
+            json!({"status":"failed","request_id":null,"event_id":null})
+        };
+        (waited, receipt)
+    });
+    match waited {
+        Ok(outcome) => {
+            record_completion(context, &receipt, operation, &outcome);
+            Ok(outcome.code)
+        }
+        Err((error, aborted)) => {
+            match aborted {
+                Ok(outcome) => record_completion(context, &receipt, operation, &outcome),
                 Err(cleanup) => eprintln!("Shield cleanup after wait failure: {cleanup}"),
             }
-            return Err(error.into());
+            Err(error.into())
         }
-    };
-    record_completion(&context, &receipt, &operation, &outcome);
-    Ok(outcome.code)
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -296,11 +352,14 @@ fn protected_cwd(cwd: &std::path::Path, project: &std::path::Path) -> bool {
     crate::layout::in_shield_files(project, cwd)
 }
 
+/// Records a settled checked-run decision while holding no authority.
+/// Waiting boundedly for the history lock keeps the record when another process
+/// reads history without affecting whether the command runs or its exit status.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn observe(context: &review::Context, mut details: Value, disposition: &str) -> Value {
     details["host_decision"] = json!(disposition);
     details["decision"] = details["evaluation"]["decision"].clone();
-    let receipt = review::observations::decision(context, details)
+    let receipt = review::observations::settled_decision(context, details)
         .unwrap_or_else(|_| json!({"status":"failed","request_id":null,"event_id":null}));
     if receipt["status"] == "failed" {
         eprintln!("Shield history unavailable; execution disposition is unchanged.");
@@ -330,9 +389,309 @@ fn record_completion(
 #[cfg(test)]
 mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    use super::{EffectiveLaunch, GIT_EXECUTABLE, launch_resource, policy};
+    use super::{EffectiveLaunch, GIT_EXECUTABLE, execute, launch_resource, policy};
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    use super::{observe, review};
     use super::{request_line, runtime_failure};
     use crate::runtime::Error;
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn history_log(directory: &std::path::Path) -> std::sync::Arc<crate::diagnostics::Log> {
+        use clap::Parser as _;
+        let cli = crate::cli::Cli::parse_from([
+            "shield",
+            "--debug-log-dir",
+            directory.to_str().unwrap(),
+            "status",
+        ]);
+        std::sync::Arc::new(crate::diagnostics::Log::open(&cli))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn while_history_locked<T: Send>(
+        root: &std::path::Path,
+        action: impl FnOnce() -> T + Send,
+    ) -> T {
+        let logs = assert_fs::TempDir::new().unwrap();
+        let log = history_log(logs.path());
+        let guard = review::observations::lock_history(root);
+        let request = log.request("run", "decision", None, None).unwrap();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let _scope = request.enter();
+                action()
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while request.recorded_count("history.lock_waits") == 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "checked run never waited on the history lock"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            drop(guard);
+            worker.join().unwrap()
+        })
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn observe_waits_for_a_short_history_read_and_keeps_the_record() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let bundle =
+            crate::configuration::Bundle::capture("schema_version: 1\npacks: []\n", &[], None)
+                .unwrap();
+        let mut context = review::mcp::initialize_fixture(root.path(), &bundle);
+        context.surface = "run".into();
+
+        let receipt = while_history_locked(root.path(), || {
+            observe(
+                &context,
+                serde_json::json!({
+                    "operation": {"kind": "native-effective-launch"},
+                    "evaluation": {"decision": "allow"},
+                    "execution": "spawned"
+                }),
+                "allow",
+            )
+        });
+
+        assert_eq!(receipt["status"], "recorded", "{receipt}");
+        let history = review::history_events(root.path()).unwrap();
+        assert_eq!(history["available"], true, "{history}");
+        assert!(
+            history["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["event_id"] == receipt["event_id"]),
+            "{history}"
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn checked_run_waits_for_short_history_read_and_bounds_an_unreleased_lock() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let rules = policy::rules::document(
+            &[
+                ("allow-true", "/usr/bin/true"),
+                ("allow-false", "/usr/bin/false"),
+            ]
+            .map(|(id, executable)| {
+                serde_json::json!({
+                    "id": id,
+                    "decision": "allow",
+                    "conditions": {
+                        "domain": "argv",
+                        "executable": executable,
+                        "arguments": {"kind": "any"}
+                    }
+                })
+            }),
+        )
+        .unwrap()
+        .to_string();
+        let bundle = crate::configuration::Bundle::capture(
+            "schema_version: 1\npacks: []\nrules: rules.yml\n",
+            &[],
+            Some(&rules),
+        )
+        .unwrap();
+        review::mcp::initialize_fixture(root.path(), &bundle);
+
+        let run_input = |argv: &[&str], timeout_ms: u64| crate::cli::Run {
+            context: crate::cli::ReviewContext {
+                project: root.path().to_path_buf(),
+                agent: None,
+                session_id: None,
+                tool_use_id: None,
+            },
+            cwd: None,
+            timeout_ms,
+            approval_request: None,
+            argv: argv.iter().map(|arg| (*arg).into()).collect(),
+        };
+
+        // Short history-lock contention: checked run waits, keeps its decision
+        // and completion records, and leaves history available.
+        let true_input = run_input(&["/usr/bin/true"], 5000);
+        let code = while_history_locked(root.path(), || execute(&true_input).unwrap());
+        assert_eq!(code, 0);
+        let history = review::history_events(root.path()).unwrap();
+        assert_eq!(history["available"], true, "{history}");
+        let events = history["events"].as_array().unwrap();
+        assert!(
+            events.iter().any(|event| {
+                event["kind"] == "decision"
+                    && event["details"]["request"]["executable"] == "/usr/bin/true"
+            }),
+            "{history}"
+        );
+        assert!(
+            events.iter().any(|event| event["kind"] == "completion"),
+            "{history}"
+        );
+
+        // Unreleased history lock: the wait stays bounded and never changes
+        // whether the program runs or its exit status.
+        let _unreleased = review::observations::lock_history(root.path());
+        assert_eq!(execute(&run_input(&["/usr/bin/false"], 5000)).unwrap(), 1);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn checked_run_supervises_child_while_history_lock_is_held() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let rules = policy::rules::document(&[serde_json::json!({
+            "id": "allow-true",
+            "decision": "allow",
+            "conditions": {
+                "domain": "argv",
+                "executable": "/usr/bin/true",
+                "arguments": {"kind": "any"}
+            }
+        })])
+        .unwrap()
+        .to_string();
+        let bundle = crate::configuration::Bundle::capture(
+            "schema_version: 1\npacks: []\nrules: rules.yml\n",
+            &[],
+            Some(&rules),
+        )
+        .unwrap();
+        review::mcp::initialize_fixture(root.path(), &bundle);
+
+        let logs = assert_fs::TempDir::new().unwrap();
+        let log = history_log(logs.path());
+        let guard = review::observations::lock_history(root.path());
+        let request = log.request("run", "supervise", None, None).unwrap();
+        let input = crate::cli::Run {
+            context: crate::cli::ReviewContext {
+                project: root.path().to_path_buf(),
+                agent: None,
+                session_id: None,
+                tool_use_id: None,
+            },
+            cwd: None,
+            timeout_ms: 5000,
+            approval_request: None,
+            argv: vec!["/usr/bin/true".into()],
+        };
+
+        let code = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let _scope = request.enter();
+                execute(&input).unwrap()
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !log.records().iter().any(|record| {
+                record["event"] == "request_span" && record["fields"]["stage"] == "child.wait"
+            }) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "child supervision did not run while history lock was held"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(
+                request.recorded_count("history.lock_waits") < 500,
+                "child supervision waited for history lock retries to exhaust"
+            );
+            drop(guard);
+            worker.join().unwrap()
+        });
+        assert_eq!(code, 0);
+        let history = review::history_events(root.path()).unwrap();
+        assert_eq!(history["available"], true, "{history}");
+        let events = history["events"].as_array().unwrap();
+        assert!(
+            events.iter().any(|event| event["kind"] == "decision"),
+            "{history}"
+        );
+        assert!(
+            events.iter().any(|event| event["kind"] == "completion"),
+            "{history}"
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn checked_run_records_decision_while_child_is_running() {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        let root = assert_fs::TempDir::new().unwrap();
+        let rules = policy::rules::document(&[serde_json::json!({
+            "id": "allow-sleep",
+            "decision": "allow",
+            "conditions": {
+                "domain": "argv",
+                "executable": "/bin/sleep",
+                "arguments": {"kind": "any"}
+            }
+        })])
+        .unwrap()
+        .to_string();
+        let bundle = crate::configuration::Bundle::capture(
+            "schema_version: 1\npacks: []\nrules: rules.yml\n",
+            &[],
+            Some(&rules),
+        )
+        .unwrap();
+        review::mcp::initialize_fixture(root.path(), &bundle);
+
+        let input = crate::cli::Run {
+            context: crate::cli::ReviewContext {
+                project: root.path().to_path_buf(),
+                agent: None,
+                session_id: None,
+                tool_use_id: None,
+            },
+            cwd: None,
+            timeout_ms: 5000,
+            approval_request: None,
+            argv: vec!["/bin/sleep".into(), "60".into()],
+        };
+        let exit = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| execute(&input).unwrap());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let pid = loop {
+                if let Ok(history) = review::history_events(root.path())
+                    && let Some(events) = history["events"].as_array()
+                    && let Some(pid) = events.iter().find_map(|event| {
+                        (event["kind"] == "decision")
+                            .then(|| event["details"]["child_pid"].as_i64())
+                            .flatten()
+                    })
+                {
+                    assert!(
+                        !events.iter().any(|event| event["kind"] == "completion"),
+                        "completion recorded before child exited: {history}"
+                    );
+                    break i32::try_from(pid).expect("child PID");
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "decision was not recorded while child was running"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            kill(Pid::from_raw(pid), Signal::SIGTERM).unwrap();
+            worker.join().unwrap()
+        });
+        assert_eq!(exit, 143);
+        let history = review::history_events(root.path()).unwrap();
+        assert_eq!(history["available"], true, "{history}");
+        assert!(
+            history["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["kind"] == "completion" && event["details"]["signal"] == 15),
+            "{history}"
+        );
+    }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]

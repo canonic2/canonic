@@ -317,9 +317,13 @@ observation was unavailable. The tool's result and its original permission
 decision remain in effect. History inspection must leave the missing outcome
 unknown.
 
-Completion recording retries a busy history lock for a bounded interval so short
-bursts of parallel tool completions can finish recording. Persistent storage,
-permission or lock failures still produce the warning. Use `shield doctor` and
+Shield retries a busy history lock for a short, bounded time when it records a
+tool completion, a checked run or a hook decision for a single operation. A
+hook call that covers several operations tries once, so its decision can be
+missing while the lock is busy. Persistent storage,
+permission or lock failures still produce the completion warning (or, for
+checked runs, `Shield history unavailable; execution disposition is unchanged.`).
+Use `shield doctor` and
 `shield history list` to inspect history availability. When diagnostic recording
 is enabled, `history_failed_busy`, `history_failed_io`, `history_failed_invalid`
 and `history_failed_unavailable` distinguish the failure category without storing

@@ -1380,6 +1380,170 @@ fn native_handoff_refuses_an_allow_from_edited_policy_files() {
     assert!(reason(&current).contains("denied"), "{current}");
 }
 
+fn explicit_claude_shell_fixture() -> (assert_fs::TempDir, review::Context) {
+    let root = assert_fs::TempDir::new().unwrap();
+    let rules = crate::policy::rules::document(&[json!({
+        "id": "acme-read",
+        "decision": "allow",
+        "conditions": {
+            "domain": "argv",
+            "executable": "acme",
+            "arguments": {"kind": "exact", "values": ["read"]}
+        }
+    })])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 2\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let context = review::mcp::initialize_fixture(root.path(), &bundle);
+    fs::create_dir_all(root.path().join(".claude")).unwrap();
+    fs::write(root.path().join(".claude/settings.json"), "{}").unwrap();
+    review::operator::integrations::configure_fixture(
+        root.path(),
+        review::integrations::IntegrationChoice::Agents(
+            review::integrations::IntegrationChoice::bits(&["claude"]).unwrap(),
+        ),
+        review::integrations::DefaultMode::DenyAsks,
+    );
+    (root, context)
+}
+
+fn prepare_explicit_session(root: &Path, session: &str) -> protocol::Prepared {
+    let mut prepared = protocol::Prepared::load(root, &|_| {})
+        .ok()
+        .expect("prepared explicit snapshot");
+    prepared.apply_native_session("claude", session).unwrap();
+    prepared
+}
+
+fn capture_explicit_hook_session(context: &review::Context, session: &str) -> String {
+    let mut bound = context.clone();
+    bound.surface = "hook".into();
+    bound.agent = Some("claude".into());
+    bound.session_id = Some(session.into());
+    review::session_grants::capture_reference(&bound)
+        .unwrap()
+        .expect("captured session reference")
+}
+
+fn explicit_shell_request(
+    root: &Path,
+    project_id: &str,
+    session: &str,
+    id: &str,
+) -> (Vec<u8>, protocol::NativeContext<'static>) {
+    let adapter = find("claude").unwrap();
+    let bytes = serde_json::to_vec(&json!({
+        "protocol_version": 1,
+        "request_id": id,
+        "expected_project_id": project_id,
+        "cwd": root,
+        "operation": {"kind": "shell", "source": "acme read", "dialect": "bash"},
+        "host": {
+            "agent": "claude",
+            "session_id": session,
+            "tool_use_id": id,
+            "event": "PreToolUse",
+            "consumer_id": null
+        },
+        "approval_request_id": null
+    }))
+    .unwrap();
+    let native = protocol::NativeContext {
+        integration: "claude",
+        event: Event::Before,
+        approval: adapter.approval(Event::Before),
+        session_mode: review::session_modes::Mode::Default,
+        context_complete: true,
+        working_files: None,
+    };
+    (bytes, native)
+}
+
+#[test]
+fn parallel_hooks_in_a_new_explicit_session_ignore_reference_capture() {
+    let (root, context) = explicit_claude_shell_fixture();
+    // Simulate two parallel hooks in a brand-new session: hook A prepares its
+    // snapshot before any conversation reference exists, hook B captures the
+    // reference, then hook A completes evaluate_shell and final disposition.
+    let session = "parallel-first-session";
+    let prepared = prepare_explicit_session(root.path(), session);
+    let captured = capture_explicit_hook_session(&context, session);
+    let (bytes, native) =
+        explicit_shell_request(root.path(), &context.project_id, session, "parallel-1");
+    let outcome = protocol::evaluate_native_guarded(
+        root.path(),
+        &bytes,
+        &json!({"command": "acme read"}),
+        native,
+        Some(Ok(prepared)),
+        &|_| {},
+    );
+    assert_eq!(outcome.code, 0, "{}", outcome.receipt);
+    assert_eq!(outcome.receipt["decision"], "allow", "{}", outcome.receipt);
+    assert_eq!(
+        outcome.receipt["code"], "policy-allow",
+        "{}",
+        outcome.receipt
+    );
+    assert_eq!(
+        outcome.receipt["session_context"]["session_ref"], captured,
+        "{}",
+        outcome.receipt
+    );
+    outcome
+        .authority
+        .expect("native authority")
+        .with_current(|| ())
+        .unwrap();
+}
+
+#[test]
+fn evaluate_shell_records_shell_analysis_when_handoff_refuses_policy_changed() {
+    let (root, context) = explicit_claude_shell_fixture();
+    let session = "parallel-mode-change";
+    let prepared = prepare_explicit_session(root.path(), session);
+    let reference = capture_explicit_hook_session(&context, session);
+    review::session_modes::set(
+        &context,
+        &json!({"session_ref": reference, "mode": "deny-asks"}),
+        false,
+    )
+    .unwrap();
+    let (bytes, native) =
+        explicit_shell_request(root.path(), &context.project_id, session, "parallel-2");
+    let (receipt, code) = protocol::evaluate_native(
+        root.path(),
+        &bytes,
+        &json!({"command": "acme read"}),
+        native,
+        Some(prepared),
+        &|_| {},
+    );
+    assert_eq!(code, 2, "{receipt}");
+    assert_eq!(receipt["code"], "policy-changed", "{receipt}");
+    let history = review::history_events(root.path()).unwrap();
+    let refusal = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| {
+            event["kind"] == "decision" && event["provenance"]["tool_use_id"] == "parallel-2"
+        })
+        .expect("recorded refusal");
+    assert_eq!(refusal["details"]["code"], "policy-changed", "{refusal}");
+    assert_eq!(refusal["details"]["decision"], "allow", "{refusal}");
+    assert_eq!(
+        refusal["details"]["evaluation"]["explanation"]["reason"], "matched-policy",
+        "{refusal}"
+    );
+    assert!(refusal["details"].get("missing").is_none(), "{refusal}");
+}
+
 #[test]
 fn native_read_waits_for_project_writer_and_reaches_its_policy_decision() {
     use std::{
