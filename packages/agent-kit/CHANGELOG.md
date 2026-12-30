@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.20.0
+
+- **Breaking:** `ClaudeCode::start` now delivers client system text separately without adding built-in instructions. Use `ClaudeRequest::json_conversation` for the previous prompt and input format, or `ClaudeRequest::from_messages` with `ClaudeOptions`, `SystemPrompt`, `ClaudeDecoder` and `NativeProcess`.
+- Added native launch and runtime controls: `Agent::args`, `Agent::codex_base_instructions`, `Agent::text_limit` and `relay::Launch::text_limit` (with `text_truncated`), custom ACP v1 providers via `runtime::AcpConfig`, bounded raw event observation with `relay::Monitor`, post-restart cleanup via `runtime::recovery::Inventory`, `usage::trace::Collector`, macOS `sandbox::Seatbelt` write and network guards, `worktree`, `registration`, `Probe` exports, and bounded reconnectable terminal replay through `terminal::output::Window`, `terminal::output::History` and `terminal::display::Display`.
+- Added ACP, provider and hosting modules: `acp` (native ACP v1/v2 clients, presets for Grok Build, Kiro, Muse, Fx and OpenCode, terminal hosting and permission/form handling), `copilot`, `cursor`, `dispatch`, `mcp` (tool routing and optional `mcp-webhooks`), `muse`, `pi`, reviewed Node plugins (`plugin`), durable SQLite workflows (`workflow-sqlite`), `codex-mcp`, compressed and SQLite history (`history-zstd`, `history-sqlite`) and T3 workflow helpers (`t3-links`, `t3-attachments`, `t3-inbox`).
+- Added direct inference and Messages gateway translation in `sessions::inference`, `sessions::proxy` and `sessions::sse` across Messages, Chat Completions, Responses and Gemini `generateContent` endpoints, plus `NativeProcess` for custom JSON-lines CLIs.
+- Expanded OpenCode support under `opencode` and optional features `opencode-ai`, `opencode-web`, `opencode-execute`, `opencode-images`, `opencode-search` and `opencode-projects`, covering the native provider SDK bridge, server route and client operations, local compaction and prompt attachments, image resizing, text retrieval, QuickJS tool execution, transcript search and Git project resolution.
+
 ## 0.19.0
 
 - **Breaking:** requires MCP Kit 0.39. The `Request`, `Requests`, and `Response` types in `relay` come from MCP Kit, so applications that also depend on it directly must use 0.39.

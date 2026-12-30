@@ -10,7 +10,7 @@ license-file = "../../../../LICENSE"
 test-support = []
 
 [dependencies]
-canonic-agent-kit = { path = "../../../agent-kit/crates/agent-kit", version = "0.19.0" }
+canonic-agent-kit = { path = "../../../agent-kit/crates/agent-kit", version = "0.20.0" }
 canonic-hub-configuration = { path = "../hub-configuration" }
 canonic-hub-foundation = { path = "../hub-foundation" }
 serde = { version = "1.0", features = ["derive"] }
