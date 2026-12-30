@@ -681,6 +681,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `setting-parts-v1` | Literal parts of string/choice settings selected with `split`. |
 | `setting-prefixes-v1` | A `prefix` text selector joined from literal text and string/choice settings. |
 | `setting-exact-parts-v1` | An `exact` text selector joined from literal text and string/choice settings, matching only the whole joined text. |
+| `setting-regex-parts-v1` | A `regex` text selector containing literal setting values. Each list item is an alternative. |
 | `setting-list-branches-v1` | A precondition `requires_any` branch that splits a list setting or uses it as a prefix part, repeated once per item. |
 | `preconditions-v1` | Pack preconditions. |
 | `directory-options-v1` | Directory option declarations. |

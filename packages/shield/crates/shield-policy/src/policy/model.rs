@@ -305,6 +305,9 @@ impl PackDocument {
         if features.selectors.exact_parts {
             extra.insert("setting-exact-parts-v1".to_owned());
         }
+        if features.selectors.regex_parts {
+            extra.insert("setting-regex-parts-v1".to_owned());
+        }
         if features.selectors.list_branches {
             extra.insert("setting-list-branches-v1".to_owned());
         }

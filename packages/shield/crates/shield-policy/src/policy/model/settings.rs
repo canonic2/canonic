@@ -912,6 +912,8 @@ pub(crate) struct Usage {
     pub(crate) prefixes: bool,
     /// An `exact` text assembled from literal and setting parts (`setting-exact-parts-v1`).
     pub(crate) exact_parts: bool,
+    /// A `regex` assembled from fragments and escaped setting values (`setting-regex-parts-v1`).
+    pub(crate) regex_parts: bool,
     /// A `requires_any` branch repeated per list item (`setting-list-branches-v1`).
     pub(crate) list_branches: bool,
 }
@@ -921,6 +923,7 @@ impl std::ops::BitOrAssign for Usage {
         self.parts |= other.parts;
         self.prefixes |= other.prefixes;
         self.exact_parts |= other.exact_parts;
+        self.regex_parts |= other.regex_parts;
         self.list_branches |= other.list_branches;
     }
 }
@@ -936,9 +939,25 @@ fn joined_parts(value: &mut Value) -> Option<(&'static str, &mut Vec<Value>)> {
     Some((kind, value.get_mut(kind)?.as_array_mut()?))
 }
 
-/// Join literal parts and resolved string/choice references into one literal
-/// prefix or exact text. Unset references stay in place so the entry becomes
-/// inactive.
+/// A reference is one atom even beside a quantifier. Disable extended mode
+/// within it so spaces in the setting remain significant.
+fn regex_atom(selector: &Value) -> Result<String, Error> {
+    let items = selector
+        .get("one_of")
+        .and_then(Value::as_array)
+        .map_or_else(|| std::slice::from_ref(selector), Vec::as_slice);
+    let alternatives = items
+        .iter()
+        .map(|item| item.as_str().map(regex_syntax::escape))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(Error::Contract(
+            "regex parts need text settings or lists of text",
+        ))?;
+    Ok(format!("(?-x:{})", alternatives.join("|")))
+}
+
+/// Join selector parts before ordinary pattern validation and compilation.
+/// Unset references stay in place so the entry becomes inactive.
 fn substitute_joined(
     value: &mut Value,
     domain: &str,
@@ -952,14 +971,14 @@ fn substitute_joined(
     let mut usage = Usage {
         prefixes: kind == "prefix",
         exact_parts: kind == "exact",
+        regex_parts: kind == "regex",
         ..Usage::default()
     };
     if parts.is_empty() || parts.len() > MAX_PREFIX_PARTS {
-        return Err(Error::Contract("prefix and exact parts list 1-16 parts"));
+        return Err(Error::Contract("joined selectors list 1-16 parts"));
     }
-    // Exact parts have already been recognized by their setting reference.
-    if kind == "prefix" && !parts.iter().any(|part| reference(part).is_some()) {
-        return Err(Error::Contract("prefix parts need a setting reference"));
+    if !parts.iter().any(|part| reference(part).is_some()) {
+        return Err(Error::Contract("joined selectors need a setting reference"));
     }
     let mut pending = false;
     for part in parts.iter_mut() {
@@ -968,10 +987,13 @@ fn substitute_joined(
         }
         let Some(name) = reference(part).map(str::to_owned) else {
             return Err(Error::Contract(
-                "prefix and exact parts are literal text or setting references",
+                "selector parts are text or setting references",
             ));
         };
         usage.parts |= substitute(part, domain, resolve, unset, sample)?.parts;
+        if usage.regex_parts && !unset.contains(&name) {
+            *part = Value::String(regex_atom(part)?);
+        }
         if part.is_string() {
             continue;
         }
@@ -986,6 +1008,11 @@ fn substitute_joined(
     let joined: String = parts.iter().filter_map(Value::as_str).collect();
     selectors::literal(&joined, true)?;
     *value = json!({ kind: joined });
+    if usage.regex_parts && sample {
+        // Preparation compiles bound expressions; without this, a malformed one
+        // would pass source validation while its settings are unset.
+        patterns::Store::default().collect(value, "argv")?;
+    }
     Ok(Some(usage))
 }
 
@@ -1087,13 +1114,15 @@ pub(crate) fn references(value: &Value, domain: &str, names: &mut BTreeSet<Strin
     });
 }
 
-/// `{prefix: [PART, ...]}` or `{exact: [PART, ...]}`: a text selector whose
-/// operand lists parts, with its kind. A typed `exact` value, such as an MCP
-/// field's literal array, is parts only when it references a setting.
+/// A `prefix`, `exact` or `regex` text selector whose operand lists parts, with
+/// its kind. A typed `exact` value, such as an MCP field's literal array, is
+/// parts only when it references a setting.
 fn joined_operand(node: &Value) -> Option<(&'static str, &Vec<Value>)> {
     let fields = node.as_object().filter(|fields| fields.len() == 1)?;
-    if let Some(parts) = fields.get("prefix").and_then(Value::as_array) {
-        return Some(("prefix", parts));
+    for kind in ["prefix", "regex"] {
+        if let Some(parts) = fields.get(kind).and_then(Value::as_array) {
+            return Some((kind, parts));
+        }
     }
     fields
         .get("exact")
@@ -1102,8 +1131,8 @@ fn joined_operand(node: &Value) -> Option<(&'static str, &Vec<Value>)> {
         .map(|parts| ("exact", parts))
 }
 
-/// Names a tree projects through a `split` or as a joined `prefix` part: the
-/// references that need one text value, so a list must bind per item.
+/// Names a tree projects through a `split` or as a joined `prefix` or `exact`
+/// part: the references that need one text value, so a list must bind per item.
 pub(crate) fn projections(value: &Value, domain: &str, names: &mut BTreeSet<String>) {
     walk(value, domain, &mut |node| {
         if let Some(name) = reference(node) {
@@ -1112,11 +1141,19 @@ pub(crate) fn projections(value: &Value, domain: &str, names: &mut BTreeSet<Stri
             }
             return true;
         }
-        let parts = joined_operand(node).map(|(_, parts)| parts);
-        if let Some(parts) = parts {
-            names.extend(parts.iter().filter_map(reference).map(str::to_owned));
-        }
-        parts.is_some()
+        let Some((kind, parts)) = joined_operand(node) else {
+            return false;
+        };
+        // A regex can match different list items at different positions
+        // in one argument. Only explicit projections need per-item branches.
+        names.extend(
+            parts
+                .iter()
+                .filter(|part| kind != "regex" || part.get("split").is_some())
+                .filter_map(reference)
+                .map(str::to_owned),
+        );
+        true
     });
 }
 

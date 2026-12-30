@@ -273,6 +273,63 @@ fn setting_exact_parts_match_only_the_joined_text() {
 }
 
 #[test]
+fn setting_regex_parts_match_literal_alternatives_at_each_occurrence() {
+    let selector = json!({"regex":["(?x)(?:item=",{"setting":"items"},";)+"]});
+    let source = document(
+        &[
+            "structured-rules-v1",
+            "argument-rules-v1",
+            "settings-v1",
+            "setting-regex-parts-v1",
+            "regex-v1",
+            "preconditions-v1",
+        ],
+        json!({"items":{"type":"list","items":{"type":"string"},"description":"Allowed items"}}),
+        json!([rule(
+            "inspect",
+            json!("acme"),
+            json!({"kind":"any"}),
+            "allow"
+        )]),
+        json!([{"id":"scope","conditions":argv("acme",json!({"kind":"any"})),
+            "requires_any":[{"arguments":{"kind":"sequence","prefix":[selector],"rest":{"kind":"none"}}}],
+            "on_unmet":{"decision":"ask"}}]),
+    );
+    let items = bound(json!({"items":["a.b", "x|.*", "two words", ")|.*("]}));
+    let pack = Pack::from_yaml_bound(&source, &items, true).unwrap();
+    let valid = "item=a.b;item=x|.*;item=two words;item=)|.*(;";
+    assert_eq!(decide(&pack, &["acme", valid]), Decision::Allow);
+    for arg in ["item=axb;", "item=a.b;item=x;", "item=twowords;", "any"] {
+        assert_eq!(decide(&pack, &["acme", arg]), Decision::Ask, "{arg}");
+    }
+    let mut invalid: Value = serde_json::from_str(&source).unwrap();
+    invalid["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|cap| cap != "setting-regex-parts-v1");
+    assert!(Pack::from_yaml(&invalid.to_string()).is_err());
+    let mut invalid: Value = serde_json::from_str(&source).unwrap();
+    let path = "/preconditions/0/requires_any/0/arguments/prefix/0/regex";
+    for parts in [
+        json!(["(" , {"setting":"items"}]),
+        json!([".*"]),
+        json!([{"setting":"items"}, 1]),
+    ] {
+        *invalid.pointer_mut(path).unwrap() = parts;
+        assert!(Pack::from_yaml(&invalid.to_string()).is_err());
+    }
+    // Escaping doubles each dot, so the ninth valid item passes 4,096 bytes.
+    let dotted = |count: usize| {
+        let items: Vec<_> = (0..count)
+            .map(|index| format!("{}{index}", ".".repeat(250)))
+            .collect();
+        Pack::from_yaml_bound(&source, &bound(json!({ "items": items })), true)
+    };
+    assert!(dotted(8).is_ok());
+    assert!(dotted(9).is_err());
+}
+
+#[test]
 fn typed_field_literals_keep_objects_that_look_like_settings() {
     // A field's `exact` value is a typed JSON literal, alone or under `not`:
     // an array holding `{setting: …}` is matched as written, never joined, and

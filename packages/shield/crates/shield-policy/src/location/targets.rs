@@ -331,13 +331,54 @@ struct ReadOperands<'a> {
     descendants: Option<Descendants>,
 }
 
+// Optional values of --color, --classify and --hyperlink are attached only.
+// Never skip a separate word unless the option takes a required value.
+const LS_FLAGS: &str = "all almost-all author escape ignore-backups directory dired \
+    file-type group-directories-first no-group human-readable si inode literal \
+    numeric-uid-gid quote-name hide-control-chars show-control-chars reverse recursive \
+    size full-time zero context help version dereference dereference-command-line \
+    dereference-command-line-symlink-to-dir";
+const LS_VALUES: &str = "block-size format hide ignore indicator-style quoting-style \
+    sort tabsize time time-style width";
+const LS_OPTIONAL: &str = "classify color hyperlink";
+
+/// Effects of `ls` options, which accumulate in any order.
+#[derive(Default)]
+struct Listing {
+    recursive: bool,
+    hidden: bool,
+    follow_links: bool,
+}
+
+impl Listing {
+    /// Apply a long option, moving `position` onto a separate value. Returns
+    /// whether the option is modeled.
+    fn long(&mut self, option: &str, position: &mut usize, len: usize, late: bool) -> bool {
+        let (name, value) = option
+            .split_once('=')
+            .map_or((option, None), |(name, value)| (name, Some(value)));
+        self.recursive |= name == "recursive";
+        self.hidden |= matches!(name, "all" | "almost-all");
+        self.follow_links |= name == "dereference";
+        if value.is_some() {
+            return listed(LS_VALUES, name) || listed(LS_OPTIONAL, name);
+        }
+        if listed(LS_VALUES, name) {
+            // With POSIXLY_CORRECT a late value can be a path instead.
+            *position += 1;
+            return !late && *position < len;
+        }
+        listed(LS_FLAGS, name) || listed(LS_OPTIONAL, name)
+    }
+}
+
 /// `cwd` is `None` when no host path can be observed, as for container reads.
 fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) -> ReadOperands<'a> {
     let (flags, takes_count) = match leaf {
         "cat" => ("benstuvET", false),
         "head" | "tail" => ("qv", true),
         "wc" => ("clmw", false),
-        "ls" => ("aAdDFhilmnpqrRsStT1", false),
+        "ls" => ("aAbBcCdDeEfFgGhHiIklLmnopPqQrRsStTuUvVwWxXZ1@%", false),
         _ => ("", false),
     };
     // GNU readers move options written after operands to the front; BSD and
@@ -347,17 +388,22 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
     // folder named `-l` on macOS.
     let mut operands = Vec::new();
     let mut seen_operand = false;
-    let (mut recursive, mut hidden) = (false, false);
+    let mut listing = Listing::default();
+    let mut implicit_cwd = false;
     let mut options = true;
     let mut complete = true;
     let mut position = 0;
-    let mut gnu_tab_width = false;
     while position < arguments.len() {
         let argument = &arguments[position];
         let late = seen_operand && options && argument.starts_with('-') && argument != "-";
         complete &= !(late && names_a_path(cwd, argument));
         if options && argument == "--" {
             options = false;
+        } else if options
+            && leaf == "ls"
+            && let Some(long) = argument.strip_prefix("--")
+        {
+            complete &= listing.long(long, &mut position, arguments.len(), late);
         } else if position == 0
             && takes_count
             && argument.len() > 1
@@ -392,8 +438,9 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
                 // `-d` stops Apple's ls from recursing in either order, but GNU's
                 // ordering is unverified, so `-dR` stays a recursive read: it
                 // can only deny more than ls reads, never less.
-                recursive |= flag == b'R';
-                hidden |= b"aA".contains(&flag);
+                listing.recursive |= flag == b'R';
+                listing.hidden |= b"aAf".contains(&flag);
+                listing.follow_links |= flag == b'L';
             }
             // BSD `-D FORMAT` changes time output: the first `D` in a word
             // takes the rest of the word, or else the next word, as its
@@ -414,15 +461,15 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
                     _ => complete = false,
                 }
             }
-            // GNU `-T COLS` takes the next word as a tab size when the word's
-            // first `T` ends it, while BSD `-T` takes none. Keep BSD's reading
-            // of that word and add GNU's cwd listing, which follows when the
-            // tab size was its only apparent operand.
+            // GNU takes a value for -T, -I and -w. Keep BSD's reading of
+            // that word as an operand and GNU's possible cwd listing. If
+            // the value could be another option the readings can diverge.
             if leaf == "ls"
-                && argument.find('T') == Some(argument.len() - 1)
-                && position + 1 < arguments.len()
+                && argument.find(['T', 'I', 'w']) == Some(argument.len() - 1)
+                && let Some(next) = arguments.get(position + 1)
             {
-                gnu_tab_width = true;
+                complete &= !argument.ends_with('I') || !next.starts_with('-');
+                implicit_cwd = true;
             }
         } else {
             seen_operand = true;
@@ -432,13 +479,15 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
         }
         position += 1;
     }
-    if leaf == "ls" && (operands.is_empty() || gnu_tab_width) && !operands.contains(&".") {
+    if leaf == "ls" && (operands.is_empty() || implicit_cwd) && !operands.contains(&".") {
         operands.push(".");
     }
     ReadOperands {
         operands,
-        complete,
-        descendants: recursive.then(|| listing_descendants(hidden, superuser_lists_hidden())),
+        complete: complete && !(listing.recursive && listing.follow_links),
+        descendants: listing
+            .recursive
+            .then(|| listing_descendants(listing.hidden, superuser_lists_hidden())),
     }
 }
 
@@ -454,7 +503,7 @@ fn listing_descendants(hidden: bool, superuser_lists_hidden: bool) -> Descendant
 }
 
 /// BSD and macOS `ls` set `-A` automatically for the superuser (`-I` turns it
-/// off and stays unmodeled here). GNU `ls` does not, so Linux keeps plain `-R`
+/// off, so including hidden names is conservative). GNU `ls` keeps plain `-R`
 /// limited to visible names for root as well.
 fn superuser_lists_hidden() -> bool {
     // Apple's ls tests the real UID: `getuid() == 0 && !f_noautodot`.
@@ -465,6 +514,42 @@ fn superuser_lists_hidden() -> bool {
     #[cfg(not(all(unix, not(target_os = "linux"))))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ls_options_preserve_paths_and_recursive_scope() {
+    let owned = |words: &[&str]| words.iter().map(|&w| w.to_owned()).collect::<Vec<_>>();
+    let check = |words: &[&str], expected: &[&str], descendants: Option<Descendants>| {
+        let args = owned(words);
+        let read = read_operands("ls", &args, None);
+        assert!(read.complete, "{words:?}");
+        assert_eq!(read.operands, expected, "{words:?}");
+        assert!(read.descendants == descendants, "{words:?}");
+    };
+    check(&["--time-style=long-iso", "--zero", "src"], &["src"], None);
+    check(&["--color", "/outside", "src"], &["/outside", "src"], None);
+    check(&["--sort", "size", "--color=auto"], &["."], None);
+    check(&["--", "--recursive"], &["--recursive"], None);
+    check(
+        &["--recursive", "--all", "src"],
+        &["src"],
+        Some(Descendants::Present),
+    );
+    check(&["-fR"], &["."], Some(Descendants::Present));
+    for words in [
+        &["--recursive", "-L"][..],
+        &["--dereference", "-R"],
+        &["--unknown"],
+        &["--sort"],
+        &["src", "--ignore", "/outside"],
+        &["-I", "--", "-R"],
+    ] {
+        assert!(
+            !read_operands("ls", &owned(words), None).complete,
+            "{words:?}"
+        );
     }
 }
 

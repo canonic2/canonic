@@ -380,13 +380,18 @@ An Allow must cover all affected resource actions. Fixed native rm/rmdir/cp/mv
 forms and typed file operations account for source and effective destination
 paths. Bounded native `cat`, `head`, `tail`, `wc` and `ls` forms model
 read operands; unsupported options and helpers retain incomplete coverage. Bare
-`ls` reads cwd; `-` is stdin for the other four commands. `ls -R` reads each
-operand's visible descendants, or every existing descendant with `-a` or `-A`
-and, on macOS and BSD, for the superuser. An excluded path the listing can
-reach blocks it. The BSD options `-T` and `-D FORMAT` only change time output.
+`ls` reads the current directory. The other four commands use `-` for stdin.
+GNU listing options such as `--time-style=long-iso`, `--sort=size` and
+`--zero` leave path checks in place. An optional value, as in `--color=auto`,
+must be attached. Shield treats the next word after `--color` as a path.
+`ls -R` and `ls --recursive` read each operand's visible descendants. With
+`-a`, `-A`, `-f`, `--all`, `--almost-all` or a macOS or BSD superuser, the
+check covers hidden entries too. An excluded path the listing can reach
+blocks it. Shield cannot verify recursive walks with `-L` or `--dereference`.
+The BSD options `-T` and `-D FORMAT` only change time output.
 GNU `ls -T COLS` takes the next word as its tab size when the first `T` ends
 the option word. Shield keeps BSD's interpretation of that word and also checks
-the current folder for GNU's default listing.
+the current folder for GNU's default listing. `-w` and `-I` work the same way.
 The first `D` in a BSD option word takes the remaining characters as its format,
 or the next word if `D` is last. GNU `ls -D` takes no value, so Shield checks
 attached letters as flags, including `R` in `-lDR`. A separate format leaves
@@ -1588,7 +1593,25 @@ parts the same way and matches only the whole text, so
 `{exact: [repos/, {setting: repository}]}` matches `repos/acme/web` and nothing
 longer. An `exact` list without a setting reference stays a literal value. A part list holds 1–16 parts and at least one reference; an
 unset reference leaves the entry inactive. Booleans and paths cannot be parts;
-lists can inside a precondition's `requires_any`, described next.
+lists can inside a precondition's `requires_any`
+([several values](#several-values-in-one-check)).
+
+### Literal values in a regular expression
+
+With `setting-regex-parts-v1`, `settings-v1` and `regex-v1`, a pack can
+match a setting inside a longer argument. For example, to check each name
+in a comma-separated list of repositories, use this text selector.
+
+```yaml
+regex: ['(?:repo:', {setting: repository}, '(?:,|$))+']
+```
+
+Shield treats the strings in the part list as regular expressions and
+escapes the setting values. A dot in a repository name matches a literal
+dot. Each occurrence can match any item of a list, so a request can name
+two different listed repositories. Put each reference where a complete
+group belongs. The assembled expression must fit in 4,096 UTF-8 bytes.
+An unset reference makes the entry inactive.
 
 ### Values that ignore letter case
 
