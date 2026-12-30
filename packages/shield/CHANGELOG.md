@@ -1,5 +1,24 @@
 # Shield changelog
 
+## 0.97.0
+
+### CLI and setup
+
+- Update Shield in place with `shield update` (`shield update --check` to inspect first), which checks for the latest stable release, verifies the download with the installer's pinned key, preserves installation receipts and supports plain and JSON output. See [Update Shield](docs/installation.md#update-shield).
+- Show a non-blocking advisory in `shield status` and `shield doctor` when Antigravity hooks are installed and personal settings still allow `auto` mode or omit the terminal sandbox. Offer the Antigravity CLI startup choice across interactive `shield setup`, `shield init` and `shield mcp setup` (including `--repair` and `--pending review`) while preserving `toolPermission: "proceed-in-sandbox"`. See [Start Antigravity with plain agy](docs/google-agents.md#start-antigravity-with-plain-agy).
+- Start approval prompts and refusals with `Shield:` without the version number across all agents, matching the refusal code and troubleshooting guides.
+
+### Agent hooks
+
+- Model GNU `ls` long and short options (such as `--time-style=long-iso`, `--sort=size` and `--zero`), treat a separate word after `--color` as a path, and apply recursion and hidden-entry checks to `--recursive`, `--all`, `--almost-all` and `-f` while leaving symlink-following recursive walks unverified.
+- Preserve working-folder, wildcard, missing-target and `argument_paths` file evidence across read-only and check-only commands (`date` and `hostname` without setting values, `uptime`, `sleep`, `whoami`, `id`, `uname`, `[` / `test`, metadata-only `ps`, `rustfmt --check`, read-only `git grep` and read-only `gate` forms) and across disjoint literal output redirections for non-interpreter commands, and name the earlier command or pipeline stage when evidence is lost.
+- Keep one-time hook retries within reviewed permissions: require an exact match for blocked Codex callbacks, explain late sandbox escalations, leave unreviewed sandbox prompts to Codex when both callbacks omit the option, and route hook approvals to the right project.
+- Prevent parallel hooks in a new explicit-access session from failing revalidation with `policy-changed`, preserve evaluated shell analysis when handoff revalidation fails, and wait on the history lock concurrently while supervising checked runs so short history reads do not drop decisions or delay interrupts or timeouts.
+
+### Policy rules
+
+- Combine regular expression fragments and escaped setting references in a `regex` text selector with `setting-regex-parts-v1`, expanding list settings as alternatives at each occurrence and validating the assembled expression when the pack is loaded. See [Literal values in a regular expression](docs/policy-rules.md#literal-values-in-a-regular-expression).
+
 ## 0.96.0
 
 ### Setup

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.97.0
+
+- Update Hub in place with `hub update`, which checks for the latest stable release, verifies its checksum and signature against the pinned release key, and preserves installation receipts. Use `hub update --check` (with optional `--json`) to check without installing.
+- When removing several workspaces with `hub workspace remove` or `workspace_remove`, Hub checks them in parallel, skips blocked or missing workspaces while removing the eligible ones, and reports results in input order (under `workspaces` and `skipped` in `--json`). Separate ready Gate worktrees are also checked and removed in parallel instead of queueing behind busy ones.
+- Speed up Gate workspace removal by reusing the latest live preview before confirmed removal, planning repository branches in parallel with fewer Git calls, and backing off deletion polling.
+- Relayed `agent_run` turns now support Claude Code `AskUserQuestion` prompts and Antigravity questions (including withdrawn questions), report Codex `async_questions` and `mcp_startup_failures` (with `needs_sign_in`), and explain early Claude Code exits from usage limits (with `usage_reset_ms`) or root permission-bypass refusals. Traces also record Codex child-agent outcomes when native history reports how a child ended.
+- Ordinary Git checkouts now catch branch-namespace conflicts (such as `feature` and `feature/login`) before fetching, retry an interrupted remote read once within its deadline, and refuse removal with `checkout_in_progress` (even with `--discard-changes`) while a Git operation or write lock remains in progress.
+- Process recovery leaves generations owned by another active controller untouched (`controller_active`), and `hub doctor --json` reports `cli_status` (`detected`, `missing`, `not_executable`, `unverified`, or `no_command`) for each known coding agent.
+
 ## 0.96.0
 
 - Breaking change: hosted Hub Proxy connectors now require a customer controlled HTTPS hostname, a local certificate and key, and one explicitly selected service. The foreground Unix CLI terminates sender TLS in the local Hub process. Hosted MCP connector setup asks the user to use this CLI. Existing hosted proxy connections need migration and a matching edge deployment before use.

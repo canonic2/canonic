@@ -1,5 +1,11 @@
 # Testrun changelog
 
+## 0.32.0
+
+### Updates
+
+- Update an existing Testrun installation and its bundled resources with `testrun update`, or check for a newer stable release without changing files using `testrun update --check`. Updates verify the archive checksum and pinned ML-DSA-65 release signature, show progress in interactive terminals, and support `--json` output.
+
 ## 0.31.0
 
 ### Guided setup
