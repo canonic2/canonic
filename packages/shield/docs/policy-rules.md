@@ -1145,11 +1145,20 @@ command that reads code from its input, such as an interactive interpreter
 Pipeline stages run at the same time, so one stage can change files while another
 starts. A rule that checks files, like the `project-tools` example above, works
 as a stage when Shield knows that every other stage only reads, as in
-`node tools/check.mjs | head -50`. Beside a stage that may change files, such as
-`tee report.txt` or a program Shield doesn't know, the rule asks, and the message
-names that stage when it can. Run the command on its own instead. A rule
-without file checks, like one that lists `tools/check.mjs` as an exact argument,
-works beside any stage your rules allow.
+`node tools/check.mjs | head -50`. Read-only, print-only and check-only commands
+such as `date` (without setting the clock), `uptime`, `sleep`, `whoami`, `id`,
+`hostname` (without setting it), `uname`, `[` / `test`, metadata-only `ps`,
+`rustfmt --check`, `git grep` and read-only `gate` commands also preserve file
+evidence for later commands. A literal output redirection to a file provably
+disjoint from a command's checked existing input files preserves `argument_paths`
+file checks for non-interpreter commands (for example `rustfmt --check
+src/main.rs > target/format.log`); script interpreters keep requiring review
+because a script can import files written earlier in the same request. Beside or
+after a command that may change files, such as `tee report.txt` or a program
+Shield doesn't know, the rule asks, and the message names that command or stage
+when it can. Run the command on its own instead. A rule without file checks,
+like one that lists `tools/check.mjs` as an exact argument, works beside any
+stage your rules allow.
 
 Trust applies to a literal invocation without redirections, assignments,
 wrappers or substitutions of its own. A file wildcard counts as the files it

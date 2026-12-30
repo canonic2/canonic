@@ -17,6 +17,63 @@ pub(super) enum BraceExpansion {
     Unknown,
 }
 
+/// Why an earlier `cd` left the working directory unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UnresolvedCd {
+    /// The earlier command or pipeline stage whose possible link/folder
+    /// mutation prevented `cd` from resolving, when known.
+    pub(crate) blocker: Option<crate::location::FileChangeCause>,
+}
+
+/// Bounded set of canonical destinations written by verified literal output
+/// redirections, or unknown once any unverified write or limit is reached.
+#[derive(Clone, Default)]
+pub(super) struct Writes {
+    unknown: bool,
+    paths: BTreeSet<PathBuf>,
+}
+
+impl Writes {
+    const LIMIT: usize = 32;
+
+    pub(super) fn is_unknown(&self) -> bool {
+        self.unknown
+    }
+
+    pub(super) fn known(&self) -> Option<&BTreeSet<PathBuf>> {
+        (!self.unknown).then_some(&self.paths)
+    }
+
+    pub(super) fn insert(&mut self, path: PathBuf) {
+        if self.unknown {
+            return;
+        }
+        self.paths.insert(path);
+        if self.paths.len() > Self::LIMIT {
+            self.forget();
+        }
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.unknown = true;
+        self.paths.clear();
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        if other.unknown {
+            self.forget();
+            return;
+        }
+        if self.unknown {
+            return;
+        }
+        self.paths.extend(other.paths.iter().cloned());
+        if self.paths.len() > Self::LIMIT {
+            self.forget();
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -26,8 +83,9 @@ pub(super) struct State {
     pub(super) stopped: bool,
     pub(super) brace_expansion: BraceExpansion,
     pub(super) cwd_unknown: bool,
-    /// Every path that made `cwd_unknown` true came from an unresolved `cd`.
-    pub(super) cwd_unknown_from_cd: bool,
+    /// Present when every path that made `cwd_unknown` true came from an
+    /// unresolved `cd`.
+    pub(super) unresolved_cd: Option<UnresolvedCd>,
     pub(super) cwd_paths: Vec<super::cwd::Directory>,
     pub(super) cwd_success: Option<super::cwd::Set>,
     pub(super) cwd_failure: Option<super::cwd::Set>,
@@ -35,20 +93,24 @@ pub(super) struct State {
     /// A mutation may have linked, renamed or removed a path. A literal `mkdir`
     /// or an opened output adds only real directories and files.
     pub(super) links_changed: bool,
+    /// What first made `links_changed` true, when known.
+    pub(super) links_cause: Option<crate::location::FileChangeCause>,
     /// A change behind `filesystem_unknown` may have added, renamed or removed
     /// names other than those in `created`.
     pub(super) names_unknown: bool,
     /// Resolved files that opening a literal output may have created.
     pub(super) created: BTreeSet<PathBuf>,
+    /// Canonical destinations of verified literal output redirections, or
+    /// unknown once another write occurred.
+    pub(super) writes: Writes,
     /// A literal `mkdir` ran, so a missing `cd` target may exist by then.
     pub(super) directories_created: bool,
     /// Every mutation behind `filesystem_unknown` was a literal sed edit in
     /// place that creates nothing: it only renames regular files over names
     /// that exist, so no absent name appears.
     pub(super) edits_only: bool,
-    /// The program in another stage of this pipeline whose possible file
-    /// changes first made `filesystem_unknown` true here.
-    pub(super) changing_stage: Option<String>,
+    /// What first made `filesystem_unknown` true here.
+    pub(super) file_change_cause: Option<crate::location::FileChangeCause>,
     pub(super) environment_unknown: bool,
     pub(super) functions: BTreeMap<String, Vec<FunctionBinding>>,
     pub(super) defined_functions: BTreeSet<String>,
@@ -120,7 +182,11 @@ impl State {
     /// Mark the working directory unknown; keep `cd` attribution only when no
     /// other source already made or now makes the folder unknown.
     pub(super) fn unknown_cwd(&mut self, from_cd: bool) {
-        self.cwd_unknown_from_cd = from_cd && (!self.cwd_unknown || self.cwd_unknown_from_cd);
+        if !from_cd {
+            self.unresolved_cd = None;
+        } else if !self.cwd_unknown {
+            self.unresolved_cd = Some(UnresolvedCd::default());
+        }
         self.cwd_unknown = true;
     }
 
@@ -143,11 +209,8 @@ impl State {
         self.set_directories(directories);
         self.cwd_success = Some(success);
         self.cwd_failure = Some(failure);
-        self.links_changed |= other.links_changed;
-        self.names_unknown |= other.names_unknown;
-        self.created.extend(other.created.iter().cloned());
+        self.merge_filesystem_effects(other);
         self.assigned.extend(other.assigned.iter().cloned());
-        self.directories_created |= other.directories_created;
         self.edits_only = (self.edits_only || !self.filesystem_unknown)
             && (other.edits_only || !other.filesystem_unknown);
         self.filesystem_unknown |= other.filesystem_unknown;
@@ -330,7 +393,7 @@ fn apply_state_effect(executable: &str, arguments: Option<&[String]>, state: &mu
 /// after every step of the earlier one, so their effects apply up front.
 pub(super) fn taint(node: &Node, state: &mut State) {
     if may_change_files(node, state) {
-        state.filesystem_mutation();
+        state.filesystem_mutation_by(changing_command(node));
     }
     bindings_effect(node, state);
 }
@@ -356,6 +419,30 @@ pub(super) fn changing_stage(node: &Node) -> Option<&str> {
             .find(|word| !assignment(&word.raw))?
             .literal
             .as_deref(),
+        _ => None,
+    }
+}
+
+/// The literal name of the first simple command in `node` that may change files.
+pub(super) fn changing_command(node: &Node) -> Option<&str> {
+    match node {
+        Node::Command { .. } => changing_stage(node),
+        Node::Sequence { children } => children.iter().find_map(changing_command),
+        Node::Binary { left, right, .. } => {
+            changing_command(left).or_else(|| changing_command(right))
+        }
+        Node::Group { body, .. }
+        | Node::Background { body }
+        | Node::Decorated { body, .. }
+        | Node::Redirected { body, .. }
+        | Node::For { body, .. }
+        | Node::ArithmeticLoop { body, .. } => changing_command(body),
+        Node::Conditional { condition, yes, no } => changing_command(condition)
+            .or_else(|| changing_command(yes))
+            .or_else(|| no.as_deref().and_then(changing_command)),
+        Node::Loop {
+            condition, body, ..
+        } => changing_command(condition).or_else(|| changing_command(body)),
         _ => None,
     }
 }

@@ -20,6 +20,73 @@ pub enum FileSearch {
     NamesOnly,
 }
 
+/// What first made filesystem observations uncertain in a shell request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileChangeCause {
+    /// Another stage of the same pipeline.
+    PipelineStage(String),
+    /// An earlier command in the request.
+    EarlierCommand(String),
+    /// Only literal output redirections in the request.
+    OutputRedirection,
+    /// A broader file mutation with no single named program (for example an
+    /// opaque or unresolved command), which prevents later steps from being
+    /// blamed instead.
+    Unknown,
+}
+
+impl FileChangeCause {
+    /// The executable name when a diagnostic message can safely show it.
+    #[must_use]
+    pub fn program(&self) -> Option<&str> {
+        match self {
+            Self::PipelineStage(name) | Self::EarlierCommand(name) => {
+                crate::agent_message::program_name(name)
+            }
+            Self::OutputRedirection | Self::Unknown => None,
+        }
+    }
+
+    /// The clause naming this cause in a diagnostic sentence, or `None` when
+    /// no specific program or redirection can be named safely.
+    #[must_use]
+    pub fn subject(&self) -> Option<String> {
+        match self {
+            Self::PipelineStage(name) => crate::agent_message::program_name(name)
+                .map(|stage| format!("the `{stage}` stage of its pipeline")),
+            Self::EarlierCommand(name) => crate::agent_message::program_name(name)
+                .map(|command| format!("an earlier `{command}` in this request")),
+            Self::OutputRedirection => Some("an output redirection in this request".to_owned()),
+            Self::Unknown => None,
+        }
+    }
+
+    /// Convert a concurrent pipeline cause into an earlier-command cause once
+    /// the pipeline itself has finished.
+    #[must_use]
+    pub fn finished(self) -> Self {
+        match self {
+            Self::PipelineStage(name) => Self::EarlierCommand(name),
+            other => other,
+        }
+    }
+
+    /// Record the first cause in `slot`, letting a command, pipeline stage or
+    /// unnamed broader mutation supersede an earlier output-redirection-only
+    /// cause. Once an unnamed mutation is recorded, later steps do not replace
+    /// it.
+    pub fn record(slot: &mut Option<Self>, cause: Self) {
+        match (&*slot, &cause) {
+            (None, _)
+            | (
+                Some(Self::OutputRedirection),
+                Self::EarlierCommand(_) | Self::PipelineStage(_) | Self::Unknown,
+            ) => *slot = Some(cause),
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -56,6 +123,12 @@ pub struct WorkingFiles {
     pub sole_operation: bool,
     /// An earlier or concurrent shell operation may create or redirect inputs.
     pub filesystem_unknown: bool,
+    /// When `filesystem_unknown` is true, `Some` means every file change so
+    /// far was a verified literal output redirection to one of these canonical
+    /// destinations; `None` means unknown writes may have occurred.
+    pub written_files: Option<Vec<PathBuf>>,
+    /// What first made `filesystem_unknown` true, for actionable diagnostics.
+    pub file_change_cause: Option<FileChangeCause>,
     /// Every operation behind `filesystem_unknown` was a sed edit in place
     /// that creates nothing, so a name observed absent is still absent.
     pub absences_hold: bool,

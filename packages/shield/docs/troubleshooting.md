@@ -390,17 +390,22 @@ links, and the command reports the missing path. For example,
 when that file is absent. The same checks apply to missing `rg` pattern files
 (`-f`) and `--ignore-file` paths. Missing paths outside permitted roots or under
 exclusions still fail policy. A missing recursive search directory is also
-checked against excluded subtrees it could cover. A path is treated as absent
-only when nothing before or beside it in the request could create it. Otherwise
-the refusal names the path and the command that reads it. If an earlier step
-creates the file, run the read as its own command after that step. Approving a
-folder doesn't help here. This applies to the paths you name. Searching or
-listing a folder that exists is decided the same way after another command that
-changes files as on its own. When the refusal says an earlier `cd` can fail, the path exists in only
-some of the folders the read may run in: join the two with `&&`, or use an
-absolute path. When it says a `cd` names a folder that does not exist, check the
-folder it was resolved from: the shell may already be inside the folder you
-named, so drop the `cd` or use an absolute path.
+checked against excluded subtrees it could cover. A path is treated as absent only when nothing before or beside it in the request
+could create it. Print-only, existence-test and read-only commands such as `[` /
+`test` and `date` (see [policy rules](policy-rules.md)) do not invalidate
+missing-file checks or later wildcards. Otherwise the refusal names the path,
+the command that reads it and, when known, the earlier command or pipeline stage
+that could create it. If an earlier step creates the file, run the read as its
+own command after that step. Approving a folder doesn't help here. This applies
+to the paths you name. Searching or listing a folder that exists is decided the
+same way after another command that changes files as on its own. When the
+refusal says an earlier `cd` can fail, the path exists in only some of the
+folders the read may run in: join the two with `&&`, or use an absolute path.
+When it says a `cd` names a folder that does not exist, check the folder it was
+resolved from: the shell may already be inside the folder you named, so drop the
+`cd` or use an absolute path. When an earlier command that may move or link
+folders kept a later `cd` from resolving, the refusal names that earlier command
+so you can run it separately first.
 
 `grep` without `-r` and `nl` on a directory read none of the files inside it,
 so Shield decides them like other permitted reads and the command reports the

@@ -388,6 +388,17 @@ fn cwd_check(explanation: &Value) -> Option<&Value> {
     unverified(explanation).filter(|check| check["evidence"]["cwd_unknown"] == true)
 }
 
+/// An executable's file name, when a diagnostic message can safely show it.
+pub(crate) fn program_name(executable: &str) -> Option<&str> {
+    let name = executable.rsplit('/').next()?;
+    (!name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.+-".contains(&byte)))
+    .then_some(name)
+}
+
 /// Explain a check that could not verify paths because the working folder is
 /// unknown, such as after an earlier `cd` Shield could not resolve.
 #[must_use]
@@ -396,9 +407,22 @@ pub fn cwd_failure(explanation: &Value) -> Option<String> {
     let command = checked_command(explanation, check)
         .map_or_else(String::new, |command| format!(" for {command}"));
     Some(if check["evidence"]["cwd_cause"] == "cd" {
-        format!(
-            "Paths{command} could not be verified because an earlier `cd` in this request could not be resolved. Check that the folder exists and use its absolute path in `cd`, or run the command separately with absolute paths."
-        )
+        match (
+            check["evidence"]["cwd_blocker_kind"].as_str(),
+            check["evidence"]["cwd_blocker"]
+                .as_str()
+                .and_then(program_name),
+        ) {
+            (Some("pipeline_stage"), Some(stage)) => format!(
+                "Paths{command} could not be verified because the `{stage}` stage of its pipeline may move or link folders, so `cd` could not be resolved. Run the command on its own."
+            ),
+            (_, Some(blocker)) => format!(
+                "Paths{command} could not be verified because an earlier `{blocker}` in this request may move or link folders, so the later `cd` could not be resolved. Run `{blocker}` separately first, or run the command on its own."
+            ),
+            _ => format!(
+                "Paths{command} could not be verified because an earlier `cd` in this request could not be resolved. Check that the folder exists and use its absolute path in `cd`, or run the command separately with absolute paths."
+            ),
+        }
     } else {
         format!(
             "Paths{command} could not be verified because the shell's working directory is unknown. Run the command directly from a known working directory, without an unresolved folder change or wrapper."
@@ -430,30 +454,43 @@ fn describe_unavailable_resource(explanation: &Value, check: &Value) -> Option<S
         };
         return Some(format!("File target `{path}` {check}"));
     }
-    let detail = match resource["code"].as_str()? {
+    let detail: std::borrow::Cow<'_, str> = match resource["code"].as_str()? {
         "permission_denied" => {
             "cannot be inspected because filesystem access was denied. Use an accessible path."
+                .into()
         }
         "not_directory" => {
-            "contains a component that is not a directory. Correct the path and retry."
+            "contains a component that is not a directory. Correct the path and retry.".into()
         }
         "unsupported_file_type" => {
-            "is not a regular file or directory. Use regular files or directories."
+            "is not a regular file or directory. Use regular files or directories.".into()
         }
         "unresolved" => {
-            "could not be resolved. Check its path and links before retrying, or drop it."
+            "could not be resolved. Check its path and links before retrying, or drop it.".into()
         }
-        "absence_unverified" => {
-            "does not exist, and another operation in this request could create it. If an earlier step creates it, run the read as its own command after that step. Otherwise correct or drop the path."
-        }
+        "absence_unverified" => match (
+            resource["blocker_kind"].as_str(),
+            resource["blocker"].as_str().and_then(program_name),
+        ) {
+            (Some("earlier_command"), Some(blocker)) => format!(
+                "does not exist, and an earlier `{blocker}` in this request could create it. If `{blocker}` creates it, run the read as its own command after that step. Otherwise correct or drop the path."
+            )
+            .into(),
+            (Some("pipeline_stage"), Some(stage)) => format!(
+                "does not exist, and the `{stage}` stage of its pipeline could create it. Run the read as its own command, or correct or drop the path."
+            )
+            .into(),
+            (Some("output_redirection"), _) => "does not exist, and an output redirection in this request could create it. If it creates it, run the read as its own command after that step. Otherwise correct or drop the path.".into(),
+            _ => "does not exist, and another operation in this request could create it. If an earlier step creates it, run the read as its own command after that step. Otherwise correct or drop the path.".into(),
+        },
         "folder_uncertain" => {
-            "does not exist in one of the folders this command may run in, because an earlier `cd` in this request can fail. Join the command to that `cd` with `&&`, use an absolute path, or run the read as its own command."
+            "does not exist in one of the folders this command may run in, because an earlier `cd` in this request can fail. Join the command to that `cd` with `&&`, use an absolute path, or run the read as its own command.".into()
         }
         "edit_input_absent" => {
-            "does not exist, and this edit or another operation could create it before it is edited in place. Correct or drop the path."
+            "does not exist, and this edit or another operation could create it before it is edited in place. Correct or drop the path.".into()
         }
         "directory" => {
-            "is a directory, which Shield does not check for this command. Name the files to read instead."
+            "is a directory, which Shield does not check for this command. Name the files to read instead.".into()
         }
         _ => return None,
     };
@@ -778,6 +815,10 @@ mod tests {
         explanation["requirement_checks"][0]["evidence"]["resource"]["code"] =
             json!("absence_unverified");
         let message = resource_failure(&explanation).unwrap();
+        assert!(
+            message.contains("another operation in this request could create it"),
+            "{message}"
+        );
         assert!(message.contains("does not exist"), "{message}");
         assert!(
             message.contains("run the read as its own command after that step"),
@@ -798,6 +839,57 @@ mod tests {
         explanation["requirement_checks"][0]["evidence"]["resource"]["path"] = json!(".agents");
         explanation["requirement_checks"][0]["code"] = json!("location_outside");
         assert!(resource_failure(&explanation).is_none());
+    }
+
+    #[test]
+    fn absence_unverified_and_blocked_cd_name_their_blocker() {
+        let mut explanation = json!({"requirement_checks":[{
+            "code":"evidence_unavailable", "status":"unknown",
+            "evidence":{"resource":{"path":".agents", "code":"absence_unverified"}}
+        }]});
+        for (kind, blocker, expected) in [
+            (
+                "earlier_command",
+                Some("touch"),
+                "an earlier `touch` in this request could create it",
+            ),
+            (
+                "pipeline_stage",
+                Some("ln"),
+                "the `ln` stage of its pipeline could create it",
+            ),
+            (
+                "output_redirection",
+                None,
+                "an output redirection in this request could create it",
+            ),
+            (
+                "earlier_command",
+                Some("bad`cmd"),
+                "another operation in this request could create it",
+            ),
+        ] {
+            explanation["requirement_checks"][0]["evidence"]["resource"]["blocker_kind"] =
+                json!(kind);
+            explanation["requirement_checks"][0]["evidence"]["resource"]["blocker"] =
+                json!(blocker);
+            let message = resource_failure(&explanation).unwrap();
+            assert!(message.contains(expected), "{kind}/{blocker:?}: {message}");
+            assert!(!message.contains("bad`cmd"), "{message}");
+        }
+        let blocked_cd = json!({"requirement_checks":[{
+            "code":"evidence_unavailable", "status":"unknown",
+            "evidence":{"cwd_unknown":true, "cwd_cause":"cd", "cwd_blocker":"cargo"}
+        }]});
+        let cd_message = cwd_failure(&blocked_cd).unwrap();
+        assert!(
+            cd_message.contains("an earlier `cargo` in this request may move or link folders"),
+            "{cd_message}"
+        );
+        assert!(
+            !cd_message.contains("Check that the folder exists"),
+            "{cd_message}"
+        );
     }
 
     #[test]
@@ -1179,6 +1271,25 @@ mod tests {
             detail(&explanation)
                 .unwrap()
                 .contains("folder Shield could not resolve")
+        );
+
+        // Blocker kind distinguishes an earlier command from a concurrent pipeline stage.
+        explanation["guidance"] = json!([]);
+        explanation["requirement_checks"][0]["evidence"] = json!({
+            "cwd_unknown":true,"cwd_cause":"cd","cwd_blocker_kind":"earlier_command","cwd_blocker":"cargo"
+        });
+        let earlier = cwd_failure(&explanation).unwrap();
+        assert!(
+            earlier.contains("an earlier `cargo` in this request may move or link folders"),
+            "{earlier}"
+        );
+        explanation["requirement_checks"][0]["evidence"] = json!({
+            "cwd_unknown":true,"cwd_cause":"cd","cwd_blocker_kind":"pipeline_stage","cwd_blocker":"cargo"
+        });
+        let stage = cwd_failure(&explanation).unwrap();
+        assert!(
+            stage.contains("the `cargo` stage of its pipeline may move or link folders"),
+            "{stage}"
         );
     }
 }

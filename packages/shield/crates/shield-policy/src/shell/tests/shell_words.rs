@@ -125,7 +125,7 @@ fn wildcards_resolve_after_outputs_that_cannot_match() {
     }
     let changed = project.message("cp top.rs src/new.rs; cat src/*.rs");
     assert!(
-        changed.contains("this request may change before or while the command runs"),
+        changed.contains("an earlier `cp` in this request may change before the command runs"),
         "{changed}"
     );
     let unlisted = project.message("cat /acme-unapproved/*.rs");

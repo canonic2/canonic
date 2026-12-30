@@ -259,13 +259,19 @@ impl Analysis<'_> {
             // changes, as it does outside a pipeline.
             let left_changes = may_change_files(left, state);
             let right_changes = may_change_files(right, state);
+            let left_stage = left_changes
+                .then(|| super::state::changing_stage(left))
+                .flatten();
+            let right_stage = right_changes
+                .then(|| super::state::changing_stage(right))
+                .flatten();
             let mut lhs = state.clone();
             if right_changes {
-                lhs.sibling_mutation(right);
+                lhs.sibling_mutation(right_stage);
             }
             let mut rhs = state.clone();
             if left_changes {
-                rhs.sibling_mutation(left);
+                rhs.sibling_mutation(left_stage);
             }
             // Only a simple command directly after the pipe is known
             // to read it; groups and subshells are not modeled.
@@ -285,10 +291,39 @@ impl Analysis<'_> {
             let changes = left_changes
                 || right_changes
                 || lhs.filesystem_unknown && !state.filesystem_unknown;
-            state.join(&rhs);
+            // Once the pipeline finishes, concurrent stage causes become
+            // earlier-command causes for commands that follow. Record any
+            // named pipeline blocker before joining `rhs`, whose sibling
+            // mutation may be `Unknown` for compound left stages.
+            lhs.file_change_cause = lhs
+                .file_change_cause
+                .map(crate::location::FileChangeCause::finished);
+            lhs.links_cause = lhs
+                .links_cause
+                .map(crate::location::FileChangeCause::finished);
+            rhs.file_change_cause = rhs
+                .file_change_cause
+                .map(crate::location::FileChangeCause::finished);
+            rhs.links_cause = rhs
+                .links_cause
+                .map(crate::location::FileChangeCause::finished);
             if changes {
-                state.filesystem_mutation();
+                let blocker = left_stage
+                    .or(right_stage)
+                    .or_else(|| {
+                        lhs.file_change_cause
+                            .as_ref()
+                            .and_then(crate::location::FileChangeCause::program)
+                    })
+                    .or_else(|| {
+                        rhs.file_change_cause
+                            .as_ref()
+                            .and_then(crate::location::FileChangeCause::program)
+                    })
+                    .map(str::to_owned);
+                state.filesystem_mutation_by(blocker.as_deref());
             }
+            state.join(&rhs);
             state.command_outcomes();
             Ok(a.max(b))
         } else {
@@ -328,10 +363,11 @@ impl Analysis<'_> {
         depth: usize,
     ) -> Result<Decision, Error> {
         let launch = self.operations.len();
+        let blocker = super::state::changing_command(body);
         let mut launch_state = state.clone();
-        launch_state.filesystem_mutation();
+        launch_state.filesystem_mutation_by(blocker);
         let decision = self.isolated(body, &mut launch_state, depth + 1)?;
-        state.filesystem_mutation();
+        state.filesystem_mutation_by(blocker);
         state.command_outcomes();
         state.variables.remove("!");
         if let Node::Command { span, .. } = body {

@@ -36,6 +36,14 @@ pub(super) fn inspects_only(arguments: &[String]) -> bool {
             command => break command,
         }
     };
+    let is_grep = command == Some("grep");
+    let writes = |word: &str| {
+        word.starts_with("--ou")
+            || word.starts_with("--ext")
+            || is_grep
+                && (word.starts_with("--op")
+                    || (word.starts_with('-') && !word.starts_with("--") && word.contains('O')))
+    };
     matches!(
         command,
         Some(
@@ -43,6 +51,7 @@ pub(super) fn inspects_only(arguments: &[String]) -> bool {
                 | "log"
                 | "show"
                 | "diff"
+                | "grep"
                 | "blame"
                 | "describe"
                 | "rev-parse"
@@ -51,7 +60,9 @@ pub(super) fn inspects_only(arguments: &[String]) -> bool {
                 | "ls-files"
                 | "ls-tree"
         )
-    ) && !rest.any(|word| word.starts_with("--ou") || word.starts_with("--ext"))
+    ) && !rest
+        .take_while(|word| !(is_grep && *word == "--"))
+        .any(writes)
 }
 
 /// Git opens each named file during option parsing. Resolve relative output
@@ -433,7 +444,27 @@ fn ordinary_component(part: Component<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{short_name, working_tree_mutation};
+    use super::{inspects_only, short_name, working_tree_mutation};
+
+    #[test]
+    fn git_grep_inspects_only_unless_it_opens_files_in_a_pager() {
+        let words = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        for allowed in [
+            &["grep", "-n", "test", "--", "README.md"][..],
+            &["-C", "sub", "grep", "-n", "test", "--", "-O"],
+            &["--no-pager", "grep", "-F", "needle"],
+        ] {
+            assert!(inspects_only(&words(allowed)), "{allowed:?}");
+        }
+        for rejected in [
+            &["grep", "-O", "vim", "test"][..],
+            &["grep", "-nO", "test"],
+            &["grep", "--open-files-in-pager=vim", "test"],
+            &["grep", "--open-files-in-pager", "vim", "test"],
+        ] {
+            assert!(!inspects_only(&words(rejected)), "{rejected:?}");
+        }
+    }
 
     #[test]
     fn short_names_match_the_long_names_they_abbreviate_only() {
