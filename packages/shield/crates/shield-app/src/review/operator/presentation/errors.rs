@@ -200,6 +200,11 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
             &["Retry the command."],
         ),
         Error::RequiredPack { pack, dependents } => required_pack(pack, dependents),
+        Error::Update(_) => Report::detailed(
+            "Shield update failed",
+            "The release check or installation could not finish.",
+            &["Check the installer message and run shield --version before retrying."],
+        ),
         Error::RegistryRead(_) => Report::detailed(
             "Registry download failed",
             "Shield could not retrieve the required registry resource.",

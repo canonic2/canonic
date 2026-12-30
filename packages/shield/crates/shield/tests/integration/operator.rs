@@ -1169,7 +1169,6 @@ fn old_public_commands_and_unattended_mutations_are_refused() {
         "approve",
         "deny",
         "add",
-        "update",
         "remove",
         "search",
         "info",
@@ -1177,6 +1176,7 @@ fn old_public_commands_and_unattended_mutations_are_refused() {
         cargo_bin_cmd!("shield").arg(command).assert().code(2);
     }
     for args in [
+        vec!["update", "acme/tools"],
         vec!["mcp", "setup", "all"],
         vec!["mcp", "setup", "--agent", "all"],
         vec!["init", "--integration", "skip"],

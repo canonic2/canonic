@@ -7,6 +7,7 @@ Project policy and approval for AI agents
 Usage: shield [OPTIONS] <COMMAND>
 
 Commands:
+  update        Install the latest stable release of the command
   setup         Set up, repair or with --remove uninstall Shield, reusing saved agent and policy choices
   init          Create this project's Shield policy and optionally set up agents, after confirmation
   status        Show policy, integrations and pending requests

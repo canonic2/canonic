@@ -247,6 +247,7 @@ fn render_body(command: &Command, data: &Value, style: Style) -> (String, u8) {
         ),
         Command::Report { command } => reports::render(command, data, style),
         Command::Setup(_) => (config(data), 0),
+        Command::Update { .. } => (canonic_cli_update::human(data), 0),
         Command::Mcp {
             command: crate::interface::cli::McpCommand::Catalog { .. },
         } => (crate::integrations::agent_config::catalog::human(data), 0),

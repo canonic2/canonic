@@ -792,32 +792,7 @@ fn execute(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
         command: cli::McpCommand::Catalog { command, scope },
     } = &cli.command
     {
-        use integrations::agent_config::catalog::{self, Probe};
-        let result = match command {
-            cli::CatalogCommand::Import {
-                server,
-                agent,
-                from,
-            } => catalog::record(cli, *scope, server, agent.as_deref(), from),
-            cli::CatalogCommand::Probe { server, agent } => {
-                Probe::prepare(cli, *scope, server, agent.as_deref())
-                    .and_then(|probe| probe.run_cli(cli.json))
-            }
-            cli::CatalogCommand::Show {
-                server,
-                agent,
-                page,
-            } => catalog::inspect(
-                cli,
-                *scope,
-                server,
-                agent.as_deref(),
-                page.cursor.as_deref(),
-                page.limit,
-            ),
-        }
-        .map_err(|error| workspaces::Error::new(error.code(), error.to_string()))?;
-        return Ok((result, None));
+        return Ok((execute_catalog(cli, command, *scope)?, None));
     }
     if let Command::TerminalChild {
         receipt,
@@ -858,6 +833,14 @@ fn execute(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
             crate::execution::routing::gateway::worker::serve(root)?;
             return Ok((json!({"gateway_stopped":true}), None));
         }
+        Command::Update { check } => {
+            let result =
+                canonic_cli_update::hosted("hub", env!("CARGO_PKG_VERSION"), *check, cli.json)
+                    .map_err(|error| {
+                        workspaces::Error::new("update_failed", format!("{error:#}"))
+                    })?;
+            return Ok((result, None));
+        }
         Command::Docs { command } => return Ok((docs(command)?, None)),
         Command::Doctor { execution } => {
             return Ok((doctor::inspect_selected(cli, execution.as_deref()), None));
@@ -869,6 +852,38 @@ fn execute(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
         return Ok((execute_configuration(cli)?, None));
     }
     workspace(cli, None, None)
+}
+
+fn execute_catalog(
+    cli: &Cli,
+    command: &cli::CatalogCommand,
+    scope: crate::integrations::agent_setup::Scope,
+) -> Result<Value, CommandError> {
+    use integrations::agent_config::catalog::{self, Probe};
+    match command {
+        cli::CatalogCommand::Import {
+            server,
+            agent,
+            from,
+        } => catalog::record(cli, scope, server, agent.as_deref(), from),
+        cli::CatalogCommand::Probe { server, agent } => {
+            Probe::prepare(cli, scope, server, agent.as_deref())
+                .and_then(|probe| probe.run_cli(cli.json))
+        }
+        cli::CatalogCommand::Show {
+            server,
+            agent,
+            page,
+        } => catalog::inspect(
+            cli,
+            scope,
+            server,
+            agent.as_deref(),
+            page.cursor.as_deref(),
+            page.limit,
+        ),
+    }
+    .map_err(|error| workspaces::Error::new(error.code(), error.to_string()).into())
 }
 
 fn execute_lint(cli: &Cli, args: &crate::features::lint::api::Args) -> Result<Value, CommandError> {

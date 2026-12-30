@@ -467,6 +467,12 @@ pub enum WorkspaceCommand {
 /// Hub's available commands.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
+    /// Install the latest stable release of the command.
+    Update {
+        /// Show whether an update is available without installing it.
+        #[arg(long)]
+        check: bool,
+    },
     /// Private implementation worker; requires a verified frontend bootstrap.
     #[command(hide = true, name = "__mcp-worker")]
     McpWorker { bootstrap: PathBuf },
@@ -1244,6 +1250,18 @@ pub enum BlockerCommand {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_check_needs_no_workspace() {
+        use clap::Parser as _;
+        let cli =
+            super::Cli::try_parse_from(["hub", "update", "--check", "--json"]).expect("update");
+        assert!(cli.json);
+        assert!(matches!(
+            cli.command,
+            super::Command::Update { check: true }
+        ));
+    }
+
     #[test]
     fn the_guard_shortcut_matches_clap_and_leaves_other_shapes_to_it() {
         use clap::Parser;

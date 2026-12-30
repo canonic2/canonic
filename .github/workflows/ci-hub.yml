@@ -19,6 +19,7 @@ on:
       - 'packages/hub/**'
       - 'packages/mcp-kit/**'
       - 'packages/supervisor-kit/**'
+      - 'packages/cli-update/**'
       - 'packages/tui-kit/**'
       - 'tools/docker/linux-release/**'
   workflow_dispatch:
@@ -89,6 +90,9 @@ jobs:
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-nextest
+      - name: Test shared CLI updater
+        working-directory: packages/cli-update
+        run: cargo test --lib
       - name: Configure test reporting
         run: printf '[profile.default.junit]\npath = "ci-macos.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
       - name: Run tests

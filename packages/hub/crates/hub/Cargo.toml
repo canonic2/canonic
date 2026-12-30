@@ -17,6 +17,7 @@ name = "hub-proxy-connector"
 path = "src/bin/hub-proxy-connector.rs"
 
 [dependencies]
+canonic-cli-update = { path = "../../../cli-update" }
 canonic-connection-kit-oauth = { path = "../../../connection-kit/crates/connection-kit-oauth", version = "0.1.0" }
 canonic-connection-kit-store = { path = "../../../connection-kit/crates/connection-kit-store", version = "0.1.0" }
 canonic-hub-foundation = { path = "../hub-foundation", features = ["mcp-errors"] }

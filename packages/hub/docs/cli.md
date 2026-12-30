@@ -30,6 +30,7 @@ Use `hub --help` to see the commands in your installed version and
 | Read a saved operation | `hub operation show OPERATION_ID --json` | [Troubleshoot Hub](troubleshooting.md) |
 | Check the host and project | `hub doctor` | [Troubleshoot Hub](troubleshooting.md) |
 | Lint agent instructions, rules and skills | `hub lint` · `hub lint --path DIR --agent agy` | [Check agent instructions](agent-configuration.md#check-agent-instructions) |
+| Check for or install a Hub release | `hub update --check` · `hub update` | [Update Hub](installation.md#update-hub) |
 | See which version manages this project | `hub manager status --json` | [Check which build is in use](installation.md#check-which-build-is-in-use) |
 | Find a bundled guide | `hub docs list` · `hub docs read README.md` | [Bundled documentation](mcp.md#bundled-documentation) |
 
