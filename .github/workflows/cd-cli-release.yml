@@ -706,6 +706,7 @@ jobs:
           : "${RELEASE_APP_PRIVATE_KEY:?Set RELEASE_APP_PRIVATE_KEY in the github-release environment}"
       # The candidate's own commit supplies its release notes and manifests.
       - *checkout
+      - *node
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/${{ inputs.product }} -> target
