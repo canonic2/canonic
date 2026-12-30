@@ -735,20 +735,37 @@ pub(super) fn respond(
         );
     }
     Some(match reply.decision {
-        Decision::Ask if approval == NativeApproval::ShieldReview => {
-            reply.decision = Decision::Deny;
-            reply.reason =
-                "Shield: refused. Project policy requires approval in Claude Code auto mode."
-                    .into();
-            if let Some(detail) = ask_reason(receipt) {
-                reply.reason.push(' ');
-                reply.reason.push_str(detail);
+        Decision::Ask => {
+            if let Some(reason) = refused_ask(approval, receipt) {
+                reply.decision = Decision::Deny;
+                reply.reason = reason;
             }
             reply
         }
         Decision::Deny => presentation::denial(reply, receipt),
-        Decision::Allow | Decision::Ask => reply,
+        Decision::Allow => reply,
     })
+}
+
+fn refused_ask(approval: NativeApproval, receipt: &Value) -> Option<String> {
+    match approval {
+        // A covered Codex command can run without a host prompt. Keep a
+        // blocked Ask on the exact follow-up path instead of abstaining.
+        NativeApproval::ExistingPrompt if receipt["disposition"] == "blocked" => {
+            Some("Shield: this command requires a matching one-time approval. A new attempt needs a fresh review.".into())
+        }
+        NativeApproval::ShieldReview => {
+            let mut reason =
+                "Shield: refused. Project policy requires approval in Claude Code auto mode."
+                    .to_owned();
+            if let Some(detail) = ask_reason(receipt) {
+                reason.push(' ');
+                reason.push_str(detail);
+            }
+            Some(reason)
+        }
+        _ => None,
+    }
 }
 
 fn response(
@@ -1031,14 +1048,20 @@ fn printed_settings(receipt: &Value, operation: &Value) -> Option<String> {
 }
 
 fn existing_prompt(approval: NativeApproval, receipt: &Value) -> Option<Reply> {
+    // PermissionRequest has no agent channel to deliver a new proposal.
+    // Keep an ordinary Ask with the host. A blocked Ask goes to refused_ask.
     (approval == NativeApproval::ExistingPrompt
         && receipt["code"] == "approval-required"
-        && receipt["disposition"] == "approval_required")
-        .then(|| Reply {
-            decision: Decision::Ask,
-            reason: String::new(),
-            agent_context: None,
-        })
+        && !held(receipt)
+        && matches!(
+            receipt["disposition"].as_str(),
+            Some("approval_required" | "blocked")
+        ))
+    .then(|| Reply {
+        decision: Decision::Ask,
+        reason: String::new(),
+        agent_context: None,
+    })
 }
 
 fn sensitive_prompt(
@@ -1102,6 +1125,32 @@ fn sensitive_prompt(
 mod tests {
     use super::*;
     use crate::agents::Event;
+
+    #[test]
+    fn codex_permission_asks_do_not_offer_a_site_rule_on_the_prompt() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let adapter = crate::agents::find("codex").unwrap();
+        for (disposition, expected) in [
+            ("blocked", Decision::Deny),
+            ("approval_required", Decision::Ask),
+        ] {
+            let receipt = json!({"decision":"ask","code":"approval-required",
+                "disposition":disposition,"diagnostics":{"guidance":[{
+                    "fetch_url":"https://example.com/guide"}]}});
+            let reply = respond(
+                root.path(),
+                adapter,
+                NativeApproval::ExistingPrompt,
+                &receipt,
+                &json!({"kind":"shell"}),
+                "acme-session",
+            )
+            .unwrap();
+            assert!(reply.decision == expected);
+            assert!(reply.agent_context.is_none());
+            assert!(!reply.reason.contains("site"));
+        }
+    }
 
     #[test]
     fn web_approval_exposes_permanent_review_without_granting_it() {

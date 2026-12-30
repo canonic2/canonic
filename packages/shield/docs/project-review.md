@@ -308,6 +308,20 @@ request once within five minutes; anything else is still blocked. Approval
 creates no standing permission. If you decline, the agent
 continues without it.
 
+If `request_approve` returns `not_found`, check which project the refusal
+names. If the agent's Shield connection serves another checkout, start the
+same agent in the named project and submit the operation there for a fresh
+review. Use the new request ID and retry in that session. The terminal
+command `shield request approve` cannot approve a native hook request.
+
+Codex can ask to run outside its sandbox after Shield has approved a
+command. When both callbacks omit the sandbox option, Shield leaves that
+prompt to Codex. Check the options on Shield's form. A command-only approval
+doesn't cover `sandbox_permissions: require_escalated`. If Shield blocks
+that extra permission, repeating the command-only approval won't help.
+Review the command and working folder yourself before deciding whether
+to run it in your own terminal.
+
 In [legacy policy](policy-files.md#migrate-a-legacy-project), you can allow a
 request that a Deny rule blocked. The form says that accepting overrides a deny
 and names the rule. The rule stays in place and denies the next matching

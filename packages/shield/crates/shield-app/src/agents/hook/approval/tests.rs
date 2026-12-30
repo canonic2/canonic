@@ -796,10 +796,7 @@ fn approved_native_retry_history_keeps_policy_and_records_the_actual_allowance()
                 &json!({"hook_event_name":"PermissionRequest","session_id":"acme-session","cwd":root,
                     "tool_name":"Bash","tool_input":{"command":command,"workdir":root}}),
             );
-            assert_eq!(
-                followup["hookSpecificOutput"]["decision"]["behavior"], "allow",
-                "{followup}"
-            );
+            assert_eq!(followup, json!({}), "{followup}");
         }
         // A third identical call is a separate blocked attempt, not covered by
         // the consumed approval or joined by command text.
@@ -892,15 +889,6 @@ fn codex_denied_discard_recovers_in_the_session_once() {
         agent_context(&refused).contains("repeat this exact call once"),
         "{refused}"
     );
-    // A session whose Shield connection serves another checkout learns where
-    // the request is stored and the user's terminal route to it.
-    assert!(
-        agent_context(&refused).contains(&format!(
-            "shield --project {} request approve {id}",
-            super::shell_word(&context.project_root)
-        )),
-        "{refused}"
-    );
     assert!(
         refused["hookSpecificOutput"]["permissionDecisionReason"]
             .as_str()
@@ -936,7 +924,7 @@ fn codex_denied_discard_recovers_in_the_session_once() {
         "{retried}"
     );
 
-    // Codex's escalated retry reaches PermissionRequest for the same command.
+    // No reviewed sandbox option. The command grant leaves the prompt to Codex.
     let followup = hook(
         root,
         "codex",
@@ -945,15 +933,110 @@ fn codex_denied_discard_recovers_in_the_session_once() {
             "tool_name":"Bash","tool_input":{"command":command,"workdir":root,
             "description":"Discard the Acme change"}}),
     );
-    assert_eq!(
-        followup["hookSpecificOutput"]["decision"]["behavior"], "allow",
-        "{followup}"
-    );
+    assert_eq!(followup, json!({}), "{followup}");
 
     // The grant is spent: the next identical call asks again.
     let again = shell(root, "codex", command);
     assert_eq!(again["hookSpecificOutput"]["permissionDecision"], "deny");
     assert_ne!(offered_id(&again).unwrap(), id);
+}
+
+fn escalated_permission(root: &Path, command: &str) -> Value {
+    hook(
+        root,
+        "codex",
+        Event::Permission,
+        &json!({"hook_event_name":"PermissionRequest","session_id":"acme-session","cwd":root,
+            "tool_name":"Bash","tool_input":{"command":command,"description":"Acme task",
+                "sandbox_permissions":"require_escalated"}}),
+    )
+}
+
+fn assert_escalation_handoff(reply: &Value) {
+    let decision = &reply["hookSpecificOutput"]["decision"];
+    assert_eq!(decision["behavior"], "deny", "{reply}");
+    let message = decision["message"].as_str().unwrap();
+    assert!(message.contains("require_escalated"), "{reply}");
+    assert!(message.contains("terminal"), "{reply}");
+    assert!(!message.contains("request_approve"), "{reply}");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn codex_command_only_ask_cannot_cover_a_late_sandbox_escalation() {
+    let (_folder, context) = codex_prefix_fixture();
+    let root = Path::new(&context.project_root);
+    let command = "just list --all";
+    let refused = shell(root, "codex", command);
+    let id = offered_id(&refused).unwrap();
+    assert!(agent_context(&refused).contains("sandbox"));
+    let approved = request_approve(root, "codex", &id, true);
+    assert_eq!(approved["data"]["status"], "approved", "{approved}");
+    assert_eq!(shell(root, "codex", command), json!({}));
+    assert_escalation_handoff(&escalated_permission(root, command));
+    assert_ne!(offered_id(&shell(root, "codex", command)).unwrap(), id);
+}
+
+#[test]
+fn codex_escalation_reviewed_up_front_covers_only_one_exact_followup() {
+    let (_folder, context) = discard_deny_fixture();
+    let root = Path::new(&context.project_root);
+    let command = "git checkout -- report.txt";
+    approve_escalated_retry(root, command);
+    assert_escalation_handoff(&escalated_permission(root, "git checkout -- notes.txt"));
+    let allowed = escalated_permission(root, command);
+    assert_eq!(
+        allowed["hookSpecificOutput"]["decision"]["behavior"], "allow",
+        "{allowed}"
+    );
+    assert_escalation_handoff(&escalated_permission(root, command));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn codex_reviewed_prefix_ask_leaves_only_the_exact_followup_to_the_host() {
+    let (_folder, context) = codex_prefix_fixture();
+    let root = Path::new(&context.project_root);
+    let command = "just list --all";
+    let unapproved = hook(
+        root,
+        "codex",
+        Event::Permission,
+        &json!({"hook_event_name":"PermissionRequest","session_id":"acme-session","cwd":root,
+            "tool_name":"Bash","tool_input":{"command":command}}),
+    );
+    assert_eq!(
+        unapproved["hookSpecificOutput"]["decision"]["behavior"],
+        "deny"
+    );
+    approve_escalated_retry(root, command);
+    assert_eq!(escalated_permission(root, command), json!({}));
+    assert_escalation_handoff(&escalated_permission(root, command));
+}
+
+fn approve_escalated_retry(root: &Path, command: &str) {
+    let before = || {
+        hook(
+            root,
+            "codex",
+            Event::Before,
+            &json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"call",
+                "session_id":"acme-session","cwd":root,
+                "tool_input":{"command":command,"sandbox_permissions":"require_escalated"}}),
+        )
+    };
+    let id = offered_id(&before()).unwrap();
+    let question =
+        review::hook_approval::confirmation(&mcp(root, "codex"), &json!({"request_id":id}))
+            .unwrap();
+    assert!(question.contains("require_escalated"), "{question}");
+    let approved = request_approve(root, "codex", &id, true);
+    assert_eq!(approved["data"]["status"], "approved", "{approved}");
+    let retry = before();
+    assert!(
+        retry == json!({}) || agent_context(&retry).contains("allowed once"),
+        "{retry}"
+    );
 }
 
 /// Gate keeps Git metadata in an entry folder and sets core.worktree. The
@@ -1035,6 +1118,9 @@ fn a_gate_fast_forward_that_changes_policy_can_be_approved_once() {
     assert_ne!(offered_id(&other).unwrap(), id);
     let retry = shell(root, "codex", &command);
     assert!(agent_context(&retry).contains("allowed once"), "{retry}");
+    let late = escalated_permission(root, &command);
+    assert_escalation_handoff(&late);
+    assert!(late.to_string().contains("policy files"), "{late}");
     let again = shell(root, "codex", &command);
     assert_eq!(again["hookSpecificOutput"]["permissionDecision"], "deny");
     assert_ne!(offered_id(&again).unwrap(), id);
@@ -1382,10 +1468,7 @@ fn invalid_policy_recovery_keeps_pending_and_approved_requests_actionable() {
             &json!({"hook_event_name":"PermissionRequest","session_id":"acme-session","cwd":root,
                 "tool_name":"Bash","tool_input":{"command":command,"workdir":root}}),
         );
-        assert_eq!(
-            followup["hookSpecificOutput"]["decision"]["behavior"], "allow",
-            "{followup}"
-        );
+        assert_eq!(followup, json!({}), "{followup}");
         assert_eq!(
             shell(root, "codex", command)["hookSpecificOutput"]["permissionDecision"],
             "deny"
@@ -1975,6 +2058,49 @@ fn a_git_policy_deny_override_also_warns_about_replacing_policy() {
         question.contains("turn off Shield's protection"),
         "{question}"
     );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn claude_retry_survives_unrelated_calls_during_approval() {
+    let (_folder, context) = fixture();
+    let root = Path::new(&context.project_root);
+    let outside = assert_fs::TempDir::new().unwrap();
+    let output = outside.path().join("tool-results");
+    fs::create_dir(&output).unwrap();
+    review::claude_auto_mode_review_fixture(&context, true);
+    let call = |id: &str, file: &str| {
+        hook(
+            root,
+            "claude",
+            Event::Before,
+            &json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":id,
+                "session_id":"acme-session","cwd":root,"permission_mode":"auto",
+                "tool_input":{"command":format!("rm '{}'", output.join(file).display())}}),
+        )
+    };
+    let first = call("first", "report.txt");
+    let id = offered_id(&first).unwrap_or_else(|| panic!("{first}"));
+    let start = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for file in ["other.txt", "notes.txt"] {
+            let start = &start;
+            let call = &call;
+            scope.spawn(move || {
+                start.wait();
+                assert!(offered_id(&call(file, file)).is_some());
+            });
+        }
+        start.wait();
+        let approved = request_approve(root, "claude", &id, true);
+        assert_eq!(approved["data"]["status"], "approved", "{approved}");
+    });
+    let retry = call("retry", "report.txt");
+    assert_eq!(
+        retry["hookSpecificOutput"]["permissionDecision"], "allow",
+        "{retry}"
+    );
+    assert_ne!(offered_id(&call("again", "report.txt")).unwrap(), id);
 }
 
 #[test]
@@ -2579,32 +2705,32 @@ fn a_refusal_in_a_sibling_checkout_names_the_project_that_can_approve_it() {
     // The session's connection serves the main checkout and cannot find it.
     let missing = request_approve(Path::new(&session.project_root), "codex", &id, true);
     assert_eq!(missing["error"]["code"], "not_found", "{missing}");
-    assert!(
-        agent_context(&refused).contains(&format!(
-            "shield --project {} request approve {id}",
-            super::shell_word(&context.project_root)
-        )),
-        "{refused}"
-    );
-    let approved = request_approve(sibling, "codex", &id, true);
-    assert_eq!(approved["data"]["status"], "approved", "{approved}");
-}
+    let guidance = agent_context(&refused);
+    assert!(guidance.contains(&context.project_root), "{refused}");
+    assert!(guidance.contains("new request_id"), "{refused}");
+    assert!(!guidance.contains("request approve"), "{refused}");
 
-#[test]
-fn terminal_routes_quote_project_folders_that_need_it() {
+    let fresh = || {
+        hook(
+            sibling,
+            "codex",
+            Event::Before,
+            &json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"new-call",
+                "session_id":"new-session","cwd":sibling,
+                "tool_input":{"command":"git checkout -- .codex/hooks.json"}}),
+        )
+    };
+    let new_id = offered_id(&fresh()).unwrap();
+    assert_ne!(new_id, id);
+    let approved = request_approve(sibling, "codex", &new_id, true);
+    assert_eq!(approved["data"]["status"], "approved", "{approved}");
     assert_eq!(
-        super::shell_word("/projects/acme-app"),
-        "/projects/acme-app"
+        offered_id(&shell(
+            sibling,
+            "codex",
+            "git checkout -- .codex/hooks.json"
+        )),
+        Some(id)
     );
-    if cfg!(windows) {
-        assert_eq!(
-            super::shell_word(r"C:\Acme Apps\it's"),
-            r"'C:\Acme Apps\it''s'"
-        );
-    } else {
-        assert_eq!(
-            super::shell_word("/Acme Apps/it's"),
-            r"'/Acme Apps/it'\''s'"
-        );
-    }
+    assert!(agent_context(&fresh()).contains("allowed once"));
 }

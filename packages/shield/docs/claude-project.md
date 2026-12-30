@@ -414,9 +414,13 @@ Automatic Ask allowance is suspended while a confirmed setup plan needs repair;
 run `shield mcp setup` to finish that plan.
 
 Codex also installs PermissionRequest for approvals Codex independently raises.
-Shield evaluates the request again against current policy. Deny blocks; Ask
-returns no decision, leaving Codex's approval flow in control. A legacy policy
-Allow can resolve the approval using the available host context. An explicit workdir takes
+Shield evaluates the request again against current policy. Deny blocks.
+An ordinary Ask leaves Codex's approval flow in control. Under explicit
+access policy, if a Codex prefix
+could let a command run without a prompt, a blocked Ask still needs a
+matching [one-time approval](project-review.md#allowing-one-blocked-request).
+A legacy policy Allow can resolve the approval using the available host
+context. An explicit workdir takes
 precedence; otherwise Shield uses Codex's reported session cwd for all supported
 commands. Missing workdir or tool IDs do not change policy Allow into Ask.
 History records missing execution context as incomplete while retaining the

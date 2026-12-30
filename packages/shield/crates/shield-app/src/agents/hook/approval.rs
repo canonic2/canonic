@@ -115,6 +115,15 @@ pub(super) fn in_session(
                 Ok(Outcome::Allowed) => Some(allowed()),
                 Ok(Outcome::Pending(id, others)) => {
                     route(reply, root, &id, others);
+                    if key.agent == "codex"
+                        && request.tool == "Bash"
+                        && request.input.get("sandbox_permissions").is_none()
+                    {
+                        append(
+                            &mut reply.agent_context,
+                            "Codex did not include sandbox permissions in this review. Running outside the sandbox needs separate permission.",
+                        );
+                    }
                     None
                 }
                 Err(_) => {
@@ -127,11 +136,42 @@ pub(super) fn in_session(
             }
         }
         // A later callback of an attempt whose grant was just consumed.
-        None => hook_approval::followup_observed(root, &key, &decision_requests, authority)
-            .ok()
-            .filter(|covered| *covered)
-            .map(|_| allowed()),
+        None => followup(root, &key, request, &decision_requests, reply, authority),
     }
+}
+
+fn followup(
+    root: &Path,
+    key: &Key<'_>,
+    request: &Request<'_>,
+    decisions: &[&str],
+    reply: &mut Reply,
+    authority: Option<&NativeAuthority>,
+) -> Option<Reply> {
+    let codex_shell = key.agent == "codex" && key.tool == "Bash";
+    let escalated = request.input["sandbox_permissions"] == "require_escalated";
+    match hook_approval::followup_observed(root, key, decisions, authority) {
+        // Some Codex versions omit the escalation flag from both hooks.
+        // Spend the exact follow-up, but leave the sandbox prompt to Codex.
+        Ok(true) if codex_shell && !escalated => {
+            return Some(Reply {
+                decision: Decision::Ask,
+                reason: String::new(),
+                agent_context: None,
+            });
+        }
+        Ok(true) => return Some(allowed()),
+        // Codex delivers only decision.message for a denied PermissionRequest.
+        Ok(false) => {
+            if codex_shell && escalated {
+                reply.reason.push_str(" No matching approval covers Codex's request to run outside the sandbox (sandbox_permissions=require_escalated). If the form showed only the command, stop and ask the user to review the command and folder before deciding whether to run it in their own terminal.");
+            }
+        }
+        Err(_) => reply.reason.push_str(
+            " Shield could not verify the one-time approval. Check Shield status before retrying.",
+        ),
+    }
+    None
 }
 
 /// What the agent reads when this project records no integration for it:
@@ -180,13 +220,13 @@ fn oversized(reply: &mut Reply, tool: &str, bytes: usize) {
 
 /// The request is stored in the project the operation's folder belongs to,
 /// which can differ from the project this session's Shield connection serves,
-/// so the route names it and the user's terminal alternative.
+/// so the agent needs to know where to start a fresh review.
 fn route(reply: &mut Reply, root: &Path, id: &str, others: bool) {
-    let project = shell_word(&root.display().to_string());
+    let project = one_line(&root.to_string_lossy());
     append(
         &mut reply.agent_context,
         &format!(
-            "To do exactly this anyway, call request_approve with request_id {id}; Shield asks the user. After it returns approved, repeat this exact call once. Do not reach the same effect another way, and do not ask in chat instead: only Shield's form grants permission. The request is stored in the Shield project {project}; if request_approve returns not_found because this session's Shield connection serves another project, ask the user to run `shield --project {project} request approve {id}` in their terminal, then repeat this exact call once."
+            "For one-time approval, call request_approve with request_id {id}; only Shield's form grants permission. After it returns approved, repeat this exact call once in this session. Do not work around the refusal or ask for approval in chat. Shield stored the request in {project}. If request_approve returns not_found because the connection serves another project, ask the user to start the same agent in the named project. Submit the operation there for a new request_id and review, then retry only in that session after approval."
         ),
     );
     // Shield cannot tell which pending requests serve the same task, so the
@@ -199,22 +239,6 @@ fn route(reply: &mut Reply, root: &Path, id: &str, others: bool) {
     }
     if reply.decision != Decision::Allow {
         reply.reason.push_str(OFFER);
-    }
-}
-
-/// One word of a command the user pastes into their terminal: quoted when it
-/// holds anything beyond plain path characters.
-fn shell_word(text: &str) -> String {
-    let plain = !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/\\:._-+@".contains(c));
-    if plain {
-        text.to_owned()
-    } else if cfg!(windows) {
-        format!("'{}'", text.replace('\'', "''"))
-    } else {
-        format!("'{}'", text.replace('\'', r"'\''"))
     }
 }
 
