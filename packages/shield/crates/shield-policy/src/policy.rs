@@ -98,6 +98,7 @@ pub const CAPABILITIES: &[&str] = &[
     "setting-parts-v1",
     "setting-prefixes-v1",
     "setting-exact-parts-v1",
+    "setting-regex-parts-v1",
     "setting-list-branches-v1",
     "preconditions-v1",
     "directory-options-v1",

@@ -2462,6 +2462,7 @@ dependencies = [
  "proptest",
  "psl",
  "regex-automata",
+ "regex-syntax",
  "ring",
  "rustix 1.1.7",
  "semver",
