@@ -10,9 +10,7 @@ use std::{
 };
 
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
-/// Bounds a hung Gate call, never ordinary waiting: writers queue for the
-/// main worktree's lease, so one call can wait out several concurrent
-/// workspace creations, removals and fetches before it starts.
+/// Bounds a hung Gate call, including slow creation and directory deletion.
 pub(super) const DEADLINE: u64 = 60 * 60;
 const RUNTIME_STATUS: &[&str] = &["--json", "worktree", "status", "--runtime"];
 
@@ -282,6 +280,9 @@ fn execute(
         command.env_remove(key);
     }
     command.env("GIT_TERMINAL_PROMPT", "0");
+    if args.starts_with(&["--json", "worktree", "remove"]) {
+        command.env("GATE_WORKTREE_REMOVE_NO_WAIT", "1");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

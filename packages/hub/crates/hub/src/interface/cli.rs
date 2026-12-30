@@ -42,9 +42,12 @@ pub struct RemovalOptions {
     /// the checkout or the data is kept. Forgetting is the default.
     #[arg(long)]
     pub forget: bool,
-    /// The execution IDs included in a Hub MCP removal review.
+    /// The execution IDs included in the removal review, even when empty.
     #[arg(skip)]
     pub(crate) reviewed_stops: Option<Vec<String>>,
+    /// Per-workspace approvals held while an MCP form is open.
+    #[arg(skip)]
+    pub(crate) reviewed_batch: Option<std::sync::Arc<super::batch::cleanup::Approval>>,
 }
 
 impl RemovalOptions {

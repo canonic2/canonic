@@ -660,6 +660,113 @@ fn removal_cli_deletes_everything_by_default_and_forgets_only_after_success() {
 }
 
 #[test]
+fn mcp_removal_preserves_the_batch_when_only_one_workspace_is_eligible() {
+    let manager = Manager::new();
+    manager.attach();
+    let server = Command::new(env!("CARGO_BIN_EXE_hub"));
+    let mut client = mcp::Client::launch_command(&manager.root, &manager.project, server);
+    client.initialize("2025-11-25", json!({"elicitation":{"form":{}}}));
+    let id = client.request(
+        "workspace_remove",
+        json!({"workspaces":["missing", "acme"]}),
+    );
+    let form = client.recv();
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    let message = form["params"]["message"].as_str().unwrap();
+    assert!(message.contains("[skipped] missing"), "{message}");
+    client.answer(&form, "accept");
+    let result = client.result(id);
+    assert_eq!(result["data"]["succeeded"], 1, "{result}");
+    assert_eq!(result["data"]["failed"], 1);
+    assert_eq!(result["data"]["results"][0]["item"], "missing");
+    assert_eq!(result["data"]["results"][1]["ok"], true);
+    assert!(client.close().success());
+}
+
+#[test]
+fn mcp_removal_skips_changed_and_newly_eligible_workspaces_after_review() {
+    let manager = Manager::new();
+    git(&manager.project, &["init", "-b", "main"]);
+    fs::write(manager.project.join("tracked"), "original").unwrap();
+    git(&manager.project, &["add", "tracked"]);
+    git(&manager.project, &["commit", "-m", "fixture"]);
+    let dirty = create(&manager, "dirty");
+    let late = create(&manager, "late");
+    let clean = create(&manager, "clean");
+    fs::write(dirty.join("tracked"), "my work").unwrap();
+    let server = Command::new(env!("CARGO_BIN_EXE_hub"));
+    let mut client = mcp::Client::launch_command(&manager.root, &manager.project, server);
+    client.initialize("2025-11-25", json!({"elicitation":{"form":{}}}));
+    let id = client.request(
+        "workspace_remove",
+        json!({"workspaces":["dirty", "late", "clean"]}),
+    );
+    let form = client.recv();
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    fs::write(dirty.join("tracked"), "original").unwrap();
+    fs::write(late.join("draft"), "new work").unwrap();
+    client.answer(&form, "accept");
+    let result = client.result(id);
+    let rows = &result["data"]["results"];
+    assert_eq!(rows[0]["error"]["code"], "inventory_changed", "{result}");
+    assert_eq!(rows[1]["error"]["code"], "checkout_dirty", "{result}");
+    assert_eq!(rows[2]["ok"], true, "{result}");
+    assert!(dirty.exists() && !clean.exists());
+    assert_eq!(fs::read_to_string(late.join("draft")).unwrap(), "new work");
+    assert!(client.close().success());
+}
+
+#[test]
+fn batch_removal_keeps_blockers_and_confirms_only_reviewed_workspaces() {
+    let manager = Manager::new();
+    git(&manager.project, &["init", "-b", "main"]);
+    fs::write(manager.project.join("tracked"), "original").unwrap();
+    git(&manager.project, &["add", "tracked"]);
+    git(&manager.project, &["commit", "-m", "fixture"]);
+    let dirty = create(&manager, "dirty").join("tracked");
+    let clean = create(&manager, "clean");
+    fs::write(&dirty, "my work").unwrap();
+    let remove = ["workspace", "remove", "dirty", "clean", "missing"];
+    let review = call(&manager.root, &remove);
+    let plan = &review["data"];
+    assert_eq!(plan["count"], 1, "{review}");
+    assert_eq!(plan["workspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["skipped"][0]["item"], "dirty");
+    assert_eq!(plan["skipped"][0]["error"]["code"], "checkout_dirty");
+    assert_eq!(plan["skipped"][1]["item"], "missing");
+    let digest = plan["digest"].as_str().unwrap();
+    let refused = |args: &[&str]| {
+        let output = command(&manager.root).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let confirm = [&remove[..], &["--confirm", digest]].concat();
+    fs::write(&dirty, "original").unwrap();
+    let stale = refused(&confirm);
+    assert_eq!(stale["error"]["code"], "inventory_changed", "{stale}");
+    assert!(dirty.exists() && clean.exists());
+
+    fs::write(&dirty, "my work").unwrap();
+    let result = refused(&confirm);
+    let batch = &result["data"];
+    assert_eq!(batch["succeeded"], 1, "{result}");
+    assert_eq!(batch["failed"], 2);
+    for (index, label) in ["dirty", "clean", "missing"].iter().enumerate() {
+        assert_eq!(batch["results"][index]["item"], *label);
+        assert_eq!(batch["results"][index]["ok"], *label == "clean");
+    }
+    assert!(!clean.exists());
+    assert_eq!(fs::read_to_string(&dirty).unwrap(), "my work");
+    let blocked = refused(&remove);
+    assert_eq!(blocked["data"]["failed"], 3, "{blocked}");
+    assert!(blocked["data"]["digest"].is_null());
+    assert_eq!(
+        call(&manager.root, &["workspace", "show", "dirty"])["ok"],
+        true
+    );
+}
+
+#[test]
 fn cleanup_assessment_reports_untracked_blockers_not_ignored_content_without_effects() {
     let manager = Manager::new();
     git(&manager.project, &["init", "-b", "main"]);

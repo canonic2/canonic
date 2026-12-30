@@ -29,11 +29,6 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1113,120 +1108,8 @@ impl Removal {
     }
 }
 
-/// Every Gate removal holds its main worktree's lease while it scans and deletes,
-/// so one call per main worktree runs at a time. Concurrent workspace closures
-/// queue here instead of spending their Gate time bounds waiting on each other.
-fn removal_turn(source: &Path) -> Arc<Mutex<()>> {
-    static TURNS: super::Turns = OnceLock::new();
-    super::turn(&TURNS, source)
-}
-
-/// The code of a removal call that ended behind another Gate writer. Gate
-/// refuses before it takes its lease, so the call had no effect.
+/// Gate refused admission before taking the lease or changing the checkout.
 pub const SOURCE_BUSY: &str = "gate_source_busy";
-
-/// Repeats `call` while another Gate writer holds its source, so removals queue
-/// instead of failing. `give_up` may end the wait after each busy answer and
-/// again right before the next call, which returns that answer.
-pub fn queued<T>(
-    mut give_up: impl FnMut() -> Result<bool>,
-    mut call: impl FnMut() -> Result<T>,
-) -> Result<T> {
-    let mut pause = Duration::from_millis(100);
-    loop {
-        match call() {
-            Err(error) if error.code == SOURCE_BUSY => {
-                if give_up()? {
-                    return Err(error);
-                }
-                std::thread::sleep(pause);
-                if give_up()? {
-                    return Err(error);
-                }
-                pause = (pause * 2).min(Duration::from_secs(2));
-            }
-            settled => return settled,
-        }
-    }
-}
-
-/// Holds back every removal of `source` in this process, as a running one does.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use]
-pub fn test_removal_turn(source: &Path) -> Arc<Mutex<()>> {
-    removal_turn(source)
-}
-
-/// The scans of one source that wait for their turn in this process.
-fn waiting_scans(source: &Path) -> Arc<AtomicUsize> {
-    static SCANS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<AtomicUsize>>>> = OnceLock::new();
-    let mut scans = SCANS
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(scans.entry(source.to_owned()).or_default())
-}
-
-/// One scan counted in [`waiting_scans`] until it is dropped.
-struct WaitingScan<'a>(&'a AtomicUsize);
-
-impl<'a> WaitingScan<'a> {
-    fn new(scans: &'a AtomicUsize) -> Self {
-        scans.fetch_add(1, Ordering::SeqCst);
-        Self(scans)
-    }
-}
-
-impl Drop for WaitingScan<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Waits at most `limit` behind another removal, and while `yields` says that
-/// others go first, then reports it busy, for [`queued`] to repeat.
-fn take_turn(
-    turn: &Mutex<()>,
-    limit: Duration,
-    yields: impl Fn() -> bool,
-) -> Result<MutexGuard<'_, ()>> {
-    let deadline = Instant::now() + limit;
-    let mut pause = Duration::from_millis(10);
-    loop {
-        if !yields() {
-            match turn.try_lock() {
-                Ok(guard) => return Ok(guard),
-                Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
-                Err(TryLockError::WouldBlock) => {}
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(Error::new(
-                SOURCE_BUSY,
-                "another Gate removal of this main worktree is running; retry after it finishes",
-            ));
-        }
-        std::thread::sleep(pause);
-        pause = (pause * 2).min(Duration::from_millis(250));
-    }
-}
-
-/// Waits for `source`'s `turn`. A deletion can take minutes and a removal is
-/// recorded only after its scan, whose caller has a limit, so waiting scans go
-/// before deletions.
-fn queue_turn<'a>(turn: &'a Mutex<()>, source: &Path, deletes: bool) -> Result<MutexGuard<'a, ()>> {
-    let scans = waiting_scans(source);
-    if deletes {
-        // Reports busy soon, so that a removal cancelled while it queues never
-        // starts deleting when its turn comes.
-        take_turn(turn, Duration::from_secs(1), || {
-            scans.load(Ordering::SeqCst) > 0
-        })
-    } else {
-        let _waiting = WaitingScan::new(&scans);
-        take_turn(turn, Duration::from_secs(20), || false)
-    }
-}
 
 fn removal_report(
     intent: &Intent,
@@ -1248,8 +1131,8 @@ fn removal_report(
     if let Some(digest) = confirm {
         args.extend(["--confirm", digest]);
     }
-    let turn = removal_turn(&intent.source.path);
-    let _turn = queue_turn(&turn, &intent.source.path, confirm.is_some())?;
+    // Gate arbitrates shared source access and exclusive checkout access.
+    // Sibling checkouts can be scanned and removed concurrently.
     let data = match process::json(
         &intent.executable,
         &intent.source.path,
@@ -1547,90 +1430,5 @@ impl Removal {
     #[must_use]
     pub fn remaining(&self) -> Option<Value> {
         Some(self.report["remaining"].clone()).filter(Value::is_object)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Error, SOURCE_BUSY, WaitingScan, queued, removal_turn, take_turn, waiting_scans};
-    use std::{path::Path, sync::atomic::Ordering, time::Duration};
-
-    #[test]
-    fn removals_of_one_source_take_turns_while_other_sources_proceed() {
-        let source = Path::new("/acme/turns/main");
-        let held = removal_turn(source);
-        let _held = held.lock().unwrap();
-        assert!(removal_turn(source).try_lock().is_err());
-        assert!(
-            removal_turn(Path::new("/acme/turns/other"))
-                .try_lock()
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn a_call_behind_a_running_removal_reports_busy_at_its_limit() {
-        let turn = removal_turn(Path::new("/acme/turns/limit"));
-        let held = turn.lock().unwrap();
-        let error = take_turn(&turn, Duration::ZERO, || false).unwrap_err();
-        assert_eq!(error.code, "gate_source_busy");
-        drop(held);
-        assert!(take_turn(&turn, Duration::ZERO, || false).is_ok());
-    }
-
-    #[test]
-    fn a_deletion_lets_the_waiting_scans_of_its_source_go_first() {
-        let source = Path::new("/acme/turns/scans");
-        let turn = removal_turn(source);
-        let scans = waiting_scans(source);
-        let delete = || take_turn(&turn, Duration::ZERO, || scans.load(Ordering::SeqCst) > 0);
-        let waiting = WaitingScan::new(&scans);
-        assert_eq!(delete().unwrap_err().code, SOURCE_BUSY);
-        assert!(take_turn(&turn, Duration::ZERO, || false).is_ok());
-        assert_eq!(
-            waiting_scans(Path::new("/acme/turns/unrelated")).load(Ordering::SeqCst),
-            0
-        );
-        drop(waiting);
-        assert!(delete().is_ok());
-    }
-
-    #[test]
-    fn a_busy_call_repeats_until_it_settles_or_the_caller_gives_up() {
-        let busy = || Error::new(SOURCE_BUSY, "busy");
-        let mut calls = 0;
-        let settled = queued(
-            || Ok(false),
-            || {
-                calls += 1;
-                if calls < 3 { Err(busy()) } else { Ok(calls) }
-            },
-        );
-        assert_eq!(settled.unwrap(), 3);
-
-        let given_up = queued(|| Ok(true), || Err::<(), _>(busy()));
-        assert_eq!(given_up.unwrap_err().code, SOURCE_BUSY);
-
-        // Giving up during the pause is seen before the source is tried again.
-        let (mut checks, mut calls) = (0, 0);
-        let paused = queued(
-            || {
-                checks += 1;
-                Ok(checks == 2)
-            },
-            || {
-                calls += 1;
-                if calls == 1 { Err(busy()) } else { Ok(()) }
-            },
-        );
-        assert_eq!(paused.unwrap_err().code, SOURCE_BUSY);
-        assert_eq!(calls, 1);
-
-        // Any other failure is the call's outcome, never a reason to wait.
-        let refused = queued(
-            || panic!("only a busy source waits"),
-            || Err::<(), _>(Error::new("gate_refused", "dirty")),
-        );
-        assert_eq!(refused.unwrap_err().code, "gate_refused");
     }
 }

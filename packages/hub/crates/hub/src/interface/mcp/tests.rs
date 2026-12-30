@@ -1553,7 +1553,7 @@ fn admission_separates_reads_changes_and_owned_executions() {
     // Parked agent waits keep their own workers, away from executions.
     let wait = admission("agent_wait", &json!({"execution":"acme"}));
     assert_eq!((wait.lane, wait.key, wait.timeout), (WAITS, None, None));
-    // A removal and its preview can queue, so they never hold up short calls.
+    // A removal and its preview can scan large trees. Keep short calls responsive.
     for name in ["workspace_remove", "workspace_remove_preview"] {
         for arguments in [
             json!({"workspace":"acme"}),

@@ -1315,7 +1315,6 @@ fn workspace_batch(
                 .into());
             }
             let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
-            let resolved = batch::resolve_workspaces(&project.state, &selected)?;
             let make_single =
                 |id: &str, item_confirm: Option<String>, stops: Option<Vec<String>>| {
                     let mut single = cli.clone();
@@ -1334,23 +1333,23 @@ fn workspace_batch(
                         workspaces.clear();
                         *confirm = item_confirm;
                         removal.reviewed_stops = stops;
+                        removal.reviewed_batch = None;
                     }
                     single
                 };
             if *dry_run || removal.selection().is_empty() {
-                let items: Vec<_> = resolved
-                    .into_iter()
-                    .map(|(label, id)| (label, make_single(&id, None, None)))
-                    .collect();
-                let shared = (!*dry_run).then_some(project.state.as_path());
-                return Ok(Some(batch::run_commands(shared, items, wait)));
+                return Ok(Some(batch::cleanup::unconfirmed(
+                    &project.state,
+                    &selected,
+                    *dry_run,
+                    wait,
+                    &make_single,
+                )?));
             }
-            Ok(Some(batch_digest_confirmed(
+            Ok(Some(batch::cleanup::run(
                 cli,
                 &project.state,
-                "workspace_remove",
-                "remove",
-                &resolved,
+                &selected,
                 confirm.as_deref(),
                 wait,
                 &make_single,
@@ -1379,7 +1378,6 @@ fn workspace_batch(
                 .into());
             }
             let project = workspaces::project::locate(&cli.root, cli.root_explicit)?;
-            let resolved = batch::resolve_workspaces(&project.state, &selected)?;
             let make_single =
                 |id: &str, item_confirm: Option<String>, _stops: Option<Vec<String>>| {
                     let mut single = cli.clone();
@@ -1399,12 +1397,10 @@ fn workspace_batch(
                     }
                     single
                 };
-            Ok(Some(batch_digest_confirmed(
+            Ok(Some(batch::cleanup::run(
                 cli,
                 &project.state,
-                "workspace_data_reset",
-                "data-reset",
-                &resolved,
+                &selected,
                 confirm.as_deref(),
                 wait,
                 &make_single,
@@ -1642,198 +1638,6 @@ fn workspace_batch(
         }
         _ => Ok(None),
     }
-}
-
-type SingleWorkspaceCli<'a> = &'a dyn Fn(&str, Option<String>, Option<Vec<String>>) -> Cli;
-
-struct ConfirmedBatchItem {
-    label: String,
-    id: String,
-    digest: Option<String>,
-    stops: Option<Vec<String>>,
-}
-
-/// Shared combined-review, single-confirmation-digest and parallel-execution
-/// flow for destructive multi-workspace commands (`remove` and `data-reset`).
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "Combines preview, digest binding, interactive prompt and parallel apply for one destructive batch"
-)]
-fn batch_digest_confirmed(
-    cli: &Cli,
-    state_root: &std::path::Path,
-    kind: &str,
-    action_label: &str,
-    resolved: &[(String, String)],
-    confirm: Option<&str>,
-    wait: Option<&workspaces::Wait<'_>>,
-    make_single: SingleWorkspaceCli<'_>,
-) -> Result<Value, CommandError> {
-    use crate::interface::batch;
-    let preview_all = || -> Result<Vec<(String, String, Value)>, CommandError> {
-        let preview_inputs: Vec<_> = resolved
-            .iter()
-            .map(|(label, id)| (label.clone(), id.clone(), make_single(id, None, None)))
-            .collect();
-        #[cfg(unix)]
-        let snapshot = std::sync::Arc::new(workspaces::engine::Engine::inspection(state_root)?);
-        let previews = batch::parallel_map(None, preview_inputs, |(label, id, single)| {
-            // An expired or cancelled batch skips the reviews it has left.
-            wait.map_or(Ok(()), workspaces::Wait::admit_deletion)?;
-            #[cfg(unix)]
-            let _shared = workspaces::manager::transport::Review::share(state_root, &snapshot)?;
-            workspaces::command_waiting(&single, None, wait).map(|data| (label, id, data))
-        });
-        Ok(previews.into_iter().collect::<workspaces::Result<_>>()?)
-    };
-    let preview_envelope = |previews: Vec<(String, String, Value)>| {
-        batch::envelope(
-            previews
-                .into_iter()
-                .map(|(label, _, data)| batch::ItemOutcome::success(label, data))
-                .collect(),
-        )
-    };
-    let build_plan = |previews: &[(String, String, Value)]| -> Result<
-        (String, Value, Vec<ConfirmedBatchItem>),
-        CommandError,
-    > {
-        let mut digest_pairs = Vec::with_capacity(previews.len());
-        let mut entries = Vec::with_capacity(previews.len());
-        let mut all_stops = Vec::new();
-        let mut per_item = Vec::with_capacity(previews.len());
-        for (label, id, data) in previews {
-            let item_digest = data["digest"].as_str().map(str::to_owned);
-            let stops: Option<Vec<String>> = data["stops"].as_array().map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            });
-            if let Some(list) = &stops {
-                all_stops.extend(list.iter().cloned());
-            }
-            let bound_digest = match &item_digest {
-                Some(d) => d.clone(),
-                None if data["confirmation_required"] == true => {
-                    return Err(workspaces::Error::new(
-                        "internal",
-                        format!(
-                            "preview for workspace {label} ({id}) requires confirmation but returned no digest"
-                        ),
-                    )
-                    .into());
-                }
-                None => "none".to_owned(),
-            };
-            digest_pairs.push((id.clone(), bound_digest));
-            entries.push(data.clone());
-            per_item.push(ConfirmedBatchItem {
-                label: label.clone(),
-                id: id.clone(),
-                digest: item_digest,
-                stops,
-            });
-        }
-        let combined = batch::combined_digest(kind, &digest_pairs);
-        let needs_confirm = previews
-            .iter()
-            .any(|(_, _, data)| data["confirmation_required"] == true);
-        let plan = json!({
-            "batch": true,
-            "action": action_label,
-            "confirmation_required": needs_confirm,
-            "digest": combined,
-            "count": previews.len(),
-            "address": format!("{action_label} {} workspaces", previews.len()),
-            "workspace_ids": previews.iter().map(|(_, id, _)| id.clone()).collect::<Vec<_>>(),
-            "workspaces": entries,
-            "stops": all_stops,
-        });
-        Ok((combined, plan, per_item))
-    };
-    let apply_items = |per_item: Vec<ConfirmedBatchItem>| -> Value {
-        let work: Vec<_> = per_item
-            .into_iter()
-            .map(|item| (item.label, make_single(&item.id, item.digest, item.stops)))
-            .collect();
-        // An in-process owner would hold the writer lease the manager needs.
-        // The items carry the confirmation also when a prompt just gave it.
-        let shared = work
-            .iter()
-            .all(|(_, single): &(_, Cli)| !workspaces::outlives_command(&single.command, wait))
-            .then_some(state_root);
-        if cli.json || !io::stdout().is_terminal() {
-            return batch::run_commands(shared, work, wait);
-        }
-        // Each workspace's steps as they start; the results follow at the end.
-        let steps = std::sync::Mutex::new(BTreeMap::new());
-        let report = |label: &str, value: &Value| {
-            let Some(step) = workspaces::removal_step(value) else {
-                return;
-            };
-            let mut steps = steps
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if steps.insert(label.to_owned(), step) != Some(step) {
-                let _ = writeln!(
-                    io::stdout().lock(),
-                    "  {}: {step}",
-                    crate::escape_controls(label)
-                );
-            }
-        };
-        batch::run_reporting(shared, work, wait, Some(&report))
-    };
-
-    if let Some(provided) = confirm {
-        let previews = preview_all()?;
-        let (combined, _, per_item) = build_plan(&previews)?;
-        if combined != provided {
-            return Err(workspaces::Error::new(
-                "inventory_changed",
-                "one or more workspaces changed since you reviewed the batch; review again",
-            )
-            .into());
-        }
-        return Ok(apply_items(per_item));
-    }
-
-    if !cli.json && output::interactive() {
-        let say = |line: &str| {
-            let _ = writeln!(io::stdout().lock(), "{line}");
-        };
-        loop {
-            say(&format!("Checking {} workspaces...", resolved.len()));
-            let previews = preview_all()?;
-            let (combined, plan, _) = build_plan(&previews)?;
-            if plan["confirmation_required"] != true {
-                return Ok(preview_envelope(previews));
-            }
-            let (text, _) = batch::render(&plan);
-            say(&text);
-            if !output::confirm(&cli.command, &plan)
-                .map_err(|error| workspaces::Error::new("prompt", error.to_string()))?
-            {
-                return Ok(json!({"cancelled_by_user": true}));
-            }
-            say("Checking that nothing changed...");
-            let fresh = preview_all()?;
-            let (fresh_combined, _, per_item) = build_plan(&fresh)?;
-            if fresh_combined != combined {
-                say("\nThis changed since you reviewed it. Review it again:\n");
-                continue;
-            }
-            return Ok(apply_items(per_item));
-        }
-    }
-
-    let previews = preview_all()?;
-    let (_, plan, _) = build_plan(&previews)?;
-    if plan["confirmation_required"] != true {
-        return Ok(preview_envelope(previews));
-    }
-    Ok(plan)
 }
 
 fn workspace_chosen(

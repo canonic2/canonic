@@ -1162,7 +1162,7 @@ fn admission(name: &str, arguments: &Value) -> Admission {
         | "plugin_workflow_reconcile" => (EXECUTIONS, false),
         // Waiting creations and removals hold a worker for minutes, so they
         // leave the other lanes free for short calls such as operation_cancel.
-        // A removal's review can queue, so it waits even with `no_wait`.
+        // A removal inspects the checkout even with `no_wait`.
         "workspace_remove" | "workspace_remove_preview" => (EXECUTIONS, true),
         "workspace_create" | "workspace_attach" | "workspace_prepare" | "workspace_data_reset"
             if arguments["no_wait"] != true && arguments["deferred"] != true =>

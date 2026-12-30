@@ -123,16 +123,7 @@ impl Engine {
                 if self.cleanup_cancelled(&op.id)? {
                     return self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {});
                 }
-                let plan = match gate::queued(
-                    || self.cleanup_cancelled(&op.id),
-                    || gate::preparation_removal(intent, Some(digest), *discard_changes),
-                ) {
-                    // Queued calls end busy only when cancelled.
-                    Err(error) if error.code == gate::SOURCE_BUSY => {
-                        return self.finish_cleanup(op, Phase::Cancelled, None, None, |_| {});
-                    }
-                    plan => plan?,
-                };
+                let plan = gate::preparation_removal(intent, Some(digest), *discard_changes)?;
                 if !plan.removed {
                     return Err(Error::new(
                         "checkout_ambiguous",
