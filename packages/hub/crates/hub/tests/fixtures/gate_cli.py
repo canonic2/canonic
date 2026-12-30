@@ -162,6 +162,13 @@ elif args[:2] == ["worktree", "remove"]:
     if "--confirm" in args:
         if args[args.index("--confirm") + 1] != digest:
             refuse("worktree inventory changed")
+        # One confirmed call fails: before any effect, as the worktree changes, or after removal.
+        failure = state.pop("confirm_failure", None)
+        if failure == "changed":
+            state["discard_revision"] = state.get("discard_revision", 0) + 1
+        if failure in ("refused", "changed"):
+            save()
+            refuse("fixture refused the confirmed removal")
         if not state.get("removed"):
             for detail in report["repository_details"].values():
                 git(git_source, "worktree", "remove", detail["worktree_entry"])
@@ -170,6 +177,9 @@ elif args[:2] == ["worktree", "remove"]:
             state["removed"] = True
             state["removed_discard"] = discard
             save()
+        if failure == "after_removal":
+            save()
+            refuse("fixture failed after removing the worktree")
     removed = state.get("removed", False)
     result({"location": report["location"], "source": report["source"], "branch": report["branch"],
         "ready": False, "repositories": report["repositories"], "repository_details": report["repository_details"],

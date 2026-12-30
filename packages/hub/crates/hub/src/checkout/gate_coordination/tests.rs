@@ -104,6 +104,15 @@ impl Drop for Fixture {
     }
 }
 
+/// Waits until no cleanup worker holds the engine.
+fn idle(engine: &Arc<Engine>) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Arc::strong_count(engine) > 1 {
+        assert!(Instant::now() < deadline, "cleanup worker did not exit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn settle(engine: &Arc<Engine>, operation: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -112,13 +121,7 @@ fn settle(engine: &Arc<Engine>, operation: &str) -> Value {
             result["operation"]["phase"].as_str(),
             Some("accepted" | "effect_pending")
         ) {
-            while Arc::strong_count(engine) > 1 {
-                assert!(
-                    Instant::now() < deadline,
-                    "cleanup worker did not release ownership"
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            idle(engine);
             // The worker may have forgotten the record since.
             return engine.operation(operation).unwrap();
         }
@@ -1098,11 +1101,7 @@ fn a_busy_gate_confirmation_preserves_the_workspace_for_a_fresh_removal() {
     let started = clean(Some(fresh["digest"].as_str().unwrap().into()));
     let operation = started["operation"]["id"].as_str().unwrap();
     let generation = started["operation"]["generation_id"].as_str().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Arc::strong_count(&engine) > 1 {
-        assert!(Instant::now() < deadline, "cleanup worker did not exit");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    idle(&engine);
     assert_eq!(
         engine.crash.lock().unwrap().as_deref(),
         Some("hit:remove_after_checkout")
@@ -1122,6 +1121,179 @@ fn a_busy_gate_confirmation_preserves_the_workspace_for_a_fresh_removal() {
     let done = settle(&engine, operation);
     assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
     assert_eq!(removals(&f, true), 2, "recovery must not delete twice");
+}
+
+#[test]
+fn a_first_gate_removal_attempt_scans_once_and_an_interrupted_one_scans_again() {
+    let f = Fixture::new();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (operation, _) = engine
+        .reserve_gate(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &id().unwrap(),
+        )
+        .unwrap();
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    let clean = |confirm: Option<String>| {
+        engine
+            .dispatch(Action::Cleanup {
+                workspace: operation.workspace_id.clone(),
+                selection: CleanupSelection {
+                    worktree: true,
+                    ..Default::default()
+                },
+                confirm,
+                request_id: id().unwrap(),
+            })
+            .unwrap()
+    };
+    let digest = clean(None)["digest"].as_str().unwrap().to_owned();
+    let reviewed = removals(&f, false);
+
+    // The confirmation's own scan is the only one before Gate's confirmed call.
+    *engine.crash.lock().unwrap() = Some("remove_before_checkout".into());
+    let started = clean(Some(digest));
+    let operation = started["operation"]["id"].as_str().unwrap();
+    let generation = started["operation"]["generation_id"].as_str().unwrap();
+    idle(&engine);
+    assert_eq!(
+        engine.crash.lock().unwrap().as_deref(),
+        Some("hit:remove_before_checkout")
+    );
+    assert_eq!(removals(&f, false), reviewed + 1);
+    assert_eq!(removals(&f, true), 0);
+    assert!(f.target.exists());
+
+    // Another manager cannot know what the interrupted attempt did.
+    drop(engine);
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    engine.recover_cleanup(operation, generation).unwrap();
+    let done = settle(&engine, operation);
+    assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+    assert_eq!(removals(&f, false), reviewed + 2);
+    assert_eq!(removals(&f, true), 1);
+    assert_eq!(
+        done["operation"]["cleanup"]["results"]["checkout"]["deleted"], 1,
+        "{done}"
+    );
+    assert!(!f.target.exists());
+}
+
+#[test]
+fn a_cancelled_gate_removal_records_what_gate_already_removed_after_one_scan() {
+    let f = Fixture::new();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (operation, _) = engine
+        .reserve_gate(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &id().unwrap(),
+        )
+        .unwrap();
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    let clean = |confirm: Option<String>| {
+        engine
+            .dispatch(Action::Cleanup {
+                workspace: operation.workspace_id.clone(),
+                selection: CleanupSelection {
+                    worktree: true,
+                    ..Default::default()
+                },
+                confirm,
+                request_id: id().unwrap(),
+            })
+            .unwrap()
+    };
+    let digest = clean(None)["digest"].as_str().unwrap().to_owned();
+
+    // Gate removes the checkout, and Hub stops before recording it.
+    *engine.crash.lock().unwrap() = Some("remove_after_checkout".into());
+    let started = clean(Some(digest));
+    let operation = started["operation"]["id"].as_str().unwrap();
+    let generation = started["operation"]["generation_id"].as_str().unwrap();
+    idle(&engine);
+    assert!(!f.target.exists());
+    let scanned = removals(&f, false);
+    drop(engine);
+
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    engine
+        .dispatch(Action::cancel(operation, Some(generation.into())))
+        .unwrap();
+    engine.recover_cleanup(operation, generation).unwrap();
+    let done = settle(&engine, operation);
+    assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+    assert_eq!(done["operation"]["detail"], "cleanup_cancelled", "{done}");
+    assert_eq!(removals(&f, false), scanned + 1);
+    assert_eq!(
+        removals(&f, true),
+        1,
+        "a removed checkout is not removed again"
+    );
+}
+
+/// Confirms a worktree cleanup whose confirmed Gate call fails as `failure`.
+fn cleanup_with_failed_confirmation(failure: &str) -> (Fixture, Value) {
+    let f = Fixture::new();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (operation, _) = engine
+        .reserve_gate(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &id().unwrap(),
+        )
+        .unwrap();
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    f.state(|state| state["confirm_failure"] = json!(failure));
+    let done = confirmed_cleanup(
+        &engine,
+        &operation.workspace_id,
+        CleanupSelection {
+            worktree: true,
+            ..Default::default()
+        },
+    );
+    // The review, the confirmation and the one after the failed call.
+    assert_eq!(removals(&f, false), 3, "{done}");
+    assert_eq!(removals(&f, true), 1, "{done}");
+    (f, done)
+}
+
+#[test]
+fn a_failed_gate_confirmation_is_settled_by_one_more_scan() {
+    // Gate finished before it failed: the removal is recorded.
+    let (f, done) = cleanup_with_failed_confirmation("after_removal");
+    assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+    assert_eq!(
+        done["operation"]["cleanup"]["results"]["checkout"]["deleted"], 1,
+        "{done}"
+    );
+    assert!(!f.target.exists());
+
+    // The worktree changed after the confirmation, which names the refusal.
+    let (f, done) = cleanup_with_failed_confirmation("changed");
+    assert_eq!(done["operation"]["phase"], "recovery_required", "{done}");
+    assert_eq!(done["operation"]["detail"], "checkout_changed", "{done}");
+    assert!(f.target.exists());
+
+    // Any other refusal is reported as Gate gave it.
+    let (f, done) = cleanup_with_failed_confirmation("refused");
+    assert_eq!(done["operation"]["phase"], "recovery_required", "{done}");
+    assert_eq!(done["operation"]["detail"], "gate_refused", "{done}");
+    assert!(f.target.exists());
 }
 
 #[test]
@@ -2988,6 +3160,49 @@ fn gate_branch_targets_use_unpinned_git_executable_and_keep_saved_format_compati
         git(&f.git.source, &["for-each-ref", "refs/heads/review"]),
         ""
     );
+}
+
+#[test]
+fn gate_branch_targets_plan_every_repository_and_report_the_first_refusal() {
+    let f = Fixture::new();
+    let intent = gate::create_intent(&f.source, &f.target, "review").unwrap();
+    let receipt = gate::prepare(&intent).unwrap();
+    let removal = gate::removal_plan(&intent, &receipt, &[], false).unwrap();
+    gate::remove(&intent, &receipt, &removal.digest, &[], false).unwrap();
+    // A second repository with the first one's public entries and provenance.
+    let mut saved = serde_json::to_value(&receipt).unwrap();
+    saved["repositories"] = json!(["a", "b"]);
+    saved["report"]["repositories"] = json!(["a", "b"]);
+    let details = saved["report"]["repository_details"]["a"].clone();
+    saved["report"]["repository_details"]["b"] = details;
+    let provenance = saved["branch_sources"]["a"].clone();
+    saved["branch_sources"]["b"] = provenance;
+    let plan = |saved: &Value| {
+        let receipt = serde_json::from_value(saved.clone()).unwrap();
+        gate::branch_targets(&receipt, false, true)
+    };
+    assert_eq!(plan(&saved).unwrap().len(), 2);
+
+    // Each repository is refused for its own reason, and the first one's is reported.
+    let unlisted = |saved: &mut Value, id: &str| {
+        saved["report"]["repository_details"][id]
+            .as_object_mut()
+            .unwrap()
+            .remove("source_entry");
+    };
+    let unreceipted = |saved: &mut Value, id: &str| {
+        saved["branch_sources"].as_object_mut().unwrap().remove(id);
+    };
+    let mut first = saved.clone();
+    unlisted(&mut first, "a");
+    unreceipted(&mut first, "b");
+    let refusal = plan(&first).unwrap_err().message;
+    assert!(refusal.contains("source_entry for a"), "{refusal}");
+    let mut second = saved;
+    unreceipted(&mut second, "a");
+    unlisted(&mut second, "b");
+    let refusal = plan(&second).unwrap_err().message;
+    assert!(refusal.contains("retained public source"), "{refusal}");
 }
 
 #[test]

@@ -869,6 +869,9 @@ fn entry_path(details: &BTreeMap<String, Value>, id: &str, field: &str) -> Resul
         })
 }
 
+/// Repositories whose branch checks run at the same time.
+const PLANNED_TOGETHER: usize = 4;
+
 /// Plans cleanup of the workspace branch in each repository. A live checkout
 /// is observed through Gate first; a deleted or absent one uses the source
 /// identities and creation provenance retained at acceptance, since Gate cannot
@@ -892,40 +895,56 @@ pub fn branch_targets(
     let receipt = refreshed.as_ref().unwrap_or(receipt);
     let observed = report(&receipt.report)?;
     let git = super::git::Git::installed()?;
-    let targets: Vec<_> = observed
-        .repositories
-        .iter()
-        .map(|id| {
-            let source = entry(&observed.repository_details, id, "source_entry")?;
-            // Git lists a registration whose folder is gone at its recorded path.
-            let worktree = removing
-                .then(|| {
-                    if absent {
-                        entry_path(&observed.repository_details, id, "worktree_entry")
-                            .map(|path| canonical(&path))
-                    } else {
-                        entry(&observed.repository_details, id, "worktree_entry")
-                    }
+    let plan = |id: &String| {
+        let source = entry(&observed.repository_details, id, "source_entry")?;
+        // Git lists a registration whose folder is gone at its recorded path.
+        let worktree = removing
+            .then(|| {
+                if absent {
+                    entry_path(&observed.repository_details, id, "worktree_entry")
+                        .map(|path| canonical(&path))
+                } else {
+                    entry(&observed.repository_details, id, "worktree_entry")
+                }
+            })
+            .transpose()?;
+        // Only a live checkout can show which branch it has checked out; a
+        // missing repository folder there just reports none.
+        let checkout = (!absent)
+            .then(|| entry_path(&observed.repository_details, id, "worktree_entry"))
+            .transpose()?;
+        let created = branch_created(receipt, &observed, id, &source, &git, absent)?;
+        super::git::branches::Target::plan(
+            &source,
+            &git,
+            false,
+            &receipt.branch,
+            worktree.as_deref(),
+            created,
+            checkout.as_deref(),
+        )
+    };
+    // Each repository's checks read only that repository, so a few run side
+    // by side. The first repository's refusal is the one reported.
+    let plan = &plan;
+    let mut targets = Vec::new();
+    for group in observed.repositories.chunks(PLANNED_TOGETHER) {
+        let planned = std::thread::scope(|scope| {
+            let running: Vec<_> = group
+                .iter()
+                .map(|id| scope.spawn(move || plan(id)))
+                .collect();
+            running
+                .into_iter()
+                .map(|running| match running.join() {
+                    Ok(targets) => targets,
+                    Err(panic) => std::panic::resume_unwind(panic),
                 })
-                .transpose()?;
-            // Only a live checkout can show which branch it has checked out; a
-            // missing repository folder there just reports none.
-            let checkout = (!absent)
-                .then(|| entry_path(&observed.repository_details, id, "worktree_entry"))
-                .transpose()?;
-            let created = branch_created(receipt, &observed, id, &source, &git, absent)?;
-            super::git::branches::Target::plan(
-                &source,
-                &git,
-                false,
-                &receipt.branch,
-                worktree.as_deref(),
-                created,
-                checkout.as_deref(),
-            )
-        })
-        .collect::<Result<_>>()?;
-    Ok(targets.into_iter().flatten().collect())
+                .collect::<Result<Vec<_>>>()
+        })?;
+        targets.extend(planned.into_iter().flatten());
+    }
+    Ok(targets)
 }
 
 fn branch_created(
