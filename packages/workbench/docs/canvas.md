@@ -172,6 +172,10 @@ artboard's real size, whatever the zoom.
 A page's [`sizes`](pages-and-scenarios.md#sizes) decide which sizes are
 enabled.
 
+A [layered image page](layered-images.md#see-it-on-the-canvas) is the size of
+its file's canvas. The size switcher is unavailable while one is showing, and
+its artboard has no edges to drag.
+
 ## Zoom and pan
 
 The canvas behaves like Figma's:
@@ -193,6 +197,10 @@ scroll position.
 
 Until you zoom or pan by hand, the artboard stays fitted: changing size or
 resizing the editor fits it again. Fitting never magnifies past 100%.
+
+A [layered image page](layered-images.md#see-it-on-the-canvas) is drawn again
+at each zoom level, so its text and shapes stay sharp as you move in. It has
+nothing to scroll: over it, the wheel pans the canvas.
 
 These shortcuts work while a page has focus, because the workbench reads them
 inside the pages it serves, and through Storybook's key channel for a Storybook

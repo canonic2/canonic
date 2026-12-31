@@ -333,11 +333,11 @@ items:
 | --- | --- | --- | --- |
 | `label` | string | yes | The page's name in the sidebar, in screenshots, and in handoffs. |
 | `lensLabel` | nonempty string | no | Label of this page's authored lens. Defaults to **Design** for HTML, or `previews.lensLabel` then **Preview** for a discovered TypeScript preview. Renames the existing lens without changing its identity. Docs lenses use implementation `label` instead. A Markdown page has no authored lens; `lensLabel` on one is reported. |
-| `src` | path | yes | The HTML file, [preview definition](#previews), or Markdown file of a [Markdown page](docs-pages.md#a-markdown-page), relative to the project root. |
+| `src` | path | yes | The HTML file, [preview definition](#previews), Markdown file of a [Markdown page](docs-pages.md#a-markdown-page), or `.design.json` file, `.design` folder or `.design.zip` archive of a [layered image page](layered-images.md#see-it-on-the-canvas), relative to the project root. |
 | `docs` | path | no | The page's [docs](docs-pages.md): a `.md` file relative to the project root. Gives the page its docs lenses. Reported on a Markdown page, which is its own docs. |
 | `icon` | Lucide icon name | no | Overrides the collection's icon for this page. |
 | `scenarios` | list of [scenarios](#scenarios) | no | Variations of the page. Shown only when there are two or more. |
-| `sizes` | list of [sizes](#sizes) | no | Which artboard sizes the page supports. Defaults to all four. A Markdown page has no artboard; `sizes` on one is reported and ignored. In a docs lens, the docs fill the canvas whatever the sizes. |
+| `sizes` | list of [sizes](#sizes) | no | Which artboard sizes the page supports. Defaults to all four. A Markdown page has no artboard; `sizes` on one is reported and ignored. In a docs lens, the docs fill the canvas whatever the sizes. A layered image page is the size of its file; `sizes` on one are not used. |
 | `implementations` | map | no | [Where this page is in each implementation](#a-pages-implementations). For a page with docs, also its docs lenses: each `docs` implementation and its example source. |
 | `lens` | implementation name | no | A Markdown page only: the docs lens it opens with, one of its `docs` implementations. Defaults to its first. On any other page, it is reported. |
 | `code` | map | no | [Where this page's code lives](#code-pointers), per implementation. |
@@ -355,6 +355,25 @@ including a page with a query string (`preview/index.html?component=button`).
 A `src` ending in `.md` is a [Markdown page](docs-pages.md#a-markdown-page):
 docs with live examples and no design, filling the canvas instead of an
 artboard. Any other page can have docs too, with `docs`.
+
+A `src` ending in `.design.json`, `.design` or `.design.zip` is a
+[layered image page](layered-images.md#see-it-on-the-canvas): a
+[layered image](layered-images.md) that Workbench draws on the canvas itself,
+sharp at every zoom and again each time the file is saved.
+
+```yaml
+- label: Night drive
+  src: covers/night-drive.design.json
+```
+
+The three endings are the three ways a layered image is
+[kept](layered-images.md#keep-it-in-a-folder-or-send-it-as-one-file): one
+JSON file, a folder or an archive. Name a folder without a `/` at its end:
+`covers/night-drive.design/` is that folder's `index.html`, as for any
+folder.
+
+Its artboard is the size of the file's `canvas`, so `sizes` and the size
+switcher don't apply to it. Scenarios don't change what it shows.
 
 ## Scenarios
 
