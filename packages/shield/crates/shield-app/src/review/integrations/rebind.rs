@@ -18,54 +18,118 @@ pub(super) const REASON: &str = "equivalent private launcher rebind";
 
 /// Runtime startup may repair exact owned launchers; diagnostics never call it.
 /// Failure leaves that launcher unavailable without revoking portable policy.
+/// Lock contention defers silently because another publisher or writer already
+/// owns the lock.
 pub(in crate::review) fn resume(context: &Context, initial: &State) {
+    resume_with(context, initial, false);
+}
+
+/// MCP startup runs before selecting its agent adapter, so adopting a
+/// committed Hub definition waits within the bounded lease window rather than
+/// falling back to the generic adapter on brief contention.
+pub(in crate::review) fn resume_connection(context: &Context, initial: &State) {
+    resume_with(context, initial, true);
+}
+
+fn resume_with(context: &Context, initial: &State, wait_for_adoption: bool) {
     let _trace = crate::diagnostics::trace::span("integration.rebind");
     crate::diagnostics::trace::count("integration.rebind_attempts", 1);
-    if let Err(error) = resume_inner(context, initial)
+    let report_locked =
+        wait_for_adoption && registration(&initial.operator).ok().flatten().is_none();
+    if let Err(error) = resume_inner(context, initial, wait_for_adoption)
         && !matches!(error, Error::PolicyFileConflict(_))
+        && (report_locked || !matches!(error, Error::Locked))
     {
         eprintln!("Shield launcher maintenance unavailable ({})", error.code());
     }
 }
 
-fn resume_inner(context: &Context, initial: &State) -> Result<(), Error> {
+fn rebind_due(state: &State) -> bool {
+    state.operator["mcp_rebind_pending"] == true || portable::needed(state)
+}
+
+fn resume_inner(context: &Context, initial: &State, wait_for_adoption: bool) -> Result<(), Error> {
     if let Some(plan) = pending(&initial.operator)? {
-        // The owner is a policy revision, which only the files give.
-        if plan.automatic()
-            && let Some(owner) = activation::current_owner(
-                &Store::open(Path::new(&context.project_root))?.read_following_files()?,
-            )
-        {
-            let guard = crate::review::publication::ProjectionLease::acquire(Path::new(
-                &context.project_root,
-            ))?;
-            activation::resume_guarded(context, None, &owner, &guard)?;
+        if plan.automatic() {
+            let root = Path::new(&context.project_root);
+            let guard = crate::review::publication::ProjectionLease::try_acquire(root)?;
+            guard.check(context)?;
+            let store = Store::open(root)?;
+            let mut state = store.read_checkpoint()?;
+            state.check(context)?;
+            state.check_operations()?;
+            if pending(&state.operator)?.is_some_and(|plan| plan.automatic()) {
+                crate::review::files::sync(context, &mut state)?;
+                if let Some(owner) = activation::current_owner(&state) {
+                    activation::resume_guarded(context, None, &owner, &guard)?;
+                }
+            }
         }
         return Ok(());
     }
-    let Some(previous) = registration(&initial.operator)? else {
+    if registration(&initial.operator)?.is_none() {
         // An adopted registration gets the agent outputs its policy produces.
-        if adopt_host(context, initial)? {
+        let mode = if wait_for_adoption {
+            AdoptWait::Bounded
+        } else {
+            AdoptWait::Try
+        };
+        if adopt_host(context, initial, mode)? {
             agent_outputs::resume(context, None)?;
         }
         return Ok(());
-    };
-    let migrate_native = portable::needed(initial);
-    if initial.operator["mcp_rebind_pending"] != true && !migrate_native {
+    }
+    if !rebind_due(initial) {
         return agent_outputs::resume(context, Some(initial));
     }
     initial.check_operations()?;
-    let guard =
-        crate::review::publication::ProjectionLease::acquire(Path::new(&context.project_root))?;
-    guard.check(context)?;
+    rebind_registered(context)
+}
+
+/// Wait for an eligible committed Hub adoption on explicit setup after startup
+/// maintenance deferred while another publisher held the lease.
+pub(super) fn adopt_waiting(
+    context: &Context,
+    checkpoint: crate::review::Checkpoint<'_>,
+) -> Result<bool, Error> {
+    let initial = Store::open(Path::new(&context.project_root))?.read_checkpoint()?;
+    initial.check(context)?;
+    if registration(&initial.operator)?.is_some() || pending(&initial.operator)?.is_some() {
+        return Ok(false);
+    }
+    adopt_host(context, &initial, AdoptWait::Checkpoint(checkpoint))
+}
+
+#[derive(Clone, Copy)]
+enum AdoptWait<'a> {
+    Try,
+    Bounded,
+    Checkpoint(crate::review::Checkpoint<'a>),
+}
+
+fn rebind_registered(context: &Context) -> Result<(), Error> {
     let root = Path::new(&context.project_root);
+    let guard = crate::review::publication::ProjectionLease::try_acquire(root)?;
+    guard.check(context)?;
     let store = Store::open(root)?;
+    let mut state = store.read_checkpoint()?;
+    state.check(context)?;
+    state.check_operations()?;
+    if pending(&state.operator)?.is_some() {
+        return Ok(());
+    }
+    let Some(previous) = registration(&state.operator)? else {
+        return Ok(());
+    };
+    let migrate_native = portable::needed(&state);
+    if !rebind_due(&state) {
+        drop(guard);
+        return agent_outputs::resume(context, Some(&state));
+    }
     // Upkeep requires valid current source. Refuse before hashing the binary
     // when source is broken, rather than repeating that cost on every open
     // made by an otherwise policy-independent recovery request.
-    let state = store.read_following_files()?;
-    state.check(context)?;
-    state.check_operations()?;
+    crate::review::files::sync(context, &mut state)?;
     // A different executable is an actual administrative change, not relocation.
     let executable = std::env::current_exe()?.canonicalize()?;
     if binary_digest(&executable)? != previous.binary_digest {
@@ -141,7 +205,7 @@ fn resume_inner(context: &Context, initial: &State) -> Result<(), Error> {
 /// registration, such as a fresh worktree or clone, so its agents are set up
 /// as the definition says. A folder without one, or with an edited one, is
 /// unchanged. Returns whether a registration was adopted.
-fn adopt_host(context: &Context, initial: &State) -> Result<bool, Error> {
+fn adopt_host(context: &Context, initial: &State, wait: AdoptWait<'_>) -> Result<bool, Error> {
     let root = Path::new(&context.project_root);
     let executable = std::env::current_exe()?.canonicalize()?;
     // An attempt that did not adopt these exact files with this executable is
@@ -160,12 +224,22 @@ fn adopt_host(context: &Context, initial: &State) -> Result<bool, Error> {
         }
     }
     initial.check_operations()?;
-    let guard = crate::review::publication::ProjectionLease::acquire(root)?;
+    let guard = match wait {
+        AdoptWait::Try => crate::review::publication::ProjectionLease::try_acquire(root)?,
+        AdoptWait::Bounded => crate::review::publication::ProjectionLease::acquire_bounded(root)?,
+        AdoptWait::Checkpoint(checkpoint) => {
+            crate::review::publication::ProjectionLease::acquire(root, checkpoint)?
+        }
+    };
     guard.check(context)?;
     let store = Store::open(root)?;
-    let state = store.read_following_files()?;
+    let mut state = store.read_checkpoint()?;
     state.check(context)?;
     state.check_operations()?;
+    if registration(&state.operator)?.is_some() || pending(&state.operator)?.is_some() {
+        return Ok(false);
+    }
+    crate::review::files::sync(context, &mut state)?;
     let Some(plan) = portable::adopt_host(root, &state, &executable)? else {
         return Ok(false);
     };

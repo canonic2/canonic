@@ -560,7 +560,7 @@ pub(crate) fn open_connection(project: &Path) -> Result<Context, Error> {
     // yet. Complete the same launcher maintenance as a hook before the MCP
     // connection freezes its adapter. Historical state stays diagnostic until use.
     if !pending {
-        integrations::rebind_launchers(&context, &state);
+        integrations::rebind_connection(&context, &state);
     }
     Ok(context)
 }

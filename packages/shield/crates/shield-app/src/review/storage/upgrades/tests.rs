@@ -788,3 +788,32 @@ fn upgrade_crashes_retry_without_duplicate_authority() {
         );
     }
 }
+
+#[test]
+fn upgrade_open_native_fails_closed_when_projection_lease_is_held() {
+    let (root, _, raw) = historical_fixture();
+    let original = save(root.path(), &raw);
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let held_root = root.path().to_path_buf();
+    let holder = std::thread::spawn(move || {
+        let lease =
+            crate::review::publication::ProjectionLease::acquire(&held_root, &|| Ok(())).unwrap();
+        locked_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(lease);
+    });
+    locked_rx.recv().unwrap();
+
+    // A pre-tool hook hitting an earlier-format checkpoint under lease
+    // contention returns Locked within the bounded wait and preserves bytes.
+    let result = review::open_native(root.path(), true);
+    assert!(matches!(result, Err(Error::Locked)));
+    assert_eq!(
+        fs::read(root.path().join(".shield/state/state.json")).unwrap(),
+        original
+    );
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+}

@@ -261,7 +261,7 @@ fn connection_publication_resumes_after_activation_and_partial_host_write_withou
     assert!(binding.matches(&configured["cloud"]));
     assert_eq!(current.policy_revision, activation);
     let sequence = current.sequence;
-    assert!(resume(&context, None, &activation).unwrap());
+    assert!(resume(&context, None, &activation, &|| Ok(())).unwrap());
     assert_eq!(state(&context).sequence, sequence);
     let shared: Value =
         serde_json::from_str(&std::fs::read_to_string(root.path().join(".mcp.json")).unwrap())
@@ -280,8 +280,8 @@ fn connection_publication_conflicts_preserve_pending_work_and_refuse_stale_activ
     let original = std::fs::read_to_string(&codex).unwrap();
     std::fs::write(&codex, original.replace("acme_cloud", "manually_changed")).unwrap();
     let changed = std::fs::read(&codex).unwrap();
-    assert!(!resume(&context, None, "foreign-activation").unwrap());
-    assert!(resume(&context, None, &activation).is_err());
+    assert!(!resume(&context, None, "foreign-activation", &|| Ok(())).unwrap());
+    assert!(resume(&context, None, &activation, &|| Ok(())).is_err());
     assert_eq!(std::fs::read(&codex).unwrap(), changed);
     assert_eq!(
         json!(pending(&state(&context).operator).unwrap().unwrap()),
@@ -296,7 +296,7 @@ fn connection_publication_conflicts_preserve_pending_work_and_refuse_stale_activ
             Ok(json!({}))
         })
         .unwrap();
-    assert!(!resume(&context, None, &activation).unwrap());
+    assert!(!resume(&context, None, &activation, &|| Ok(())).unwrap());
     assert_eq!(std::fs::read(&codex).unwrap(), changed);
 }
 
@@ -466,4 +466,60 @@ fn connection_publication_scopes_alias_updates_and_skips_permission_only_mapping
         .unwrap()
         .is_none()
     );
+}
+
+#[test]
+fn activation_resume_honors_cancellation_and_setup_resume_skips_settled_plan() {
+    let (root, context) = fixture(true);
+    let (_, activation) = interrupted(&context);
+
+    // Hold the lease on another thread and verify activation::resume stops on
+    // cancellation during contention.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (complete_tx, complete_rx) = std::sync::mpsc::channel();
+    let held_root = root.path().to_path_buf();
+    let holder_context = context.clone();
+    let holder_activation = activation.clone();
+    let holder = std::thread::spawn(move || {
+        let lease =
+            crate::review::publication::ProjectionLease::acquire(&held_root, &|| Ok(())).unwrap();
+        locked_tx.send(()).unwrap();
+        complete_rx.recv().unwrap();
+        // Complete the staged publication under the held lease before release.
+        assert!(resume_guarded(&holder_context, None, &holder_activation, &lease).unwrap());
+        drop(lease);
+    });
+    locked_rx.recv().unwrap();
+
+    let checks = std::cell::Cell::new(0);
+    let cancelled = resume(&context, None, &activation, &|| {
+        checks.set(checks.get() + 1);
+        if checks.get() == 3 {
+            Err(crate::policy::Error::Interrupted)
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(
+        cancelled,
+        Err(Error::Policy(crate::policy::Error::Interrupted))
+    ));
+    assert_eq!(checks.get(), 3);
+
+    // Explicit setup sees the staged plan, waits on the lease while the holder
+    // finishes publishing it, and returns Ok(false) rather than a conflict.
+    let wait_checks = std::cell::Cell::new(0);
+    let signalled = std::cell::Cell::new(false);
+    let resumed = setup::resume_for_checked(&context, true, &|| {
+        wait_checks.set(wait_checks.get() + 1);
+        if wait_checks.get() >= 3 && !signalled.replace(true) {
+            complete_tx.send(()).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(!resumed);
+    assert!(wait_checks.get() >= 3);
+    holder.join().unwrap();
+    assert!(pending(&state(&context).operator).unwrap().is_none());
 }

@@ -797,7 +797,7 @@ fn an_edit_saved_during_upkeep_is_not_recorded_as_applied() {
     let applied = policy_files(&main);
 
     deploy_prefix(&main, "Acme stopped deploying", None);
-    record_checked(&context, &Store::open(&main).unwrap(), &applied).unwrap();
+    record_checked(&context, &Store::open(&main).unwrap(), &applied, true).unwrap();
     crate::review::open(&main).unwrap();
     let rules = read(&main, PREFIX_RULES);
     assert!(!rules.contains("acme-deploy"), "{rules}");
@@ -1059,4 +1059,161 @@ fn a_policy_without_native_declarations_writes_nothing() {
         host
     );
     assert_eq!(owned(worktree.path()), json!([null, null]));
+}
+
+#[test]
+fn opportunistic_resume_defers_while_lease_held_and_explicit_recheck_waits() {
+    if !isolated(concat!(
+        module_path!(),
+        "::opportunistic_resume_defers_while_lease_held_and_explicit_recheck_waits"
+    )) {
+        return;
+    }
+    let (main, worktree) = (
+        assert_fs::TempDir::new().unwrap(),
+        assert_fs::TempDir::new().unwrap(),
+    );
+    trust(main.path());
+    main_checkout(main.path(), Policy::Legacy);
+    fresh_worktree(main.path(), worktree.path());
+
+    // First open adopts the committed Hub definition and publishes outputs.
+    let context = crate::review::open(worktree.path()).unwrap();
+    let original_rules = read(worktree.path(), PREFIX_RULES);
+    // Remove the owned prefix file so upkeep has real work to do.
+    fs::remove_file(worktree.path().join(PREFIX_RULES)).unwrap();
+
+    // Hold the publication lease on another thread across both checks.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let held_root = worktree.path().to_path_buf();
+    let holder = std::thread::spawn(move || {
+        let lease = ProjectionLease::acquire(&held_root, &|| Ok(())).unwrap();
+        locked_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(lease);
+    });
+    locked_rx.recv().unwrap();
+
+    // Opportunistic resume returns Locked immediately instead of blocking
+    // (the holder releases only after this call returns).
+    assert!(matches!(resume(&context, None), Err(Error::Locked)));
+    assert!(!worktree.path().join(PREFIX_RULES).try_exists().unwrap());
+
+    // Explicit recheck waits on the busy lease and completes upkeep once
+    // released; signal the holder only after the waiter hits contention.
+    let checks = std::cell::Cell::new(0);
+    let released = std::cell::Cell::new(false);
+    recheck_checked(&context, &|| {
+        checks.set(checks.get() + 1);
+        if checks.get() >= 3 && !released.replace(true) {
+            release_tx.send(()).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(checks.get() >= 3);
+    holder.join().unwrap();
+    assert_eq!(read(worktree.path(), PREFIX_RULES), original_rules);
+}
+
+#[test]
+fn explicit_setup_waits_for_hub_adoption_when_startup_deferred() {
+    if !isolated(concat!(
+        module_path!(),
+        "::explicit_setup_waits_for_hub_adoption_when_startup_deferred"
+    )) {
+        return;
+    }
+    let (main, worktree) = (
+        assert_fs::TempDir::new().unwrap(),
+        assert_fs::TempDir::new().unwrap(),
+    );
+    trust(main.path());
+    main_checkout(main.path(), Policy::Legacy);
+    fresh_worktree(main.path(), worktree.path());
+
+    // Hold the publication lease before the worktree's first open.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let held_root = worktree.path().to_path_buf();
+    let holder = std::thread::spawn(move || {
+        let lease = ProjectionLease::acquire(&held_root, &|| Ok(())).unwrap();
+        locked_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(lease);
+    });
+    locked_rx.recv().unwrap();
+
+    // Ordinary open defers adoption silently while the lease is busy.
+    let context = crate::review::open(worktree.path()).unwrap();
+    assert!(
+        registration(&checkpoint(worktree.path()).operator)
+            .unwrap()
+            .is_none()
+    );
+
+    // Explicit setup waits for the lease, adopts the committed Hub definition
+    // and publishes its agent outputs.
+    let checks = std::cell::Cell::new(0);
+    let released = std::cell::Cell::new(false);
+    setup::resume_for_checked(&context, true, &|| {
+        checks.set(checks.get() + 1);
+        if checks.get() >= 3 && !released.replace(true) {
+            release_tx.send(()).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(checks.get() >= 3);
+    holder.join().unwrap();
+    assert!(
+        registration(&checkpoint(worktree.path()).operator)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        read(worktree.path(), PREFIX_RULES),
+        expected_prefix_rules(worktree.path())
+    );
+}
+
+#[test]
+fn record_checked_does_not_stamp_a_changed_enforcement_mode() {
+    if !isolated(concat!(
+        module_path!(),
+        "::record_checked_does_not_stamp_a_changed_enforcement_mode"
+    )) {
+        return;
+    }
+    let folder = assert_fs::TempDir::new().unwrap();
+    let main = folder.canonicalize().unwrap().join("direct");
+    fs::create_dir(&main).unwrap();
+    direct_project(&main);
+    deploy_prefix(&main, "Acme deploys", Some(&["acme-deploy", "staging"]));
+    review_setup(&main);
+    let context = crate::review::open(&main).unwrap();
+    assert!(main.join(PREFIX_RULES).is_file());
+
+    // Disable enforcement externally and attempt to stamp the new policy with
+    // the stale `enabled = true` mode that ran before the edit.
+    fs::write(
+        main.join(".shield/config.local.yml"),
+        "schema_version: 2\nenforcement: disabled\n",
+    )
+    .unwrap();
+    let disabled_policy = policy_files(&main);
+    let before = checkpoint(&main).operator[CHECKED].clone();
+    record_checked(
+        &context,
+        &Store::open(&main).unwrap(),
+        &disabled_policy,
+        true,
+    )
+    .unwrap();
+    assert_eq!(checkpoint(&main).operator[CHECKED], before);
+
+    // The next open sees upkeep is still due and removes the prefix file.
+    crate::review::open(&main).unwrap();
+    assert!(!main.join(PREFIX_RULES).try_exists().unwrap());
 }

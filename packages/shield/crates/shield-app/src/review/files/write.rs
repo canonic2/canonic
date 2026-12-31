@@ -216,7 +216,7 @@ pub(in crate::review) fn write_controlled(
     checkpoint: Checkpoint<'_>,
 ) -> Result<Value, Error> {
     let root = Path::new(&context.project_root);
-    let lease = ProjectionLease::acquire(root)?;
+    let lease = ProjectionLease::acquire(root, checkpoint)?;
     lease.check(context)?;
     let _trace = crate::diagnostics::trace::span("policy.write");
     let Edit {

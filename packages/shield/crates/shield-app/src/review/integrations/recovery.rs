@@ -202,8 +202,10 @@ impl Prepared {
         checkpoint: Checkpoint<'_>,
     ) -> Result<Value, Error> {
         crate::review::project::checkpoint(context)?;
-        let publication =
-            crate::review::publication::ProjectionLease::acquire(Path::new(&context.project_root))?;
+        let publication = crate::review::publication::ProjectionLease::acquire(
+            Path::new(&context.project_root),
+            checkpoint,
+        )?;
         if let Some(plan) = &self.plan {
             Store::open(Path::new(&context.project_root))?.update_checkpoint(
                 context,

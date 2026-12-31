@@ -751,7 +751,17 @@ impl Server {
                 Answer::None,
             )));
         }
-        let resumed = crate::review::mcp::resume_setup(review, &call.name, &call.arguments);
+        let checkpoint = || {
+            context
+                .check()
+                .map_err(|_| crate::policy::Error::Interrupted)
+        };
+        let resumed = crate::review::mcp::resume_setup_checked(
+            review,
+            &call.name,
+            &call.arguments,
+            &checkpoint,
+        );
         if !crate::review::mcp::setup_resume_only(&call.name, &call.arguments)
             || !(resumed.as_ref().is_ok_and(|resumed| *resumed) || resumed.is_err())
         {
@@ -762,11 +772,7 @@ impl Server {
             &self.connection,
             &call.name,
             resumed.as_ref().err(),
-            &|| {
-                context
-                    .check()
-                    .map_err(|_| crate::policy::Error::Interrupted)
-            },
+            &checkpoint,
         );
         let failed = !value["error"].is_null();
         Some(Outcome::Tool(response::tool_result(

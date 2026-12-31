@@ -322,7 +322,7 @@ impl Prepared {
         }
         if let Some(pin) = self.pin_repair() {
             let root = Path::new(&self.root);
-            let lease = super::publication::ProjectionLease::acquire(root)?;
+            let lease = super::publication::ProjectionLease::acquire(root, checkpoint)?;
             lease.check(context)?;
             let current = project::checkpoint(context)?;
             let Operation::Setup {

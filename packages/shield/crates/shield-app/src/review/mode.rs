@@ -184,7 +184,7 @@ impl Prepared {
         let root = Path::new(&context.project_root);
         let store = Store::open(root)?;
         store.read_checkpoint()?.check(context)?;
-        let publication = super::publication::ProjectionLease::acquire(root)?;
+        let publication = super::publication::ProjectionLease::acquire(root, checkpoint)?;
         publication.check(context)?;
         let changed = self.before != self.enabled;
         if !self.enabled {
