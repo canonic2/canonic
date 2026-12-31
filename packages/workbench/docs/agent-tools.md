@@ -422,6 +422,16 @@ To build a picture from several photos, colours, text and shapes, write a
 [layered image](layered-images.md) and draw it with `image_compose` or
 `workbench image compose`. A revision changes one layer of the file.
 
+To send a layered image with every photo and font it names, pack it into one
+file with `image_pack` or `workbench image pack`; `image_unpack` writes such
+an archive back out as a folder
+([keep it in a folder or send it as one file](layered-images.md#keep-it-in-a-folder-or-send-it-as-one-file)).
+`image_compose` draws the file, the folder and the archive alike. Packing a
+folder takes every file in it, named by the image or not, and the file each
+link in it leads to; only names that start with a dot and `__MACOSX` are
+[left out](layered-images.md#what-goes-into-an-archive). Look through the
+folder before sending its archive.
+
 ### Cut out a subject
 
 `cut_out` finds the people, animals or objects that stand out in a photo and

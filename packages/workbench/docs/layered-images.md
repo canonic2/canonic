@@ -1,11 +1,14 @@
 # Layered images
 
 A layered image is a JSON file that describes a canvas and the layers on it:
-photos, colours, text and shapes. Workbench draws it into a flat image. The
-file stays editable, so changing a title or swapping a photo means changing
-one layer and drawing it again.
+photos, colours, text and shapes. Workbench draws it into a flat image, or
+shows it [on the canvas](#see-it-on-the-canvas) as a page. The file stays
+editable, so changing a title or swapping a photo means changing one layer
+and drawing it again.
 
 Use it for covers, banners, social cards and other pictures you revise often.
+When it has to travel with its photos and fonts, keep it as
+[a folder or one archive file](#keep-it-in-a-folder-or-send-it-as-one-file).
 
 ## Draw your first cover
 
@@ -57,6 +60,69 @@ preview, the box of each layer in canvas pixels, and notes about things to
 check, such as text that runs past the canvas edge.
 
 To revise the cover, edit the file and run the command again with `--replace`.
+
+## See it on the canvas
+
+A layered image can also be a page of your project, shown on the
+[canvas](canvas.md) beside your HTML pages. Workbench then draws it for you:
+the artboard follows the file as you save it and stays sharp however far you
+zoom in. A page like this is called a layered image page.
+
+1. Give the file a name that ends in `.design.json`, such as
+   `covers/night-drive.design.json`. The ending is how Workbench tells a
+   layered image from any other JSON file. A
+   [folder or an archive](#keep-it-in-a-folder-or-send-it-as-one-file) named
+   `night-drive.design` or `night-drive.design.zip` is a page the same way.
+2. List it as a page in `workbench.yaml`:
+
+   ```yaml
+   collections:
+     - name: Covers
+       icon: image
+       items:
+         - label: Night drive
+           src: covers/night-drive.design.json
+   ```
+
+3. Select **Night drive** in the sidebar.
+
+The artboard appears at the size of the file's `canvas`, 1200 × 1200 here.
+On the canvas, one unit of the file is one CSS pixel at 100% zoom, the same
+measure as an HTML page's artboard.
+
+What to expect:
+
+- **Zoom.** Workbench draws the part of the image you are looking at, at the
+  zoom you are looking at it. Text and shapes stay sharp at every level. A
+  photo shows its own pixels, so it softens only once you zoom past what the
+  photo file holds.
+- **Saving.** Save the file, or a photo or font it names, and the artboard
+  updates. What was drawn stays in place until the new drawing arrives.
+- **Mistakes.** If the file can't be drawn, the artboard's label says why,
+  naming the layer at fault as `image compose` does. Fix the file and the
+  image comes back.
+- **Size.** A layered image is its own size, so the size switcher is
+  unavailable while its page shows, and the page's `sizes` are not used. To
+  change the artboard, change `canvas.width` and `canvas.height`.
+- **Files.** On the canvas, the photos and fonts the file names must be
+  inside the project folder: a name that leads out of it, such as
+  `../photo.png` from the project's top folder, is refused. Workbench goes by
+  the name as written, so a link inside the project is followed.
+  `image compose` and `image pack` read files wherever they are.
+
+Limits of a layered image page:
+
+- An artboard is at most 8,192 units on a side. `image compose` still draws a
+  larger file.
+- It takes no annotations, and scenarios don't change what it shows.
+- The page tools for agents, such as `page_screenshot`, render HTML pages in
+  a browser and refuse a layered image page. For its picture, use
+  `image_compose` with the same file; the refusal names it.
+- A [design-system export](design-system-export.md) has no reference
+  screenshot of it.
+
+**Open on its own**, in the top bar, opens the page's picture as a PNG, drawn
+from the file as it is at that moment.
 
 ## Layers
 
@@ -233,16 +299,197 @@ workbench image compose covers/night-drive.json \
   --out public/covers/
 ```
 
+In a folder, the files are named after the layered image: `night-drive.webp`
+and `night-drive@2x.webp` here. The name is the same whether the layered
+image is kept as `night-drive.json`, `night-drive.design.json`, a folder or
+an archive.
+
 The result lists the boxes of the first 16 layers. Name others with
 `--layers title,badge-text`.
 
+## Keep it in a folder or send it as one file
+
+A layered image is more than its JSON: it needs the photos, masks and fonts
+the JSON names. Workbench reads a layered image kept in any of three forms,
+and `image compose` and the canvas treat them alike:
+
+| Form | Name | Use it when |
+| --- | --- | --- |
+| One file | `night-drive.design.json` | The photos and fonts already live in your project, and the file names them where they are |
+| A folder | `night-drive.design` | You want the image with everything it needs in one place: its JSON as `document.json`, and its files beside it, usually in `assets/` |
+| An archive | `night-drive.design.zip` | You send the image to someone, attach it or publish it: one ZIP file that holds the folder |
+
+The file and the folder suit a project in version control. Each photo and
+the JSON are files of their own, so a change to one shows as a change to
+that file. The archive is that same folder in one file, and any ZIP tool
+opens it.
+
+### Pack a layered image into one file
+
+Say `covers/night-drive.design.json` names a photo beside it and a font from
+another folder:
+
+```json
+{
+  "canvas": { "width": 1200, "height": 1200 },
+  "fonts": ["../fonts/AcmeSans-Bold.ttf"],
+  "layers": [
+    { "id": "photo", "image": { "file": "road.jpg", "width": 1200, "height": 1200 } }
+  ]
+}
+```
+
+Pack it:
+
+```sh
+workbench image pack covers/night-drive.design.json
+```
+
+Workbench writes `covers/night-drive.design.zip` beside the file. It holds
+everything the image needs:
+
+```text
+mimetype
+document.json
+assets/AcmeSans-Bold.ttf
+road.jpg
+```
+
+- `road.jpg` was in the image's own folder, so it keeps its path.
+- The font was outside it, so Workbench gathered it into `assets/`, and
+  `document.json` in the archive names it there. The result lists every
+  gathered file with its new name. Your original file is not changed.
+- `mimetype` says what kind of archive this is.
+
+The archive draws like the file it came from. `--replace` writes over the
+picture drawn before:
+
+```sh
+workbench image compose covers/night-drive.design.zip --out covers/night-drive.png --replace
+```
+
+Packing is repeatable: the same layered image always gives the same archive,
+byte for byte, on any computer. An archive that exists is kept unless you add
+`--replace`. `--out` names the archive, ending in `.design.zip`, or a folder
+to put it in, written with a `/` at its end. When you pack a folder, choose
+a place outside it: an archive inside the folder would be packed into the
+next one.
+
+A text layer that names an installed font draws with the fonts of the
+computer it is on. To send the font too, list its file in `fonts`: packing
+gathers the files a layered image names, not the fonts a computer has.
+
+### Unpack an archive into a folder
+
+```sh
+workbench image unpack covers/night-drive.design.zip
+```
+
+Workbench writes a new folder, `covers/night-drive.design`:
+
+```text
+night-drive.design/
+  document.json
+  road.jpg
+  assets/
+    AcmeSans-Bold.ttf
+```
+
+Edit `document.json` and the files beside it, and draw the folder like any
+layered image:
+
+```sh
+workbench image compose covers/night-drive.design --out covers/night-drive.png --replace
+```
+
+Unpacking never writes over anything: if the folder exists, choose another
+place with `--out`, a folder ending in `.design` or a folder to put it in.
+It writes the whole folder or nothing.
+
+Packing the folder again gives the archive you started from, byte for byte,
+when Workbench wrote that archive. An archive made with another tool is
+packed the way Workbench writes one: the same files, in different bytes.
+
+An archive from another tool can hold names that cannot share one folder on
+every computer, such as two that differ only by upper and lower case, or a
+file and a folder with the same name. Workbench refuses to unpack it and
+says which to rename in the archive. Where such an archive stores an
+accented letter as two characters, Workbench writes the file's name with
+one, and `document.json` in the folder names the file the same way.
+
+You can make the folder by hand as well: any folder with a `document.json`
+is a layered image. A ZIP file made by compressing such a folder, in Finder
+for example, opens as an archive too.
+
+### Show a folder or an archive on the canvas
+
+List it as a page by its name, without a `/` at the end:
+
+```yaml
+- label: Night drive
+  src: covers/night-drive.design
+```
+
+The artboard follows `document.json` and the files it names as you save
+them. An archive is followed as one file: pack it again and the artboard
+updates.
+
+### What goes into an archive
+
+- Every file the layered image names, including those of hidden layers. If
+  one is missing, packing stops and names it.
+- Everything else in a layered image's folder or archive, so notes or source
+  files you keep there travel with it. A link to a file is packed as the
+  file it leads to, wherever that file is; a link to a folder is not
+  followed. Look through a folder before you send its archive.
+- Not the files and folders whose names start with a dot, such as
+  `.DS_Store`, or anything named `__MACOSX`: systems leave those behind. A
+  file the image names from inside one is still packed, gathered into
+  `assets/`.
+- Names that work on every computer. Packing refuses a file whose name has
+  one of `\ : < > " | ? *`, ends in a dot or a space, is longer than 255
+  bytes, or is one Windows keeps for a device (such as `aux.png`). It
+  refuses two files or folders whose names differ only by upper and lower
+  case, two files whose names differ only by how an accented letter is
+  stored, and a name that is both a file and a folder, such as a file called
+  `assets` when files are gathered into `assets/`. It says which to rename
+  and why.
+- `mimetype` and `document.json` at the top, which are the archive's own. A
+  folder you unpacked with a ZIP tool has a `mimetype` file, and packing
+  writes its own in its place. Any other file or folder with that name is
+  refused: rename it.
+
+In the archive, `document.json` names each file by its path from the
+archive's top. A gathered file is named in `assets/`. A name written a
+longer way, such as `../covers/road.jpg` from inside `covers/`, becomes
+`road.jpg`; that file stays where it was, so the result does not list it as
+gathered. Your original file is not changed either way.
+
+Inside an archive, a layered image names only the archive's own files. If
+you write an archive with another tool and the JSON names a file outside it,
+drawing it says the file is not in the archive. Run `image pack` on the
+folder or the file instead: it gathers what is named.
+
+Agents use the `image_pack` and `image_unpack` tools with the same `file`
+and `out`. Only `image_pack` takes `replace`: unpacking always writes a new
+folder.
+
 ## Limits
 
-A canvas is at most 16,384 pixels an edge and 32 megapixels. A file has at
+A canvas is at most 16,384 pixels an edge and 32 megapixels; shown
+[on the canvas](#see-it-on-the-canvas), at most 8,192 an edge. A file has at
 most 200 layers, with groups and clips nested up to four deep. Its fonts are
 at most 64 MiB together, and its images follow the
 [limits for editing](agent-tools.md#inspect-and-edit-images). Pictures are
 drawn in sRGB with 8 bits per channel.
 
-`"version": 1` is optional and names the file format. A file with a newer
-version needs a newer Workbench.
+An archive holds at most 4,096 files, each at most 64 MiB, and 1 GiB
+together. Workbench reads ZIP archives whose files are stored or deflated,
+and says what it found for one it does not read, such as an encrypted
+archive.
+
+`"version": 1` is optional and names the file format. When you write it,
+write a whole number: `"1"`, `1.5` and `null` are errors. Workbench reads every
+version up to its own, so a layered image you write today keeps opening. A
+file with a newer version needs a newer Workbench, and a field Workbench does
+not know is an error: it never draws a file it understands only in part.
