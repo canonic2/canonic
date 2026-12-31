@@ -1080,6 +1080,11 @@ whenever it opens the project's state and when a workspace changes, so
 existing workspaces are listed on the next ordinary run and a deleted or
 loosened list is restored. Hub never reads its own state back from it.
 
+A folder you attached is listed separately, under `attached`, when it is a Git
+worktree of the project. Agents and Shield then treat it as one of the project's
+workspaces, but don't trust the agent configuration in it as Hub's. Other
+attached folders aren't listed.
+
 Project state uses format 25 and reads formats 8 through 24. The next state-changing
 command converts earlier state to format 25 under the writer lock, moving each
 workspace's older finished work to `history/<workspace>.jsonl` in the state

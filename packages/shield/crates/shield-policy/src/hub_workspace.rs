@@ -205,6 +205,11 @@ mod unix {
         project: PathBuf,
         root_id: String,
         workspaces: Vec<ListedCheckout>,
+        /// Linked worktrees of the project its user attached; [`registry`]
+        /// moves them into `workspaces`. Hub did not create them, so the
+        /// readers that trust Hub's published configuration ignore this key.
+        #[serde(default)]
+        attached: Vec<ListedCheckout>,
         /// For a record read through a verified workspace link, that
         /// workspace's checkout, which the record no longer lists.
         #[serde(skip)]
@@ -255,6 +260,8 @@ mod unix {
         if registry.version != REGISTRY_VERSION || registry.project != project {
             return None;
         }
+        // Both kinds pass the same live verification before they count.
+        registry.workspaces.append(&mut registry.attached);
         let hub = home.join(".hub");
         registry.workspaces.retain(|entry| {
             !project.starts_with(&entry.checkout)
@@ -499,6 +506,41 @@ mod unix {
                 open(&stray).members_of(&stray),
                 Vec::<std::path::PathBuf>::new()
             );
+        }
+
+        #[test]
+        fn an_attached_worktree_is_a_member_only_while_it_verifies() {
+            let temp = assert_fs::TempDir::new().unwrap();
+            let base = temp.path().canonicalize().unwrap();
+            let (home, project) = (base.join("home"), base.join("acme"));
+            std::fs::create_dir_all(project.join(".git")).unwrap();
+            let review = base.join("acme-review");
+            let entry = fixtures::checkout(&project, &review);
+            let record = fixtures::register(&home, &project, &[]);
+            fixtures::write_private(
+                &record,
+                &serde_json::json!({"version":1,"project":project,"root_id":"r",
+                    "workspaces":[],"attached":[entry]}),
+            );
+            let home = home.canonicalize().unwrap();
+            let roots = || {
+                let managed = ManagedRoots {
+                    registry: registry(&home, &project),
+                };
+                managed
+                    .paths(None)
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(roots(), std::slice::from_ref(&review));
+            assert!(super::verifies(&home, &review, &project, false));
+            assert_eq!(
+                linked(&home, &review).unwrap().main(),
+                Some(project.as_path())
+            );
+            // The repository no longer registers the worktree.
+            std::fs::remove_dir_all(project.join(".git/worktrees/acme-review")).unwrap();
+            assert_eq!(roots(), Vec::<std::path::PathBuf>::new());
         }
 
         #[test]

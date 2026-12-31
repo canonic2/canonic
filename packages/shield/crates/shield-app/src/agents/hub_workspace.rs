@@ -312,6 +312,13 @@ pub(crate) mod tests {
         moved["project"] = json!(base.join("elsewhere"));
         write_private(&registry, &moved);
         assert!(servers(&home, &root).is_empty(), "another project");
+
+        // An attached worktree is a member, but Hub did not create it.
+        register(&home, &project, &[]);
+        let mut attached = serde_json::from_slice::<Value>(&fs::read(&registry).unwrap()).unwrap();
+        attached["attached"] = json!([{"id": "w", "checkout": root}]);
+        write_private(&registry, &attached);
+        assert!(servers(&home, &root).is_empty(), "attached by the user");
         register(&home, &project, &[&root]);
 
         let mut unknown = document.clone();

@@ -123,8 +123,9 @@ Shield also tells each connected agent which folders it may work in, so the
 agent doesn't ask before writing where your policy already allows it. The
 folders are your effective `access_paths.write` grants from both
 configuration files and, when the project is a Hub project, its other
-workspaces: the main checkout and every workspace Hub created. A `.` grant
-resolves to the project folder. Read-only grants are not published, a folder
+workspaces: the main checkout, every workspace Hub created and every Git
+worktree of the project you attached to Hub. A `.` grant resolves to the project
+folder. Read-only grants are not published, a folder
 inside another listed folder is covered by it, and Shield's hooks still
 enforce exclusions and policy rules inside every listed folder.
 

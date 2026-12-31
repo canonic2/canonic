@@ -296,10 +296,11 @@ alone does not enforce tool calls; add the plugin with
 
 An agent working in one workspace often needs the main checkout or another
 workspace of the same project. So it doesn't ask each time, its native
-directory-access setting lists the project's other folders: the main checkout
-and every workspace Hub created with `hub workspace create`, as long as the
-folder is still there. Attached folders are not included, and a folder inside
-another listed folder is covered by it.
+directory-access setting lists the project's other folders: the main checkout,
+every workspace Hub created with `hub workspace create`, and every Git worktree
+of the project you attached, as long as the folder is still there. Other
+attached folders are not included, and a folder inside another listed folder is
+covered by it.
 
 | Agent | Setting |
 | --- | --- |

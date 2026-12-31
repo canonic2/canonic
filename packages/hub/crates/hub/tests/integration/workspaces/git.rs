@@ -285,6 +285,55 @@ fn managed_checkout_attestation_follows_verified_directory_lifecycle() {
     manager.stop();
 }
 
+/// The route Hub names when it refuses to create a checkout: a worktree the
+/// user adds and attaches is a member of the project, as other folders aren't.
+#[test]
+fn an_attached_worktree_joins_the_workspace_record() {
+    let mut manager = Manager::create(true);
+    initialize(&manager);
+    let project = manager.project.clone();
+    let path = endpoints(&manager.root).join("workspaces.json");
+    let record = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    let attach = |name: &str| {
+        let folder = project.with_file_name(name).canonicalize().unwrap();
+        let attached = settled(
+            &manager,
+            call(
+                &manager.root,
+                &["workspace", "attach", name, folder.to_str().unwrap()],
+            ),
+        );
+        assert_eq!(
+            attached["data"]["operation"]["phase"], "succeeded",
+            "{attached}"
+        );
+        folder
+    };
+
+    git(&project, &["worktree", "add", "-b", "review", "../review"]);
+    let review = attach("review");
+    // A plain folder, and one holding a copy of the worktree's Git file.
+    fs::create_dir(project.with_file_name("plain")).unwrap();
+    attach("plain");
+    fs::create_dir(project.with_file_name("copied")).unwrap();
+    fs::copy(review.join(".git"), project.with_file_name("copied/.git")).unwrap();
+    attach("copied");
+
+    let listed = record();
+    // Hub did not create it, so nothing vouches for its configuration.
+    assert_eq!(listed["workspaces"], json!([]), "{listed}");
+    let attached = listed["attached"].as_array().unwrap();
+    assert_eq!(attached.len(), 1, "{listed}");
+    assert_eq!(attached[0]["checkout"], json!(review));
+    assert_eq!(attached[0]["binding"]["gitfiles"], json!([".git"]));
+
+    manager.stop();
+    git(&project, &["worktree", "remove", "--force", "../review"]);
+    manager.start();
+    assert!(record().get("attached").is_none(), "{}", record());
+    manager.stop();
+}
+
 #[test]
 fn checkout_hooks_sync_ignored_files_and_can_be_disabled_locally() {
     let manager = Manager::new();
