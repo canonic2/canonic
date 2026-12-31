@@ -102,7 +102,7 @@ pub(crate) enum Opened {
     },
 }
 
-pub(crate) use canonic_driver_kit::command::{Direction, State};
+pub(crate) use canonic_driver_kit::element::{Direction, State};
 
 /// What `save` keeps.
 #[derive(Clone, Debug, PartialEq)]
@@ -486,7 +486,7 @@ pub(super) fn screenshot_name(name: &str) -> bool {
 /// terminal takes work for both; a browser also takes its own spelling, such
 /// as `Meta+K`.
 pub(crate) fn browser_key(key: &str) -> Result<String, String> {
-    let spelled = canonic_driver_kit::browser::key_name(key);
+    let spelled = canonic_driver_kit_core::input::key_name(key);
     keyboard::press_keys(&spelled)
         .map(|_| spelled)
         .map_err(|_| {

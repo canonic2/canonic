@@ -1,11 +1,8 @@
 //! Optional operations on an authorized device. A backend owns evidence,
 //! platform support, session authority and diagnostic source options.
-use crate::{
-    device::{Backend, Devices, Refusal},
-    ui::{
-        Query, TextMatch,
-        semantic::{Condition, Target},
-    },
+use crate::ui::{
+    Query, TextMatch,
+    semantic::{Condition, Target},
 };
 use canonic_driver_kit_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -389,32 +386,5 @@ impl<O> Request<O> {
             } => destination.validate(false, *observe_for_ms),
             _ => Ok(()),
         }
-    }
-}
-
-/// Host results remain owned by the caller, including any archive handles.
-pub trait Capabilities: Backend {
-    type Options;
-    type Output;
-    /// Return `CAPABILITY_UNAVAILABLE` before dispatch for unsupported capabilities.
-    fn execute(
-        &self,
-        target: &str,
-        request: Request<Self::Options>,
-    ) -> impl Future<Output = std::result::Result<Self::Output, Refusal>> + Send;
-}
-
-impl<B: Capabilities> Devices<B> {
-    /// # Errors
-    /// Reject unselected targets, malformed parameters and unavailable capabilities.
-    pub async fn request(
-        &self,
-        request: Request<B::Options>,
-    ) -> std::result::Result<B::Output, Refusal> {
-        let (client, target) = self.selected()?;
-        request
-            .validate()
-            .map_err(|error| Refusal::new(&error.code, error.message))?;
-        client.execute(target, request).await
     }
 }

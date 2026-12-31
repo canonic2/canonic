@@ -133,70 +133,7 @@ fn default_ready_timeout() -> u64 {
     30_000
 }
 
-/// How a goal's HOME starts.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum HomeMode {
-    /// An empty, writable HOME inside the run root.
-    #[default]
-    Seeded,
-    /// HOME names a path that does not exist.
-    Strict,
-}
-
-/// The isolation tier.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum IsolationMode {
-    /// The write guard where the host provides one, otherwise environment
-    /// isolation; the result reports which applied.
-    #[default]
-    Auto,
-    /// Environment isolation only: run root, allowlisted environment and a
-    /// process group.
-    Environment,
-    /// Require the write guard; refuse where it is unavailable.
-    Guard,
-    /// Run inside a container.
-    Container,
-}
-
-/// Environment and isolation settings shared by every goal of the project.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct EnvironmentSpec {
-    #[serde(default)]
-    pub(crate) env: BTreeMap<String, String>,
-    #[serde(default)]
-    pub(crate) inherit_env: Vec<String>,
-    #[serde(default)]
-    pub(crate) home: HomeMode,
-    #[serde(default)]
-    pub(crate) isolation: IsolationMode,
-    /// Extra writable paths outside the run root, relative to the
-    /// application root or absolute.
-    #[serde(default)]
-    pub(crate) writable: Vec<String>,
-    #[serde(default)]
-    pub(crate) network: NetworkSpec,
-    pub(crate) container: Option<ContainerSpec>,
-}
-
-/// Hosts reachable through the Testrun proxy while the guard denies network.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NetworkSpec {
-    #[serde(default)]
-    pub(crate) allow: Vec<String>,
-}
-
-/// The opt-in container tier.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ContainerSpec {
-    pub(crate) image: String,
-    pub(crate) runtime: Option<String>,
-}
+pub(crate) use crate::isolation::{EnvironmentSpec, HomeMode, IsolationMode};
 
 /// Suite defaults that CLI flags and MCP arguments override.
 #[derive(Clone, Debug, Default, Deserialize)]

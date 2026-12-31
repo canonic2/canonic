@@ -1,6 +1,6 @@
 //! Installed engine/isolated agent defaults compared with independent wire observations.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 async fn observed(

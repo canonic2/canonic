@@ -9,15 +9,13 @@
 //! sessions in-process through the same [`Session`] type.
 
 pub(crate) mod binary;
-pub(crate) mod capture;
-pub(crate) mod command;
+pub(crate) use canonic_driver_kit_program::{
+    Exit, Kind, Shared, State, capture, command, keys, mcp, signal_number, tail, terminal,
+    transcript,
+};
 pub(crate) mod config;
-pub(crate) mod keys;
-pub(crate) mod mcp;
 pub(crate) mod record;
 pub(crate) mod schema;
-pub(crate) mod terminal;
-pub(crate) mod transcript;
 
 use crate::error::{Error, Result};
 use crate::isolation::{Findings, RunRoot, Violation};
@@ -27,34 +25,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use transcript::Transcript;
-
-/// The kinds of program target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
-    Command,
-    Terminal,
-    Mcp,
-}
-
-impl Kind {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Command => "command",
-            Self::Terminal => "terminal",
-            Self::Mcp => "mcp",
-        }
-    }
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "command" => Some(Self::Command),
-            "terminal" => Some(Self::Terminal),
-            "mcp" => Some(Self::Mcp),
-            _ => None,
-        }
-    }
-}
 
 const PREFIXES: [&str; 3] = ["command:", "terminal:", "mcp:"];
 /// Live program sessions one manager keeps.
@@ -96,163 +66,6 @@ pub(crate) fn handles(name: &str) -> bool {
     )
 }
 
-/// Parses a signal name such as `INT`, `SIGTERM` or `15`.
-pub(crate) fn signal_number(name: &str) -> std::result::Result<i32, String> {
-    let upper = name.to_ascii_uppercase();
-    let bare = upper.strip_prefix("SIG").unwrap_or(&upper);
-    #[cfg(unix)]
-    let table: &[(&str, i32)] = &[
-        ("HUP", libc::SIGHUP),
-        ("INT", libc::SIGINT),
-        ("QUIT", libc::SIGQUIT),
-        ("KILL", libc::SIGKILL),
-        ("TERM", libc::SIGTERM),
-        ("USR1", libc::SIGUSR1),
-        ("USR2", libc::SIGUSR2),
-        ("WINCH", libc::SIGWINCH),
-        ("CONT", libc::SIGCONT),
-        ("STOP", libc::SIGSTOP),
-        ("TSTP", libc::SIGTSTP),
-    ];
-    #[cfg(windows)]
-    let table: &[(&str, i32)] = &[("INT", 2), ("TERM", 15), ("KILL", 9)];
-    if let Ok(number) = bare.parse::<i32>()
-        && table.iter().any(|(_, n)| *n == number)
-    {
-        return Ok(number);
-    }
-    table
-        .iter()
-        .find(|(n, _)| *n == bare)
-        .map(|(_, number)| *number)
-        .ok_or_else(|| {
-            format!(
-                "unknown signal `{name}`; use one of {}",
-                table.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
-            )
-        })
-}
-
-/// How a program ended.
-#[derive(Clone, Debug, Default, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Exit {
-    pub(crate) code: Option<i32>,
-    pub(crate) signal: Option<i32>,
-    /// Testrun stopped the program (disconnect, deadline or kill).
-    pub(crate) killed: bool,
-    pub(crate) violations: Vec<Violation>,
-    pub(crate) leftovers: Vec<crate::isolation::group::Leftover>,
-    pub(crate) duration_ms: u64,
-}
-
-impl Exit {
-    pub(crate) fn describe_status(&self) -> String {
-        match (self.code, self.signal) {
-            (Some(code), _) => format!("exit code {code}"),
-            (None, Some(signal)) => format!("signal {signal}"),
-            _ => "an unknown status".into(),
-        }
-    }
-}
-
-/// State every program kind shares: output, exit and change notification.
-pub(crate) struct Shared {
-    pub(crate) state: Mutex<State>,
-    changed: tokio::sync::watch::Sender<u64>,
-}
-
-pub(crate) struct State {
-    pub(crate) transcript: Transcript,
-    /// The position after the newest output any result returned. It belongs
-    /// to the program, not to a client, because each CLI call is a new client.
-    returned: u64,
-    pub(crate) exit: Option<Exit>,
-    pub(crate) last_output: Instant,
-}
-
-impl State {
-    /// Reads output that a result returns.
-    fn read_for_result(&mut self, after: u64, limit: usize) -> transcript::Read {
-        let read = self.transcript.read(after, limit);
-        self.returned = self.returned.max(read.next);
-        read
-    }
-}
-
-impl Shared {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(State {
-                transcript: Transcript::default(),
-                returned: 1,
-                exit: None,
-                last_output: Instant::now(),
-            }),
-            changed: tokio::sync::watch::channel(0).0,
-        })
-    }
-    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-    /// Records output and wakes waiters.
-    pub(crate) fn output(&self, source: transcript::Source, bytes: &[u8]) {
-        {
-            let mut state = self.lock();
-            state.transcript.push(source, bytes);
-            state.last_output = Instant::now();
-        }
-        self.notify();
-    }
-    pub(crate) fn exited(&self, exit: Exit) {
-        self.lock().exit = Some(exit);
-        self.notify();
-    }
-    /// Records that Testrun is ending the program; the exit monitor keeps
-    /// the flag when it records the real exit.
-    pub(crate) fn mark_killed(&self) {
-        let mut state = self.lock();
-        if state.exit.is_none() {
-            state.exit = Some(Exit {
-                killed: true,
-                ..Exit::default()
-            });
-        }
-    }
-    pub(crate) fn notify(&self) {
-        self.changed.send_modify(|n| *n = n.wrapping_add(1));
-    }
-    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.changed.subscribe()
-    }
-    /// Waits until `check` returns a value or `deadline` passes.
-    pub(crate) async fn until<T>(
-        &self,
-        deadline: Instant,
-        mut check: impl FnMut(&State) -> Option<T>,
-    ) -> Option<T> {
-        let mut changes = self.subscribe();
-        loop {
-            changes.borrow_and_update();
-            if let Some(value) = check(&self.lock()) {
-                return Some(value);
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return None;
-            }
-            if !matches!(
-                tokio::time::timeout(remaining, changes.changed()).await,
-                Ok(Ok(()))
-            ) {
-                return check(&self.lock());
-            }
-        }
-    }
-}
-
 /// The run a session or goal works in: project, run root, fixture and
 /// environment additions. A goal's steps share one context.
 pub(crate) struct Context {
@@ -277,7 +90,7 @@ fn runs_root_at(root: &Path) -> Result<PathBuf> {
     // RunRoot creates its parents too. Prepare the shared manager root first,
     // or the suite makes it public and its first device connection refuses it.
     let root = canonic_supervisor_kit::endpoint::prepare_directory(root)
-        .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
+        .map_err(|error| canonic_driver_kit_host::runtime_error::failure(&error))?;
     Ok(root.join("cli").join("runs"))
 }
 
@@ -1000,11 +813,6 @@ fn timeout(action: &Value) -> Duration {
     Duration::from_millis(action["timeoutMs"].as_u64().unwrap_or(30_000))
 }
 
-/// The last `limit` bytes of `text`, starting on a character boundary.
-pub(crate) fn tail(text: &str, limit: usize) -> &str {
-    &text[text.ceil_char_boundary(text.len().saturating_sub(limit))..]
-}
-
 /// A wait condition.
 #[derive(Clone, Debug)]
 pub(crate) enum WaitFor {
@@ -1145,7 +953,7 @@ impl Owners {
                 let (mut observation, frame) =
                     session.observe(output, read_limit(&args), args["screenshot"] == true)?;
                 if let Some((frame, next)) = frame {
-                    let mut screenshot = frame.save().await?;
+                    let mut screenshot = frame.save_in(crate::managed::data_root()?).await?;
                     let mut state = session.shared.lock();
                     state.returned = state.returned.max(next);
                     if let Some(attachment) = screenshot

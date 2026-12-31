@@ -78,7 +78,7 @@ jobs:
             case "$PACKAGE" in
               agent-kit) crates+=(canonic-agent-kit-{core,sessions,skills,lint}) ;;
               workflow-kit) crates+=(canonic-workflow-kit-{core,scripts}) ;;
-              driver-kit) crates+=(canonic-driver-kit-{core,browser,desktop,device}) ;;
+              driver-kit) crates+=(canonic-driver-kit-{build,core,device,desktop,host,native,media,control,browser-wire,http,browser,android,ios,program}) ;;
               connection-kit) crates+=(canonic-connection-kit-{oauth,store}) ;;
             esac
             cargo metadata --locked --format-version 1 --no-deps |
@@ -106,6 +106,30 @@ jobs:
       - name: List the npm archive
         if: inputs.package == 'lattice'
         run: npm pack --dry-run
+      - name: Set up Android build prerequisites
+        if: inputs.package == 'driver-kit'
+        run: |
+          sdk="${ANDROID_HOME:?The hosted runner must provide the Android SDK}"
+          : "${JAVA_HOME_17_X64:?The hosted runner must provide JDK 17}"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          if [[ ! -f "$sdk/platforms/android-36/android.jar" || ! -x "$sdk/build-tools/36.0.0/d8" ]]; then
+            for delay in 15 30 60 120 240 0; do
+              rm -rf "$sdk/.temp" "$sdk/.downloadIntermediates"
+              sdkmanager --sdk_root="$sdk" "platforms;android-36" "build-tools;36.0.0" && break
+              [[ "$delay" != 0 ]] || exit 1
+              echo "sdkmanager failed; retrying in ${delay}s" >&2
+              sleep "$delay"
+            done
+          fi
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+      - name: Set up Linux recording build prerequisites
+        if: inputs.package == 'driver-kit'
+        run: |
+          apt_options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Verify the Cargo archive against the registry
         if: inputs.package != 'lattice'
         run: |
@@ -202,6 +226,30 @@ jobs:
         if: inputs.package != 'lattice' && steps.registry.outputs.pending != ''
         id: crates-io
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Set up Android build prerequisites
+        if: inputs.package == 'driver-kit' && steps.registry.outputs.pending != ''
+        run: |
+          sdk="${ANDROID_HOME:?The hosted runner must provide the Android SDK}"
+          : "${JAVA_HOME_17_X64:?The hosted runner must provide JDK 17}"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          if [[ ! -f "$sdk/platforms/android-36/android.jar" || ! -x "$sdk/build-tools/36.0.0/d8" ]]; then
+            for delay in 15 30 60 120 240 0; do
+              rm -rf "$sdk/.temp" "$sdk/.downloadIntermediates"
+              sdkmanager --sdk_root="$sdk" "platforms;android-36" "build-tools;36.0.0" && break
+              [[ "$delay" != 0 ]] || exit 1
+              echo "sdkmanager failed; retrying in ${delay}s" >&2
+              sleep "$delay"
+            done
+          fi
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+      - name: Set up Linux recording build prerequisites
+        if: inputs.package == 'driver-kit' && steps.registry.outputs.pending != ''
+        run: |
+          apt_options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Publish the kit to crates.io
         if: inputs.package != 'lattice' && steps.registry.outputs.pending != ''
         env:

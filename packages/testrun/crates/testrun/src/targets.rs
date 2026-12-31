@@ -8,7 +8,7 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod capabilities;
-use canonic_testrun_foundation::target as model;
+use canonic_driver_kit_host::target as model;
 pub use model::{Target, TargetRef};
 
 #[derive(Clone, Default)]

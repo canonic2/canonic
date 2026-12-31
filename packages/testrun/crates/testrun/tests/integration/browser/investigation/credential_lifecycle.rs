@@ -1,6 +1,6 @@
 //! Initial launch aliases and mutable SDK credentials share exact HTTP snapshots.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 fn credentials(origin: &str, password: &str) -> Value {

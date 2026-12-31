@@ -1,5 +1,6 @@
 //! A suite supplies isolated resources, elapsed time, evidence and receipts.
 //! The workflow engine owns all data flow and control decisions.
+pub(in crate::goal) mod command;
 mod drive;
 pub(super) mod files;
 mod jobs;

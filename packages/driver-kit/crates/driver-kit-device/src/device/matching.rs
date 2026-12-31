@@ -1,7 +1,7 @@
 //! Match a prepared mobile selector against successive observations.
 use super::{Refusal, Screen, invalid};
 use crate::ui::{Point, Query};
-use canonic_driver_kit_core::{command::State, element::MobileElement};
+use canonic_driver_kit_core::element::{MobileElement, State};
 use serde_json::Value;
 
 /// Every element in the tree, depth first.
@@ -52,7 +52,7 @@ fn matches_any(queries: &[Query], node: &Value) -> Result<bool, Refusal> {
     }
 }
 
-pub(super) fn inconclusive() -> Refusal {
+fn inconclusive() -> Refusal {
     Refusal::new(
         "INCONCLUSIVE",
         "the observation cannot establish this match",
@@ -101,14 +101,17 @@ pub fn find(screen: &Screen, element: &MobileElement) -> Result<Vec<Value>, Refu
     Prepared::new(element)?.find(screen)
 }
 
-pub(super) struct Prepared {
+pub struct Prepared {
     target: Vec<Query>,
     containers: Vec<Vec<Query>>,
     nth: Option<u32>,
 }
 
 impl Prepared {
-    pub(super) fn new(element: &MobileElement) -> Result<Self, Refusal> {
+    /// Prepare a mobile element selector for repeated matching.
+    /// # Errors
+    /// Rejects empty or malformed mobile queries.
+    pub fn new(element: &MobileElement) -> Result<Self, Refusal> {
         let containers = element
             .containers
             .iter()
@@ -122,7 +125,10 @@ impl Prepared {
         })
     }
 
-    pub(super) fn find(&self, screen: &Screen) -> Result<Vec<Value>, Refusal> {
+    /// Match this prepared selector against an observed screen.
+    /// # Errors
+    /// Rejects truncated trees, invalid display geometry and inconclusive matches.
+    pub fn find(&self, screen: &Screen) -> Result<Vec<Value>, Refusal> {
         if screen.truncated {
             return Err(Refusal::new(
                 "INCONCLUSIVE",
@@ -209,11 +215,10 @@ pub fn describe(node: &Value) -> String {
     }
 }
 
-pub(super) fn satisfies(
-    state: &State,
-    selection: &[Value],
-    complete: bool,
-) -> Result<bool, Refusal> {
+/// Check whether a matched selection satisfies the expected UI state.
+/// # Errors
+/// Rejects partial coverage for absence or controls without the queried state.
+pub fn satisfies(state: &State, selection: &[Value], complete: bool) -> Result<bool, Refusal> {
     if matches!(state, State::Gone) {
         if !complete && selection.is_empty() {
             return Err(Refusal::new(
@@ -257,7 +262,7 @@ pub(super) fn satisfies(
     })
 }
 
-pub(super) fn read_value(node: &Value) -> Result<&str, Refusal> {
+pub fn read_value(node: &Value) -> Result<&str, Refusal> {
     if node["secure"] == true {
         return Err(Refusal::new(
             "PROTECTED_VALUE",
@@ -278,14 +283,14 @@ pub(super) fn read_value(node: &Value) -> Result<&str, Refusal> {
     Ok(node[field].as_str().unwrap_or_default())
 }
 
-pub(super) fn center(node: &Value) -> Result<Point, Refusal> {
+pub fn center(node: &Value) -> Result<Point, Refusal> {
     let point: Point =
         serde_json::from_value(node["center"].clone()).map_err(|_| inconclusive())?;
     point.validate().map_err(invalid)?;
     Ok(point)
 }
 
-pub(super) fn edit_query(screen: &Screen, node: &Value) -> Result<Query, Refusal> {
+pub fn edit_query(screen: &Screen, node: &Value) -> Result<Query, Refusal> {
     let identifier = node["identifier"]
         .as_str()
         .filter(|s| !s.is_empty() && node["identifierTruncated"] != true)

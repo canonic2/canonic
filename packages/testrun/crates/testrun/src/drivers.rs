@@ -2,9 +2,9 @@
 use crate::browser::contract::{CallbackResponse, ConnectOptions, Engine, Request, RuntimeOptions};
 use crate::browser::runtime::Owners;
 use crate::error::{Error, Result};
-use canonic_driver_kit::browser::{
-    Backend, Dialog, Download, DownloadState, Outcome, Page, Reading, Reference, Refusal, Reply,
-    Response,
+use crate::goal::run::browser_session::{
+    Backend, Dialog, Download, DownloadState, Management, Outcome, Page, Reading, Reference,
+    Refusal, Reply, Response, Session,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -121,8 +121,7 @@ fn settled(operation: &Value) -> Refusal {
     }
 }
 
-fn session_arguments(command: canonic_driver_kit::browser::Session) -> (&'static str, Value) {
-    use canonic_driver_kit::browser::Session;
+fn session_arguments(command: Session) -> (&'static str, Value) {
     let (name, mut args) = match command {
         Session::Status {
             details,
@@ -166,7 +165,6 @@ fn session_arguments(command: canonic_driver_kit::browser::Session) -> (&'static
 /// CLI/MCP retain their paging, multi-cancel and owner envelopes. Apply the
 /// same operation limits as a library call before entering the owner queue.
 pub(crate) fn validate_managed(name: &str, args: &Value) -> Result<()> {
-    use canonic_driver_kit::browser::Session;
     let connection = args["targetId"]
         .as_str()
         .and_then(|target| target.strip_prefix("browser:"))
@@ -227,7 +225,7 @@ pub(crate) fn validate_managed(name: &str, args: &Value) -> Result<()> {
     check(command)
 }
 
-impl canonic_driver_kit::browser::Management for Browser {
+impl Management for Browser {
     async fn inspect(&self, engine: Option<Engine>, details: bool) -> Outcome<Value> {
         let (name, args) = match engine {
             None => ("browser_list", json!({"includeDetails":details})),
@@ -239,12 +237,7 @@ impl canonic_driver_kit::browser::Management for Browser {
         crate::browser::runtime::inspect(name, args).map_err(|e| Refusal::new(e.code))
     }
 
-    async fn manage(
-        &self,
-        pool: &str,
-        connection: Uuid,
-        command: canonic_driver_kit::browser::Session,
-    ) -> Outcome<Value> {
+    async fn manage(&self, pool: &str, connection: Uuid, command: Session) -> Outcome<Value> {
         let (name, args) = session_arguments(command);
         self.0
             .call(pool, name, args, Some(connection))
@@ -447,7 +440,6 @@ mod tests {
 
     #[test]
     fn management_envelopes_fit_the_browser_contract() {
-        use canonic_driver_kit::browser::Session;
         let connection_id = Uuid::new_v4();
         let page = Page {
             connection_id,

@@ -6,7 +6,7 @@ Keep these separate from workflow input. Calls block, so use a dedicated
 worker and set the native timeout above the expected startup and exit times.
 
 ```rust
-use canonic_driver_kit::{command::Selector, desktop::{
+use canonic_driver_kit::{element::Selector, desktop::{
     Action, Assurance, Mode, Plan, Session, Strategy, native::{Native, Platform}
 }, error::{Error, Result}};
 use std::{path::PathBuf, process::Command, time::Duration};

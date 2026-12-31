@@ -461,18 +461,112 @@ dependencies = [
 name = "canonic-driver-kit"
 version = "0.4.0"
 dependencies = [
- "canonic-driver-kit-browser",
  "canonic-driver-kit-core",
  "canonic-driver-kit-desktop",
  "canonic-driver-kit-device",
 ]
 
 [[package]]
+name = "canonic-driver-kit-android"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-build",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-media",
+ "canonic-driver-kit-native",
+ "image",
+ "libc",
+ "quick-xml 0.43.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "canonic-driver-kit-browser"
 version = "0.4.0"
 dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "canonic-driver-kit-browser-wire",
+ "canonic-driver-kit-control",
  "canonic-driver-kit-core",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-http",
+ "canonic-driver-kit-media",
+ "canonic-driver-kit-native",
+ "canonic-mcp-kit",
+ "canonic-supervisor-kit",
+ "cookie_store",
+ "dirs",
+ "flate2",
+ "futures-util",
+ "image",
+ "libc",
+ "openssl",
+ "plist",
+ "regex",
+ "regex-automata",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
  "thiserror 2.0.24",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "ureq",
+ "url",
+ "uuid",
+ "webpki-roots",
+ "windows-sys 0.101.0",
+ "zip",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-wire"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-driver-kit-core",
+ "futures-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-build"
+version = "0.4.0"
+dependencies = [
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "canonic-driver-kit-control"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "canonic-driver-kit-host",
+ "canonic-supervisor-kit",
+ "futures-util",
+ "serde",
+ "serde_json",
  "tokio",
  "uuid",
 ]
@@ -508,6 +602,136 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.24",
  "tokio",
+]
+
+[[package]]
+name = "canonic-driver-kit-host"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "canonic-mcp-kit",
+ "canonic-supervisor-kit",
+ "dirs",
+ "libc",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "ureq",
+ "uuid",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "canonic-driver-kit-http"
+version = "0.4.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "brotli-decompressor",
+ "canonic-driver-kit-browser-wire",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-native",
+ "cookie_store",
+ "flate2",
+ "libc",
+ "openssl",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "time",
+ "tokio",
+ "ureq",
+ "url",
+ "uuid",
+ "webpki-roots",
+]
+
+[[package]]
+name = "canonic-driver-kit-ios"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-media",
+ "canonic-driver-kit-native",
+ "flate2",
+ "idevice",
+ "image",
+ "libc",
+ "plist",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-media"
+version = "0.4.0"
+dependencies = [
+ "axum",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "canonic-driver-kit-host",
+ "canonic-supervisor-kit",
+ "futures-util",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-native"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-build",
+ "canonic-driver-kit-core",
+ "cc",
+ "serde_json",
+]
+
+[[package]]
+name = "canonic-driver-kit-program"
+version = "0.4.0"
+dependencies = [
+ "canonic-agent-kit",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-media",
+ "canonic-mcp-kit",
+ "canonic-supervisor-kit",
+ "dejavu",
+ "fontdue",
+ "image",
+ "libc",
+ "portable-pty",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tokio",
+ "unicode-normalization",
+ "ureq",
+ "url",
+ "uuid",
+ "vt100",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -554,32 +778,31 @@ dependencies = [
  "canonic-cli-update",
  "canonic-connection-kit",
  "canonic-driver-kit",
+ "canonic-driver-kit-android",
+ "canonic-driver-kit-browser",
+ "canonic-driver-kit-build",
+ "canonic-driver-kit-control",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-ios",
+ "canonic-driver-kit-media",
+ "canonic-driver-kit-native",
+ "canonic-driver-kit-program",
  "canonic-mcp-kit",
  "canonic-supervisor-kit",
- "canonic-testrun-android",
- "canonic-testrun-browser",
- "canonic-testrun-build",
- "canonic-testrun-control",
  "canonic-testrun-diagnostics",
- "canonic-testrun-foundation",
- "canonic-testrun-host",
- "canonic-testrun-media",
- "canonic-testrun-native",
- "canonic-testrun-simulator",
  "canonic-tui-kit",
  "canonic-workflow-kit",
  "clap",
- "dejavu",
  "dirs",
  "flate2",
- "fontdue",
  "futures-util",
  "idevice",
  "image",
  "libc",
  "openssl",
  "plist",
- "portable-pty",
  "regex",
  "rustix",
  "serde",
@@ -593,119 +816,11 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
- "unicode-normalization",
  "ureq",
  "url",
  "uuid",
- "vt100",
  "windows-sys 0.101.0",
  "zip",
-]
-
-[[package]]
-name = "canonic-testrun-android"
-version = "0.32.0"
-dependencies = [
- "canonic-testrun-build",
- "canonic-testrun-foundation",
- "canonic-testrun-host",
- "canonic-testrun-native",
- "image",
- "libc",
- "quick-xml 0.43.0",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "time",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "canonic-testrun-browser"
-version = "0.32.0"
-dependencies = [
- "axum",
- "base64 0.23.1",
- "canonic-driver-kit-core",
- "canonic-mcp-kit",
- "canonic-supervisor-kit",
- "canonic-testrun-browser-wire",
- "canonic-testrun-control",
- "canonic-testrun-foundation",
- "canonic-testrun-host",
- "canonic-testrun-http",
- "canonic-testrun-media",
- "canonic-testrun-native",
- "cookie_store",
- "dirs",
- "flate2",
- "futures-util",
- "image",
- "libc",
- "openssl",
- "plist",
- "regex",
- "regex-automata",
- "rustls",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "tar",
- "tempfile",
- "thiserror 2.0.24",
- "time",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite 0.30.0",
- "ureq",
- "url",
- "uuid",
- "webpki-roots",
- "windows-sys 0.101.0",
- "zip",
-]
-
-[[package]]
-name = "canonic-testrun-browser-wire"
-version = "0.32.0"
-dependencies = [
- "base64 0.23.1",
- "canonic-testrun-foundation",
- "futures-util",
- "libc",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "canonic-testrun-build"
-version = "0.32.0"
-dependencies = [
- "sha1 0.11.0",
- "sha2 0.11.3",
- "tempfile",
-]
-
-[[package]]
-name = "canonic-testrun-control"
-version = "0.32.0"
-dependencies = [
- "canonic-supervisor-kit",
- "canonic-testrun-foundation",
- "canonic-testrun-host",
- "futures-util",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -713,8 +828,9 @@ name = "canonic-testrun-diagnostics"
 version = "0.32.0"
 dependencies = [
  "base64 0.23.1",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-host",
  "canonic-mcp-kit",
- "canonic-testrun-foundation",
  "flate2",
  "quick-xml 0.43.0",
  "serde",
@@ -722,118 +838,6 @@ dependencies = [
  "sha2 0.11.3",
  "time",
  "url",
- "uuid",
-]
-
-[[package]]
-name = "canonic-testrun-foundation"
-version = "0.32.0"
-dependencies = [
- "base64 0.23.1",
- "canonic-driver-kit-core",
- "canonic-driver-kit-device",
- "canonic-mcp-kit",
- "canonic-supervisor-kit",
- "dirs",
- "libc",
- "rustls",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "tempfile",
- "tokio",
- "ureq",
- "uuid",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "canonic-testrun-host"
-version = "0.32.0"
-dependencies = [
- "canonic-supervisor-kit",
- "canonic-testrun-foundation",
- "dirs",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "tokio",
- "uuid",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "canonic-testrun-http"
-version = "0.32.0"
-dependencies = [
- "axum",
- "base64 0.23.1",
- "brotli-decompressor",
- "canonic-testrun-browser-wire",
- "canonic-testrun-foundation",
- "canonic-testrun-native",
- "cookie_store",
- "flate2",
- "libc",
- "openssl",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "time",
- "tokio",
- "tokio-rustls",
- "ureq",
- "url",
- "uuid",
- "webpki-roots",
-]
-
-[[package]]
-name = "canonic-testrun-media"
-version = "0.32.0"
-dependencies = [
- "axum",
- "canonic-supervisor-kit",
- "canonic-testrun-foundation",
- "canonic-testrun-host",
- "futures-util",
- "libc",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "uuid",
-]
-
-[[package]]
-name = "canonic-testrun-native"
-version = "0.32.0"
-dependencies = [
- "canonic-testrun-build",
- "canonic-testrun-foundation",
- "cc",
- "serde_json",
-]
-
-[[package]]
-name = "canonic-testrun-simulator"
-version = "0.32.0"
-dependencies = [
- "canonic-testrun-foundation",
- "canonic-testrun-host",
- "canonic-testrun-native",
- "plist",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "time",
- "tokio",
  "uuid",
 ]
 
@@ -3685,9 +3689,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.6.0"
+version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
+checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -3701,9 +3705,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
+checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
 dependencies = [
  "base64 0.23.1",
  "http",

@@ -1,5 +1,5 @@
 //! Product validation and browser schema integration checks.
-pub(crate) use canonic_testrun_foundation::schema::*;
+pub(crate) use canonic_driver_kit_host::schema::*;
 #[cfg(test)]
 mod tests {
     use super::*;

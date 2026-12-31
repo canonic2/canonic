@@ -1,6 +1,6 @@
 //! Installed redirect ownership compared with unchanged pinned APIRequest wire effects.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 fn headers() -> Value {

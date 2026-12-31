@@ -1,0 +1,46 @@
+[package]
+name = "canonic-driver-kit-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "HTTP contexts, cookies, proxy/TLS transport and response evidence for Driver Kit"
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+brotli-decompressor.workspace = true
+canonic-driver-kit-browser-wire.workspace = true
+canonic-driver-kit-core.workspace = true
+canonic-driver-kit-host.workspace = true
+canonic-driver-kit-native.workspace = true
+cookie_store.workspace = true
+flate2.workspace = true
+openssl.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+
+[features]
+acceptance-browser-public = []
+test-support = []
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

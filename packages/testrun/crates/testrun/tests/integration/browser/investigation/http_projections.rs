@@ -1,7 +1,7 @@
 //! Pinned header-object and ECMAScript JSON reference, using owned loopback HTTP.
 use super::*;
 mod installed;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_projections.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_projections.rs"]
 mod wire;
 
 async fn reference(fixture: &Fixture, engine: &str, mode: &str) -> Value {

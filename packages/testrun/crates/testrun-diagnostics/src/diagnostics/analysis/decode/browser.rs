@@ -16,7 +16,7 @@ pub(super) fn decode(bytes: &[u8], index: &mut Index) -> Result<()> {
         return Err(invalid());
     }
     let target = packet["targetId"].as_str().ok_or_else(invalid)?;
-    canonic_testrun_foundation::browser_target::connection(target)?;
+    canonic_driver_kit_core::browser_target::connection(target)?;
     let operation = packet["operation"]["id"].as_str().ok_or_else(invalid)?;
     uuid::Uuid::parse_str(operation).map_err(|_| invalid())?;
     let request = packet["request"]["operation"]

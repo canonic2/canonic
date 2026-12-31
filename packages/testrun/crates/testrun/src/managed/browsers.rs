@@ -4,7 +4,13 @@
 use super::*;
 
 impl Caller {
-    pub(super) async fn browser_call(&mut self, name: &str, mut args: Value) -> Result<Value> {
+    pub(super) async fn browser_call(&mut self, name: &str, args: Value) -> Result<Value> {
+        let mut value = self.browser_call_raw(name, args).await?;
+        stamp_testrun_version(&mut value);
+        Ok(value)
+    }
+
+    async fn browser_call_raw(&mut self, name: &str, mut args: Value) -> Result<Value> {
         crate::browser::surface::validate(name, &args)?;
         if matches!(name, "browser_list" | "browser_doctor") {
             return crate::browser::runtime::inspect(name, args);
@@ -67,6 +73,20 @@ impl Caller {
             return result;
         }
         service.with_browser_record(id, &directory, result)
+    }
+}
+
+pub(super) fn stamp_testrun_version(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if object.contains_key("testrunVersion") {
+        object.insert("testrunVersion".into(), json!(env!("CARGO_PKG_VERSION")));
+    }
+    if let Some(browsers) = object.get_mut("browsers").and_then(Value::as_array_mut) {
+        for browser in browsers {
+            stamp_testrun_version(browser);
+        }
     }
 }
 

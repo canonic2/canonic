@@ -14,13 +14,13 @@ pub fn position(receipt: &Receipt, q: &Query) -> Result<(Scope, Request, Option<
     } else {
         q.wire_query.clone()
     };
-    let scope = canonic_testrun_foundation::pagination::scope(
+    let scope = canonic_driver_kit_host::pagination::scope(
         "diagnostics_query",
         &(receipt.index_sha256.clone(), query),
     )?;
     let args =
         canonic_mcp_kit::page::arguments(q.cursor.as_deref(), q.limit.map(|limit| limit as u64));
-    let (request, after) = canonic_testrun_foundation::pagination::request(&args, &scope)?;
+    let (request, after) = canonic_driver_kit_host::pagination::request(&args, &scope)?;
     Ok((scope, request, after))
 }
 pub fn ordinal(after: Option<&[u8]>) -> Result<usize> {
@@ -55,7 +55,7 @@ pub fn finish_page(
             scope,
             request.limit,
             Limits::STANDARD,
-            canonic_testrun_foundation::MAX_REPLY,
+            canonic_driver_kit_core::MAX_REPLY,
             "diagnostics_read",
         )?;
         let mut rows = values.into_iter().enumerate();
@@ -169,7 +169,7 @@ pub(super) fn rows(
         scope,
         request.limit,
         Limits::STANDARD,
-        canonic_testrun_foundation::MAX_REPLY,
+        canonic_driver_kit_core::MAX_REPLY,
         "diagnostics_read",
     )?;
     let mut ended = false;

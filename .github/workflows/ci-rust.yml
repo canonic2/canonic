@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - name: Rustfmt
         run: |
-          if [[ "$PACKAGE" == hub || "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
+          if [[ "$PACKAGE" == hub || "$PACKAGE" == shield || "$PACKAGE" == testrun || "$PACKAGE" == driver-kit ]]; then
             cargo fmt --all --check
           else
             cargo fmt --check
@@ -57,7 +57,7 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Set up Android build prerequisites
-        if: inputs.package == 'testrun'
+        if: inputs.package == 'testrun' || inputs.package == 'driver-kit'
         run: |
           sdk="${ANDROID_HOME:?The hosted runner must provide the Android SDK}"
           : "${JAVA_HOME_17_X64:?The hosted runner must provide JDK 17}"
@@ -76,7 +76,7 @@ jobs:
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
       - name: Set up Linux recording build prerequisites
-        if: inputs.package == 'testrun'
+        if: inputs.package == 'testrun' || inputs.package == 'driver-kit'
         run: |
           # These headers use Ubuntu's archive, not the runner's third-party feeds.
           apt_options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
@@ -87,7 +87,7 @@ jobs:
           NEXTEST_STATUS_LEVEL: fail
         run: |
           workspace=false
-          if [[ "$PACKAGE" == hub || "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
+          if [[ "$PACKAGE" == hub || "$PACKAGE" == shield || "$PACKAGE" == testrun || "$PACKAGE" == driver-kit ]]; then
             workspace=true
           fi
           if $workspace; then
@@ -109,6 +109,11 @@ jobs:
               cargo test --locked --workspace --exclude xtask --all-targets --timings -- --test-threads=4
               cargo test --doc --locked --workspace --exclude xtask
               cargo test --locked --package xtask ;;
+            driver-kit)
+              cargo nextest run --locked --workspace --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+              cargo test --doc --locked --workspace
+              (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py)
+              cargo package --list --locked --workspace ;;
             *)
               cargo nextest run --locked --all-features --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
               cargo test --doc --locked --all-features
@@ -180,7 +185,7 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Set up Android build prerequisites
-        if: inputs.package == 'testrun'
+        if: inputs.package == 'testrun' || inputs.package == 'driver-kit'
         run: |
           retry() {
             local delay
@@ -234,6 +239,8 @@ jobs:
             testrun)
               cargo test --locked --workspace --exclude xtask --all-targets -- --test-threads=4
               cargo test --locked --package xtask ;;
+            driver-kit)
+              cargo nextest run --locked --workspace --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
             *)
               cargo nextest run --locked --all-features --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
           esac

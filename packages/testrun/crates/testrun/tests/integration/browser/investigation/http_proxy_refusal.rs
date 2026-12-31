@@ -1,6 +1,6 @@
 //! CONNECT refusal bodies and origin isolation use an unchanged SDK reference.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_proxy_refusal.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_proxy_refusal.rs"]
 mod endpoint;
 
 async fn run(

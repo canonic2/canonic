@@ -1,7 +1,7 @@
 //! Installed isolated request state is compared with the unchanged pinned SDK.
 use super::*;
 use sha2::{Digest, Sha256};
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 fn cookie(name: &str, domain: &str, value: &str, secure: bool) -> Value {

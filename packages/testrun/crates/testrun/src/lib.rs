@@ -1,5 +1,4 @@
-//! Testrun composition: mobile adapters, owned QA state and MCP transport.
-//! Capability crates own their implementations; this crate composes product workflows.
+//! Testrun composition: QA workflows, managed sessions, CLI and MCP transport over Driver Kit.
 #![deny(rustdoc::broken_intra_doc_links)]
 
 mod agent_setup;
@@ -7,16 +6,15 @@ pub mod android;
 mod app_lifecycle;
 mod applications;
 pub(crate) mod batch;
-pub use canonic_testrun_browser::browser;
-pub use canonic_testrun_foundation::artifacts;
+pub use canonic_driver_kit_browser::browser;
+pub use canonic_driver_kit_host::artifacts;
 mod builds;
 mod capture;
 mod catalog;
 pub mod cli;
 mod configuration;
-use canonic_testrun_control::control;
-mod device;
-pub mod device_media;
+use canonic_driver_kit_control::control;
+pub use canonic_driver_kit_ios::{device, device_media, usbmux};
 mod device_setup;
 mod diagnostics;
 pub mod drivers;
@@ -57,18 +55,18 @@ pub fn guard_exec_entry() -> Option<std::process::ExitCode> {
     }
 }
 mod documentation;
-pub use canonic_testrun_foundation::error;
+pub use canonic_driver_kit_core::error;
 mod fixture;
 mod goal;
 #[doc(hidden)]
-pub use canonic_testrun_foundation::hex;
+pub use canonic_driver_kit_core::hex;
 #[cfg(target_os = "macos")]
-mod hid;
+use canonic_driver_kit_ios::hid;
 mod host_setup;
 mod interactive;
-mod isolation;
-use canonic_testrun_foundation::keyboard;
-pub use canonic_testrun_foundation::lease;
+use canonic_driver_kit_core::keyboard;
+pub use canonic_driver_kit_host::lease;
+pub use canonic_driver_kit_program::isolation;
 pub(crate) mod managed;
 pub mod media;
 mod mobile;
@@ -79,11 +77,11 @@ mod mobile;
         reason = "Android network mutations use the Unix retained controller"
     )
 )]
-use canonic_testrun_android::network;
-pub use canonic_testrun_foundation::pagination;
-// Product device/HID/media adapters also call the shared native bridge.
-use canonic_testrun_native as _;
-use canonic_testrun_simulator::native;
+use canonic_driver_kit_android::network;
+pub use canonic_driver_kit_host::pagination;
+// Product adapters also call the shared native bridge.
+use canonic_driver_kit_ios::native;
+use canonic_driver_kit_native as _;
 #[cfg_attr(
     windows,
     allow(
@@ -92,7 +90,7 @@ use canonic_testrun_simulator::native;
     )
 )]
 mod playback;
-pub use canonic_testrun_host::process;
+pub use canonic_driver_kit_host::process;
 mod program;
 mod project;
 pub mod protocol;
@@ -104,8 +102,7 @@ mod skills;
 mod snapshot;
 mod suite;
 mod targets;
-pub use canonic_testrun_foundation::tls;
-pub use canonic_testrun_foundation::ui;
-pub mod usbmux;
+pub use canonic_driver_kit_device::ui;
+pub use canonic_driver_kit_host::tls;
 #[cfg(windows)]
-use canonic_testrun_host::windows_ipc;
+use canonic_driver_kit_host::windows_ipc;

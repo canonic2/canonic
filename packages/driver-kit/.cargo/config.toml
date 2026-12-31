@@ -7,4 +7,5 @@ warnings = "deny"
 rustflags = ["-Zthreads=8"]
 
 [env]
+RUST_MIN_STACK = "16777216"
 MACOSX_DEPLOYMENT_TARGET = "15.0"

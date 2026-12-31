@@ -2,7 +2,7 @@
 use crate::error::Error;
 use serde_json::json;
 
-pub(crate) use canonic_testrun_foundation::presentation::clean;
+pub(crate) use canonic_driver_kit_host::presentation::clean;
 pub(crate) fn validation_error(mut error: Error) -> Error {
     error
         .message

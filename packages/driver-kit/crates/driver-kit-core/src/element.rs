@@ -12,6 +12,7 @@
 //! [`Element::mobile`]): a role is the platform's role, a name its label and
 //! a container an element whose frame holds the target's.
 use crate::locator::Locator;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fmt::{self, Write};
 
@@ -560,4 +561,68 @@ pub fn quote_word(word: &str) -> String {
     }
     quoted.push('"');
     quoted
+}
+
+/// A literal selector. `role` also accepts `text`, `field` and `testid`.
+/// The first container is nearest the element. Positions start at one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selector {
+    role: String,
+    name: Option<String>,
+    #[serde(default)]
+    within: Vec<Container>,
+    frame: Option<String>,
+    nth: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Container {
+    role: String,
+    name: Option<String>,
+}
+
+fn selector_part(role: &str, name: Option<&str>) -> Result<Part, String> {
+    let kind = Kind::keyword(role).ok_or("unknown role")?;
+    Ok(Part {
+        kind,
+        name: name.map(Name::literal).transpose()?,
+    })
+}
+
+impl Selector {
+    /// # Errors
+    /// Checks the names, roles, position and the resulting locator.
+    pub fn element(self) -> Result<Element, String> {
+        let target = selector_part(&self.role, self.name.as_deref())?;
+        let within = self
+            .within
+            .iter()
+            .map(|c| selector_part(&c.role, c.name.as_deref()))
+            .collect::<Result<_, _>>()?;
+        Element::new(target, within, self.frame, self.nth)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    #[default]
+    Visible,
+    Gone,
+    Enabled,
+    Disabled,
+    On,
+    Off,
+    Value(String),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
 }

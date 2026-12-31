@@ -1,6 +1,6 @@
 //! Installed owned-driver cleanup evidence is bounded and contains no payloads.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 #[tokio::test]

@@ -341,7 +341,10 @@ fn stage_package(binary: &Path, prefix: &Path, name: &str) -> Result<()> {
 
 fn install_resources(root: &Path, prefix: &Path) -> Result<()> {
     let share = prefix.join("share/testrun");
-    copy_tree(&root.join("runner/ios"), &share.join("runner/ios"))?;
+    copy_tree(
+        &root.join("../driver-kit/crates/driver-kit-ios/runner/ios"),
+        &share.join("runner/ios"),
+    )?;
     copy_file(&root.join("LICENSE"), &share.join("LICENSE"))?;
     let notices = share.join("browser");
     std::fs::create_dir_all(&notices)

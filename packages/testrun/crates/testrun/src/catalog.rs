@@ -3,7 +3,7 @@
 //! [`tools`] is the published MCP catalog. [`internal_tools`] defines the
 //! session-level operations the task controller, CLI and batches run on an
 //! explicit run, goal and session; they are not published.
-use canonic_testrun_foundation::catalog::managed;
+use canonic_driver_kit_host::catalog::managed;
 pub(crate) use managed::action_fields;
 use serde_json::{Value, json};
 
@@ -143,7 +143,7 @@ fn build() -> Vec<Value> {
     }
     result.extend(crate::playback::schema::tools());
     result.extend(crate::network::schema::tools());
-    canonic_testrun_foundation::catalog::held_targets(&mut result);
+    canonic_driver_kit_host::catalog::held_targets(&mut result);
     result.extend(crate::browser::surface::tools());
     result.extend(crate::builds::surface::tools());
     result.extend(crate::project::schema::tools());
@@ -436,8 +436,8 @@ fn ui_scope() -> Value {
     )
 }
 
-pub(crate) use canonic_testrun_foundation::catalog::{DELAY_MAX_MS, element, readiness};
-use canonic_testrun_foundation::catalog::{
+pub(crate) use canonic_driver_kit_host::catalog::{DELAY_MAX_MS, element, readiness};
+use canonic_driver_kit_host::catalog::{
     declare_pages, element_query, key_schema, schema, string, tool,
 };
 

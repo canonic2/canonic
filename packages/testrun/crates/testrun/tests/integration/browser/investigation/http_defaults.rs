@@ -1,6 +1,6 @@
 //! Installed request-default and redirect transitions, observed by an owned wire fixture.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 async fn fetch(mcp: &mut Mcp, target: &str, http: &Value, request: Value, shared: bool) -> Value {

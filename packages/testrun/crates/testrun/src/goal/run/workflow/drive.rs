@@ -1,8 +1,8 @@
 //! Adapt structured driver requests to the same sessions and evidence as Markdown.
 use super::super::{Failure, Kind, Launch, Runner, Showing, WaitCondition};
+use super::command::{Command, Surface};
 use crate::goal::page::{self, Address, Message, Opened, PageStep};
-use canonic_driver_kit::command::{Command, Selector, Surface};
-use canonic_driver_kit::element::Element;
+use canonic_driver_kit::element::{Element, Selector};
 use canonic_workflow_kit::{Driver, DriverArguments};
 use serde::Deserialize;
 use serde_json::{Value, json};

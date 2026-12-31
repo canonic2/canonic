@@ -6,7 +6,7 @@ mod array_buffer;
 mod base_url;
 mod binding_values;
 mod browser_socks;
-#[path = "../../../../testrun-http/tests/fixtures/browser_http_client_certificates.rs"]
+#[path = "../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_client_certificates.rs"]
 mod certificate_fixture;
 mod client_certificate_paths;
 mod client_certificate_selection;
@@ -31,7 +31,7 @@ mod failure_evidence;
 mod feature_checkpoint;
 mod frame_element;
 mod frame_relationships;
-#[path = "../../../../testrun-browser/tests/fixtures/browser_react.rs"]
+#[path = "../../../../../../driver-kit/crates/driver-kit-browser/tests/fixtures/browser_react.rs"]
 mod framework_fixture;
 mod framework_profiles;
 mod har_clear;
@@ -96,7 +96,7 @@ mod socket_ownership;
 mod socket_protocols;
 mod socket_regex;
 mod socket_sdk;
-#[path = "../../../../testrun-http/tests/fixtures/browser_http_socks.rs"]
+#[path = "../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_socks.rs"]
 mod socks_fixture;
 mod source_input_diagnostic;
 mod storage_closure;
@@ -106,7 +106,7 @@ mod trace_export;
 mod trace_filenames;
 mod url_matching;
 mod url_wait;
-#[path = "../../../../testrun-http/tests/fixtures/browser_http_wire_inputs.rs"]
+#[path = "../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_wire_inputs.rs"]
 mod wire_fixture;
 mod worker_credentials;
 mod worker_lifetime;
