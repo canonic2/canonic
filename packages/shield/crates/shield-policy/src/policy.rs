@@ -63,6 +63,7 @@ pub const CAPABILITIES: &[&str] = &[
     "environment-unset-or-empty-v1",
     rules::command_environment::CAPABILITY,
     rules::executable_blake3::CAPABILITY,
+    rules::git_fast_import_pipeline::CAPABILITY,
     rules::code_variables::CAPABILITY,
     "project-node-tests-v1",
     "project-node-scripts-v1",

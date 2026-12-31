@@ -40,7 +40,7 @@ fn ls_t_keeps_gnu_tab_size_cwd_listing() {
 }
 
 /// The bare name, or the name under `/bin/` or `/usr/bin/`.
-fn system_leaf(executable: &str) -> &str {
+pub(crate) fn system_leaf(executable: &str) -> &str {
     executable
         .strip_prefix("/bin/")
         .or_else(|| executable.strip_prefix("/usr/bin/"))

@@ -75,6 +75,23 @@ pub(crate) trait Resources {
     ) -> Result<Option<&'static str>, Error> {
         Ok(Some("evidence_unavailable"))
     }
+    /// The original submitted argv before directory-option normalization, when
+    /// a retry replaced the matched request.
+    fn submitted_argv(&self) -> Option<(&str, &[String])> {
+        None
+    }
+    /// Check the destination repository of a verified `git fast-export | git
+    /// fast-import` pipeline, resolving any `-C` chain or `--git-dir` and
+    /// verifying every repository folder against `predicate` and protected roots.
+    fn git_fast_import_destination(
+        &self,
+        _dirs: &[&str],
+        _git_dir: Option<&str>,
+        _predicate: &Value,
+        _patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        Ok(Some("evidence_unavailable"))
+    }
     fn command_environment_path(
         &self,
         _path: &str,

@@ -491,6 +491,55 @@ docker --context dev run --rm --pull never --network none \
   --env MODE=validate acme/validator:1 check /etc/acme/config.yml
 ```
 
+### Verified local `git fast-export | git fast-import` pipelines
+
+The `git_fast_import_pipeline` requirement verifies a direct `|` pipeline from
+an allowed, read-only local `git fast-export` producer into a bounded
+`git fast-import` consumer targeting an approved local Git repository. Declare
+`git-fast-import-pipeline-v1`, `argument-rules-v1`, `requirements-v1`, and
+`location-v1` (plus `access-paths-v1` when `destination` uses `read` or
+`write`) alongside `structured-rules-v1`.
+
+```yaml
+id: allow-local-fast-import-pipeline
+decision: allow
+conditions:
+  domain: argv
+  executable: git
+  arguments:
+    kind: options
+    prefix: [fast-import]
+    flags: [--done, --quiet, --stats]
+    values: [--date-format, --max-pack-size, --big-file-threshold, --depth, --active-branches]
+    operands: false
+requirements:
+  git_fast_import_pipeline:
+    producer: local_git_fast_export
+    destination:
+      within: {root: write}
+      exclude:
+        - {root: project, path: .git}
+on_unmet:
+  decision: ask
+```
+
+`producer` must be `local_git_fast_export` and `destination` must be a `within`
+path predicate. The producer must be allowed by policy (through its own rule),
+use no `-c` or executable overrides, and omit mark-file flags (`--export-marks`,
+`--import-marks*`). To match `git -C <dir> fast-import` with a plain
+`prefix: [fast-import]` rule as above, declare `-C` as a directory option (or
+include a `leading` grammar); Shield always verifies the original submitted
+consumer options and destination across directory-option normalization. The
+consumer cannot use `--force`, `--allow-unsafe-features`, `--bare`, mark files,
+`--cat-blob-fd`, submodule rewrites, `--work-tree`, or `-c`, and a known
+environment without `GIT_*` config/repo/exec overrides is required. The
+destination (after any `-C` or `--git-dir`) must be an existing bare repository
+or `.git` directory/linked worktree Git file with valid `HEAD`, `objects/`, and
+`refs/` storage whose repository folders (`commondir`, `objects`, and
+`objects/info/alternates`) all lie within `destination`, outside Shield's
+protected paths, and outside `access_paths.deny_write`. Arbitrary
+`git fast-import` stdin continues to require approval.
+
 ## GraphQL requests
 
 An argv predicate `graphql: {carrier: gh-api, operation: query}` verifies a
@@ -664,6 +713,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |
 | `code-variables-v1` | A pack declares `code_variables`. |
 | `docker-isolated-bind-v1` | A `docker_isolated_bind` requirement checks a Docker image invocation and its single read-only project file bind. |
+| `git-fast-import-pipeline-v1` | A `git_fast_import_pipeline` requirement verifies a direct local `git fast-export \| git fast-import` pipeline and its destination repository together. |
 | `local-http-requests-v1` | The web `request` action selects a method and URL for a supported loopback HTTP request. |
 | `local-http-hostname-resolution-v1` | A web `request` rule explicitly accepts hostname resolution for one local curl endpoint. |
 | `trust-downloaded-code-v1` | A web `fetch` rule sets `trust_execution` to trust code from its hosts. |

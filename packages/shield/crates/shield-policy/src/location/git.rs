@@ -26,6 +26,9 @@ pub fn noop_editor(config: &str) -> bool {
 /// which neither adds nor renames a file that a later command reads. Output
 /// files and external diff programs are excluded, also as abbreviated options.
 pub(super) fn inspects_only(arguments: &[String]) -> bool {
+    if crate::effects::is_verified_fast_export_args(arguments) {
+        return true;
+    }
     let mut rest = arguments.iter().map(String::as_str);
     let command = loop {
         match rest.next() {

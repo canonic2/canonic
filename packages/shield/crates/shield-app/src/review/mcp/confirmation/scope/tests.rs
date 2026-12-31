@@ -293,3 +293,19 @@ fn confirmation_describes_session_temp_root_and_accept_opt_in() {
         "{form}"
     );
 }
+
+#[test]
+fn confirmation_describes_git_fast_import_pipeline_requirement() {
+    let rule = json!({"id":"fast-import-local","decision":"allow",
+        "conditions":{"domain":"argv","executable":"git",
+            "arguments":{"kind":"options","prefix":["fast-import"],"flags":["--done","--quiet"],"values":[],"operands":false}},
+        "requirements":{"git_fast_import_pipeline":{
+            "producer":"local_git_fast_export",
+            "destination":{"within":{"root":"write"},"exclude":[{"root":"project","path":".shield"}]}}},
+        "on_unmet":{"decision":"ask"}});
+    let form = rule_lines(&json!({"kind":"rule","change":"added","rule":rule}), "").join("\n");
+    assert!(
+        form.contains("verified local git fast-export pipeline into destination repository: within approved write folders; excluding project directory / .shield"),
+        "{form}"
+    );
+}

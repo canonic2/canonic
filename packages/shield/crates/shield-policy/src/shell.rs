@@ -760,9 +760,7 @@ impl Analysis<'_> {
         // targets and assignments, including their background jobs, do not. A
         // redirection that replaces, moves or closes descriptor 0, under any
         // spelling of its number, ends it.
-        let piped = std::mem::take(&mut state.stdin_pipe)
-            && redirection::analyze(redirections).stdin
-                == (redirection::Target::Inherited { descriptor: 0 });
+        let (piped, stdin) = command_stdin(std::mem::take(&mut state.stdin), redirections, words);
         let redirects = self.redirections(redirections, words, state, depth)?;
         state.stdin_download = self.redirected_download(redirections, state.stdin_download);
         if words.is_empty() {
@@ -807,7 +805,7 @@ impl Analysis<'_> {
             }
             let mut launch = state.clone();
             launch.environment_unknown = true;
-            launch.stdin_pipe = piped;
+            launch.stdin = crate::location::StdinSource::from_pipe(piped);
             let operands =
                 positional_words(&words[prefix..], state, self.dialect, self.checkpoint)?;
             // Operand expansion uses the parent values. Temporary assignment
@@ -850,7 +848,7 @@ impl Analysis<'_> {
                 .max(redirects)
                 .max(assignment_decision));
         }
-        state.stdin_pipe = piped;
+        state.stdin = stdin;
         let (direct_list_command, form_gap) = self.trust_form(span, words, redirections);
         Ok(self
             .command(
@@ -1292,7 +1290,7 @@ impl Analysis<'_> {
         }
         // Only this command reads the pipe; wrapped, nested and function
         // launches analyzed from here are treated as reading their own input.
-        let piped = std::mem::take(&mut state.stdin_pipe);
+        let stdin = std::mem::take(&mut state.stdin);
         let written = words;
         let mut resolved = positional_words(written, state, self.dialect, self.checkpoint)?;
         let reads_only = resolved
@@ -1316,7 +1314,12 @@ impl Analysis<'_> {
                         .as_ref()
                         .is_some_and(|name| state.functions.contains_key(name)))
         });
-        let piped = piped && wrapper.is_none();
+        let stdin = if wrapper.is_none() {
+            stdin
+        } else {
+            crate::location::StdinSource::Unverified
+        };
+        let piped = stdin.is_pipe();
         let program = self.assigned_program(span, written.first(), state)?;
         let plain = context.assignments.is_none() && context.operand_state.is_none();
         if plain && let Some(decision) = self.output_comparison(span, words, state, depth, piped)? {
@@ -1483,7 +1486,7 @@ impl Analysis<'_> {
                 state,
                 depth,
                 LiteralLaunch {
-                    piped,
+                    stdin,
                     trusted_download,
                     external: context.external,
                     env_wrapper,
@@ -1897,7 +1900,7 @@ impl Analysis<'_> {
                         .environment(environment_known),
                     policy_request: policy_request.map(Box::new),
                     transition,
-                    stdin: launch.piped.then_some("pipe"),
+                    stdin: launch.stdin.is_pipe().then_some("pipe"),
                 }),
             },
         )
@@ -1980,7 +1983,7 @@ impl Analysis<'_> {
             written,
             state,
             &LiteralLaunch {
-                piped,
+                stdin: crate::location::StdinSource::from_pipe(piped),
                 ..Default::default()
             },
         )?;
@@ -2068,7 +2071,7 @@ impl Analysis<'_> {
         state: &State,
         launch: &LiteralLaunch<'_, '_>,
     ) -> Result<CandidateEvaluation, Error> {
-        let piped = launch.piped;
+        let piped = launch.stdin.is_pipe();
         // The reported environment describes every command until one may change
         // it, whatever its position. `cd` changes only PWD and OLDPWD.
         let environment_known = !state.environment_unknown;
@@ -2108,7 +2111,7 @@ impl Analysis<'_> {
             }
             scope.other_folders.clone_from(&self.other_folders);
             if piped {
-                scope.stdin = crate::location::StdinSource::Pipe;
+                scope.stdin = launch.stdin;
             }
             if !environment_known {
                 scope.nonempty_environment = None;
@@ -3172,12 +3175,8 @@ struct CommandContext<'a, 'b> {
 }
 
 #[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts about how one command is launched"
-)]
 struct LiteralLaunch<'a, 'b> {
-    piped: bool,
+    stdin: crate::location::StdinSource,
     /// The command runs only what a trusted download printed.
     trusted_download: bool,
     external: bool,
@@ -3186,6 +3185,27 @@ struct LiteralLaunch<'a, 'b> {
     /// The reason an env launcher yields to this command, when it does.
     env_wrapper: Option<&'static str>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
+}
+
+fn command_stdin(
+    inherited_stdin: crate::location::StdinSource,
+    redirections: &[structure::Redirection],
+    words: &[structure::Word],
+) -> (bool, crate::location::StdinSource) {
+    let stdin_kept = redirection::analyze(redirections).stdin
+        == (redirection::Target::Inherited { descriptor: 0 });
+    let piped = stdin_kept && inherited_stdin.is_pipe();
+    let stdin = if !piped {
+        crate::location::StdinSource::Unverified
+    } else if inherited_stdin == crate::location::StdinSource::GitFastExport
+        && redirection::discards_stderr_only(redirections)
+        && words.iter().all(|word| word.literal.is_some())
+    {
+        crate::location::StdinSource::GitFastExport
+    } else {
+        crate::location::StdinSource::Pipe
+    };
+    (piped, stdin)
 }
 
 fn wrapper_offset(words: &[structure::Word]) -> Option<Wrapper> {
