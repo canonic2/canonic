@@ -269,8 +269,11 @@ captures, or set `deviceScaleFactor` in MCP. The range is 1 to 3 and the
 default is 1. Each capture can be up to 32 megapixels and 16,384 pixels per
 edge. `--save` also writes that screenshot into
 `.canonic/.handoffs/`. The MCP catalog marks `page_screenshot` as write-capable
-because it supports saving. Other captures stay outside the project: MCP captures
-last for their connection, while CLI captures keep the project's newest 50.
+because it supports saving. Other captures are temporary and go in a private
+folder in the system's temporary folder, or in `CANONIC_WORKBENCH_HOME` when it
+is set. MCP captures last for their connection, while CLI captures keep the
+project's newest 50. The system can clear its temporary folder sooner, so use
+`--save` for a screenshot you want to keep.
 
 `page_screenshot` includes `warnings` when every captured pixel is the same
 colour. The image is still returned: a blank page can be intentional. If the
