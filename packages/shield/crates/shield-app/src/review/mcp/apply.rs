@@ -30,7 +30,13 @@ pub(super) fn apply(
                 .as_str()
                 .or_else(|| proposal.receipt["policy_revision"].as_str())
         {
-            crate::review::publication::resume_connections(context, Some(&id), owner, &mut value);
+            crate::review::publication::resume_connections(
+                context,
+                Some(&id),
+                owner,
+                &mut value,
+                checkpoint,
+            )?;
         }
         return Ok(value);
     }

@@ -87,7 +87,7 @@ impl Prepared {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        let publication = publication::ProjectionLease::acquire(&self.root)?;
+        let publication = publication::ProjectionLease::acquire(&self.root, checkpoint)?;
         checkpoint()?;
         if self.initially_absent
             && (self.has_authoring_files()
@@ -105,7 +105,7 @@ impl Prepared {
             &self.metadata,
             self.checkpoints,
         )?;
-        let context = super::open(&self.root)?;
+        let context = super::open_authorization(&self.root)?;
         publication.check(&context)?;
         let materialized = publication::projections::materialize(&context, &self.files).is_ok();
         if materialized && self.initially_absent {

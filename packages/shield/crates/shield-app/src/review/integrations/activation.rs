@@ -205,12 +205,15 @@ pub(in crate::review) fn resume(
     context: &Context,
     proposal: Option<&str>,
     owner: &str,
+    checkpoint: crate::review::Checkpoint<'_>,
 ) -> Result<bool, Error> {
     let state = Store::open(Path::new(&context.project_root))?.read_checkpoint()?;
     state.check(context)?;
     state.check_operations()?;
-    let guard =
-        crate::review::publication::ProjectionLease::acquire(Path::new(&context.project_root))?;
+    let guard = crate::review::publication::ProjectionLease::acquire(
+        Path::new(&context.project_root),
+        checkpoint,
+    )?;
     resume_guarded(context, proposal, owner, &guard)
 }
 
@@ -324,6 +327,7 @@ pub(crate) fn resume_launch(context: &Context, token: &str) -> Result<(), Error>
             context,
             state.operator["integration_publication"]["proposal_id"].as_str(),
             &owner,
+            &|| Ok(()),
         )?;
     }
     Ok(())

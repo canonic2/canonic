@@ -177,7 +177,7 @@ pub(super) fn convert(store: &Store, original: &[u8]) -> Result<State, Error> {
         return Err(Error::StaleSnapshot);
     }
     let root = std::path::Path::new(&store.root);
-    let _publication = crate::review::publication::ProjectionLease::acquire(root)?;
+    let _publication = crate::review::publication::ProjectionLease::acquire_bounded(root)?;
     let mut bytes = original.to_vec();
     loop {
         let (raw, state, historical) = recognize(store, &bytes)?;

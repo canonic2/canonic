@@ -66,8 +66,9 @@ pub(in crate::review) fn resume_connections(
     proposal: Option<&str>,
     owner: &str,
     receipt: &mut Value,
-) {
-    resume_connections_with(context, proposal, owner, receipt, None);
+    checkpoint: super::Checkpoint<'_>,
+) -> Result<(), Error> {
+    resume_connections_with(context, proposal, owner, receipt, None, checkpoint)
 }
 
 /// [`resume_connections`] for a writer that already holds the lease.
@@ -78,7 +79,14 @@ pub(in crate::review) fn resume_connections_guarded(
     receipt: &mut Value,
     publication: &ProjectionLease,
 ) {
-    resume_connections_with(context, proposal, owner, receipt, Some(publication));
+    let _ = resume_connections_with(
+        context,
+        proposal,
+        owner,
+        receipt,
+        Some(publication),
+        &|| Ok(()),
+    );
 }
 
 fn resume_connections_with(
@@ -87,12 +95,13 @@ fn resume_connections_with(
     owner: &str,
     receipt: &mut Value,
     publication: Option<&ProjectionLease>,
-) {
+    checkpoint: super::Checkpoint<'_>,
+) -> Result<(), Error> {
     let result = match publication {
         Some(guard) => {
             super::integrations::activation::resume_guarded(context, proposal, owner, guard)
         }
-        None => super::integrations::activation::resume(context, proposal, owner),
+        None => super::integrations::activation::resume(context, proposal, owner, checkpoint),
     };
     match result {
         Ok(published) => {
@@ -103,7 +112,9 @@ fn resume_connections_with(
                     "Another policy change or setup superseded this publication. Inspect status for its current registered bindings."
                 );
             }
+            Ok(())
         }
+        Err(error @ Error::Policy(crate::policy::Error::Interrupted)) => Err(error),
         Err(error) => {
             receipt["connection_publication"] = json!("pending");
             receipt["setup_error"] = json!(error.to_string());
@@ -112,6 +123,7 @@ fn resume_connections_with(
             receipt["next_action"] = json!(
                 "Confirmed connection publication will resume automatically. Conflicting owned settings can be reviewed or cancelled in this session through mcp_setup."
             );
+            Ok(())
         }
     }
 }

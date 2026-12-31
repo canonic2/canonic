@@ -683,3 +683,74 @@ fn dev_build_test_init_refuses_outside_paths() {
     );
     assert!(!project_two.exists());
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn setup_and_open_never_report_review_locked_under_publication_contention() {
+    let scratch = TempDir::new().unwrap();
+    let home = scratch.path().join("home");
+    let project = scratch.path().join("project");
+    isolated_test_init_cmd(&home)
+        .args([
+            "--no-debug-log",
+            "__internal",
+            "test-init",
+            "--project",
+            project.to_str().unwrap(),
+            "--agent",
+            "claude",
+        ])
+        .assert()
+        .success();
+
+    // Edit config.yml so opportunistic agent-output upkeep sees a changed
+    // policy digest and attempts to enter the publication lease on open.
+    let config_path = project.join(".shield/config.yml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    config.push_str("\n# trigger upkeep check\n");
+    std::fs::write(&config_path, &config).unwrap();
+
+    let lock_path = project.join(".shield/state/publication/.objects.lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    lock_file.lock().unwrap();
+
+    // `rule list` calls `review::open`: opportunistic maintenance defers
+    // immediately without blocking or printing `review-locked` to stderr.
+    isolated_test_init_cmd(&home)
+        .args([
+            "--no-debug-log",
+            "--json",
+            "rule",
+            "list",
+            "--project",
+            project.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stderr("");
+
+    // Hold the publication lock across `shield setup --json`: opportunistic
+    // open defers silently and explicit setup waits cleanly for release.
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        drop(lock_file);
+    });
+    let setup = isolated_test_init_cmd(&home)
+        .args([
+            "--no-debug-log",
+            "--json",
+            "setup",
+            "--project",
+            project.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stderr("");
+    releaser.join().unwrap();
+    let receipt: Value = serde_json::from_slice(&setup.get_output().stdout).unwrap();
+    assert_eq!(receipt["setup_status"], "unchanged", "{receipt}");
+}

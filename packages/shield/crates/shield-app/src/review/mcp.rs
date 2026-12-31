@@ -544,7 +544,17 @@ fn admin_key(name: &str, args: &Value) -> String {
 
 /// Mutating calls resume only a previously human-confirmed plan.
 /// Explicit conflict review/cancellation must inspect that plan before writes.
+#[cfg(test)]
 pub(crate) fn resume_setup(context: &Context, name: &str, args: &Value) -> Result<bool, Error> {
+    resume_setup_checked(context, name, args, &|| Ok(()))
+}
+
+pub(crate) fn resume_setup_checked(
+    context: &Context,
+    name: &str,
+    args: &Value,
+    checkpoint: Checkpoint<'_>,
+) -> Result<bool, Error> {
     if !schemas::writes_review_state(name)
         || (name == super::setup::TOOL && !setup_resume_only(name, args))
         || (name == "mcp_setup"
@@ -554,7 +564,11 @@ pub(crate) fn resume_setup(context: &Context, name: &str, args: &Value) -> Resul
     {
         return Ok(false);
     }
-    super::integrations::setup::resume_for(context, setup_resume_only(name, args))
+    super::integrations::setup::resume_for_checked(
+        context,
+        setup_resume_only(name, args),
+        checkpoint,
+    )
 }
 
 pub(crate) fn setup_resume_only(name: &str, args: &Value) -> bool {

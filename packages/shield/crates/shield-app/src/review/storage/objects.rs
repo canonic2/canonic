@@ -75,6 +75,15 @@ pub(in crate::review) fn write_lease(
 fn lease(path: &Path, exclusive: bool, checkpoint: Option<Checkpoint<'_>>) -> Result<File, Error> {
     let path = path.join(".objects.lock");
     let file = open(&path, exclusive, false)?;
+    lock(&path, file, exclusive, checkpoint)
+}
+
+fn lock(
+    path: &Path,
+    file: File,
+    exclusive: bool,
+    checkpoint: Option<Checkpoint<'_>>,
+) -> Result<File, Error> {
     let mut backoff = Backoff::new();
     loop {
         if let Some(checkpoint) = checkpoint {
@@ -87,7 +96,7 @@ fn lease(path: &Path, exclusive: bool, checkpoint: Option<Checkpoint<'_>>) -> Re
         };
         match locked {
             Ok(()) => {
-                checked(&path, &file)?;
+                checked(path, &file)?;
                 return Ok(file);
             }
             Err(fs::TryLockError::WouldBlock) if checkpoint.is_some() => {
@@ -174,30 +183,16 @@ impl Directory {
     /// Callers verify/create the private directory before entering. The stable
     /// mutex serializes its writers, never ordinary evaluation.
     pub(in crate::review) fn enter(path: &Path) -> Result<Self, Error> {
-        Self::enter_attempts(path, 20)
-    }
-
-    pub(in crate::review) fn try_enter(path: &Path) -> Result<Self, Error> {
-        Self::enter_attempts(path, 1)
-    }
-
-    fn enter_attempts(path: &Path, attempts: usize) -> Result<Self, Error> {
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(Error::Invalid("object directory cannot be a link"));
-        }
-        let guard = open(&path.join(".objects.lock"), true, true)?;
+        let guard = Self::open_mutex(path)?;
         let mut acquired = false;
-        for _ in 0..attempts {
+        for _ in 0..20 {
             match guard.try_lock() {
                 Ok(()) => {
                     acquired = true;
                     break;
                 }
                 Err(fs::TryLockError::WouldBlock) => {
-                    if attempts > 1 {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
                 }
                 Err(fs::TryLockError::Error(error)) => return Err(error.into()),
             }
@@ -210,6 +205,36 @@ impl Directory {
             path: path.into(),
             guard,
         })
+    }
+
+    /// Wait for exclusive ownership with backoff and cancellation checkpoints.
+    pub(in crate::review) fn enter_waiting(
+        path: &Path,
+        checkpoint: Checkpoint<'_>,
+    ) -> Result<Self, Error> {
+        let guard = Self::open_mutex(path)?;
+        let guard = lock(&path.join(".objects.lock"), guard, true, Some(checkpoint))?;
+        Ok(Self {
+            path: path.into(),
+            guard,
+        })
+    }
+
+    pub(in crate::review) fn try_enter(path: &Path) -> Result<Self, Error> {
+        let guard = Self::open_mutex(path)?;
+        let guard = lock(&path.join(".objects.lock"), guard, true, None)?;
+        Ok(Self {
+            path: path.into(),
+            guard,
+        })
+    }
+
+    fn open_mutex(path: &Path) -> Result<File, Error> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(Error::Invalid("object directory cannot be a link"));
+        }
+        open(&path.join(".objects.lock"), true, true)
     }
 }
 
@@ -258,8 +283,23 @@ mod tests {
                 Err(Error::Policy(crate::policy::Error::Interrupted))
             ));
         }
+        let checks = std::cell::Cell::new(0);
+        let result = Directory::enter_waiting(root.path(), &|| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 2 {
+                Err(crate::policy::Error::Interrupted)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(
+            result,
+            Err(Error::Policy(crate::policy::Error::Interrupted))
+        ));
+        assert_eq!(checks.get(), 2);
         drop(writer);
         read_lease(root.path(), None).unwrap();
         write_lease(root.path(), &|| Ok(())).unwrap();
+        Directory::enter_waiting(root.path(), &|| Ok(())).unwrap();
     }
 }

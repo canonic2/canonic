@@ -20,10 +20,19 @@ pub(super) use connections::{Projection, is_launcher, prepare_configured};
 /// explicit setup with nothing to continue looks again for upkeep that needs
 /// no review, so the setup that follows asks only about the rest.
 pub(in crate::review) fn resume_confirmed(context: &Context) -> Result<bool, Error> {
-    resume_for(context, true)
+    resume_for_checked(context, true, &|| Ok(()))
 }
 
+#[cfg(test)]
 pub(in crate::review) fn resume_for(context: &Context, explicit: bool) -> Result<bool, Error> {
+    resume_for_checked(context, explicit, &|| Ok(()))
+}
+
+pub(in crate::review) fn resume_for_checked(
+    context: &Context,
+    explicit: bool,
+    checkpoint: crate::review::Checkpoint<'_>,
+) -> Result<bool, Error> {
     let meta = crate::review::project::metadata(&crate::review::project::checkpoint(context)?);
     if let Some(plan) = pending(&meta)? {
         if !explicit
@@ -34,21 +43,40 @@ pub(in crate::review) fn resume_for(context: &Context, explicit: bool) -> Result
         {
             return Ok(false);
         }
-        resume_plan(context, &meta, &plan)?;
-        return Ok(true);
+        return resume_plan(context, &meta, &plan, explicit, checkpoint);
     }
     if explicit {
+        // Explicit setup waits for an eligible Hub adoption or agent-output
+        // upkeep that startup maintenance deferred while the lease was busy.
+        let _ = super::rebind::adopt_waiting(context, checkpoint);
         // A failure leaves its work to that setup, which reports the cause.
-        let _ = super::agent_outputs::recheck(context);
+        let _ = super::agent_outputs::recheck_checked(context, checkpoint);
     }
     Ok(false)
 }
 
-fn resume_plan(context: &Context, metadata: &Value, plan: &Plan) -> Result<(), Error> {
+fn resume_plan(
+    context: &Context,
+    metadata: &Value,
+    plan: &Plan,
+    explicit: bool,
+    checkpoint: crate::review::Checkpoint<'_>,
+) -> Result<bool, Error> {
     review::project::checkpoint(context)?;
-    let publication =
-        review::publication::ProjectionLease::acquire(Path::new(&context.project_root))?;
-    resume_plan_guarded(context, metadata, plan, None, &publication)
+    let publication = review::publication::ProjectionLease::acquire(
+        Path::new(&context.project_root),
+        checkpoint,
+    )?;
+    let current = review::project::checkpoint(context)?;
+    if pending(&current.operator)?.is_none() {
+        drop(publication);
+        if explicit {
+            let _ = super::agent_outputs::recheck_checked(context, checkpoint);
+        }
+        return Ok(false);
+    }
+    resume_plan_guarded(context, metadata, plan, None, &publication)?;
+    Ok(true)
 }
 
 pub(in crate::review) fn resume_plan_guarded(
@@ -1126,8 +1154,10 @@ pub(in crate::review) fn finish_checked(
     checkpoint: crate::review::Checkpoint<'_>,
 ) -> Result<Value, Error> {
     review::project::checkpoint(context)?;
-    let publication =
-        review::publication::ProjectionLease::acquire(Path::new(&context.project_root))?;
+    let publication = review::publication::ProjectionLease::acquire(
+        Path::new(&context.project_root),
+        checkpoint,
+    )?;
     finish_guarded(context, meta, plan, receipt, checkpoint, &publication)
 }
 pub(in crate::review) fn finish_guarded(

@@ -136,6 +136,53 @@ fn fresh_worktree_mcp_enrolls_before_the_first_hook() {
     assert!(crate::review::cli::registered(&connection, "codex").unwrap());
 }
 
+#[cfg(not(windows))]
+#[test]
+fn fresh_worktree_mcp_waits_for_brief_publication_contention_to_adopt_adapter() {
+    let root = assert_fs::TempDir::new().unwrap();
+    configured(root.path());
+    fs::create_dir_all(root.path().join(".hub/mcp")).unwrap();
+    fs::write(root.path().join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    let shared = include_str!("../../fixtures/hub-shield-definition.yml");
+    fs::write(root.path().join(".hub/mcp/shield.yml"), shared).unwrap();
+
+    let publication = root.path().join(".shield/state/publication");
+    fs::create_dir_all(&publication).unwrap();
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        fs::set_permissions(
+            root.path().join(".shield/state"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        fs::set_permissions(&publication, fs::Permissions::from_mode(0o700)).unwrap();
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(publication.join(".objects.lock"))
+            .unwrap();
+        lock_file.lock().unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(lock_file);
+        });
+        let input = ReviewContext {
+            project: root.path().into(),
+            agent: Some("codex".into()),
+            session_id: Some("acme-session".into()),
+            tool_use_id: None,
+        };
+        let connection = review_context(&input).unwrap();
+        holder.join().unwrap();
+        assert_eq!(connection.agent.as_deref(), Some("codex"));
+        assert!(connection.declared_agent.is_none());
+        assert!(crate::review::cli::registered(&connection, "codex").unwrap());
+    }
+}
+
 #[test]
 fn other_projects_cannot_replace_an_explicit_selection() {
     let root = assert_fs::TempDir::new().unwrap();

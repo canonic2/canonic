@@ -109,6 +109,7 @@ pub(super) mod prefix_rules;
 mod privacy;
 mod rebind;
 pub(in crate::review) use rebind::resume as rebind_launchers;
+pub(in crate::review) use rebind::resume_connection as rebind_connection;
 pub(in crate::review) const HOST_PATH_WARNING: &str = "Shield project entries use the installed shield command and the host's project working directory. Connector settings you supply may contain machine-specific paths. Host files may be tracked; review their diff before sharing. Private connector settings remain in Shield's private state.";
 mod reconcile;
 pub(in crate::review) mod recovery;
@@ -525,7 +526,7 @@ pub(in crate::review) fn apply_owned(
 ) -> Result<(), Error> {
     super::project::checkpoint(context)?;
     let publication =
-        super::publication::ProjectionLease::acquire(Path::new(&context.project_root))?;
+        super::publication::ProjectionLease::acquire(Path::new(&context.project_root), checkpoint)?;
     apply_owned_guarded(
         context,
         expected,

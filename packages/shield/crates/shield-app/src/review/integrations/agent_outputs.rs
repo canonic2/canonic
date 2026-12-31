@@ -86,20 +86,53 @@ fn policy_files(root: &Path) -> Value {
     crate::review::files::digest(root).map_or_else(|_| unreadable(), |digest| json!(digest))
 }
 
+/// The policy inputs to record once upkeep is done, or `None` when no upkeep
+/// is due for `state`.
+fn due(root: &Path, state: &State, repeat: bool) -> Result<Option<Value>, Error> {
+    if pending(&state.operator)?.is_some() {
+        return Ok(None);
+    }
+    let policy = policy_files(root);
+    if repeat {
+        let Some(owned) = registration(&state.operator)? else {
+            return Ok(None);
+        };
+        let covered = owned.native_covers("claude") || owned.native_covers("codex");
+        return Ok(covered.then_some(policy));
+    }
+    let Some(digest) = key(root, state, &policy)? else {
+        return Ok(None);
+    };
+    Ok((state.operator[CHECKED] != digest.as_str()).then_some(policy))
+}
+
 /// Bring the owned agent outputs to what the active policy produces. `known`
 /// is a checkpoint read by the caller; `None` reads it.
 pub(super) fn resume(context: &Context, known: Option<&State>) -> Result<(), Error> {
-    reconcile(context, known, false)
+    reconcile(context, known, false, &|| Ok(()))
 }
 
 /// Repeat the upkeep even where its recorded inputs are unchanged. They leave
 /// out a Hub workspace's main project, which can publish its Codex rules
 /// after the workspace last looked.
+#[cfg(all(test, not(windows)))]
 pub(super) fn recheck(context: &Context) -> Result<(), Error> {
-    reconcile(context, None, true)
+    recheck_checked(context, &|| Ok(()))
 }
 
-fn reconcile(context: &Context, known: Option<&State>, repeat: bool) -> Result<(), Error> {
+pub(super) fn recheck_checked(
+    context: &Context,
+    checkpoint: crate::review::Checkpoint<'_>,
+) -> Result<(), Error> {
+    reconcile(context, None, true, checkpoint)
+}
+
+fn reconcile(
+    context: &Context,
+    known: Option<&State>,
+    repeat: bool,
+    checkpoint: crate::review::Checkpoint<'_>,
+) -> Result<(), Error> {
     let root = Path::new(&context.project_root);
     let read;
     let initial = if let Some(state) = known {
@@ -108,49 +141,54 @@ fn reconcile(context: &Context, known: Option<&State>, repeat: bool) -> Result<(
         read = Store::open(root)?.read_checkpoint()?;
         &read
     };
-    let policy = policy_files(root);
-    let Some(key) = key(root, initial, &policy)? else {
-        return Ok(());
-    };
-    if !repeat && initial.operator[CHECKED] == key.as_str() || pending(&initial.operator)?.is_some()
-    {
+    if due(root, initial, repeat)?.is_none() {
         return Ok(());
     }
     initial.check_operations()?;
-    let guard = ProjectionLease::acquire(root)?;
+    let guard = if repeat {
+        ProjectionLease::acquire(root, checkpoint)?
+    } else {
+        ProjectionLease::try_acquire(root)?
+    };
     guard.check(context)?;
     let store = Store::open(root)?;
-    let state = store.read_following_files()?;
+    let mut state = store.read_checkpoint()?;
     state.check(context)?;
     state.check_operations()?;
-    if pending(&state.operator)?.is_some() {
+    let Some(policy) = due(root, &state, repeat)? else {
         return Ok(());
-    }
+    };
+    crate::review::files::sync(context, &mut state)?;
+    crate::review::settings::load(root, &mut state);
     let evaluator = crate::review::files::load(root)?.evaluator;
     if evaluator.revision() != state.policy_revision {
         return Err(Error::StaleSnapshot);
     }
     let explicit = evaluator.effective().explicit_access();
-    match prepare(root, &state, &evaluator) {
-        Ok(Some(plan)) => super::rebind::publish(context, &store, &state, &plan, &guard)?,
-        Err(Error::Invalid(_)) if explicit => {
-            return record_checked(context, &store, &policy);
+    let state = match prepare(root, &state, &evaluator) {
+        Ok(Some(plan)) => {
+            super::rebind::publish(context, &store, &state, &plan, &guard)?;
+            // Publication changed the registration the prefix rules follow.
+            guard.check(context)?;
+            let next = store.read_following_files()?;
+            next.check(context)?;
+            if next.policy_revision != evaluator.revision() {
+                return Err(Error::StaleSnapshot);
+            }
+            next
         }
-        Ok(None) | Err(Error::Invalid(_)) => {}
+        Err(Error::Invalid(_)) if explicit => {
+            return record_checked(context, &store, &policy, state.settings.enabled());
+        }
+        Ok(None) | Err(Error::Invalid(_)) => state,
         Err(error) => return Err(error),
-    }
-    // Publication changed the registration the prefix rules follow.
-    guard.check(context)?;
-    let state = store.read_following_files()?;
-    state.check(context)?;
-    if state.policy_revision != evaluator.revision() {
-        return Err(Error::StaleSnapshot);
-    }
+    };
+    let enabled = state.settings.enabled();
     match prefix_rules::maintain(context, &state, &evaluator) {
         Ok(()) | Err(Error::Invalid(_)) => {}
         Err(error) => return Err(error),
     }
-    record_checked(context, &store, &policy)
+    record_checked(context, &store, &policy, enabled)
 }
 
 /// The activation plan for unchanged connections: only the permission
@@ -225,11 +263,17 @@ fn check_owned(
     Ok(())
 }
 
-fn record_checked(context: &Context, store: &Store, policy: &Value) -> Result<(), Error> {
+fn record_checked(
+    context: &Context,
+    store: &Store,
+    policy: &Value,
+    enabled: bool,
+) -> Result<(), Error> {
     let root = Path::new(&context.project_root);
     store.update_checkpoint_if_changed(context, &|| Ok(()), |state| {
-        // A publication that did not finish is retried, not recorded.
-        if pending(&state.operator)?.is_some() {
+        // A publication that did not finish, or an enforcement edit since
+        // upkeep ran, is retried rather than stamped current.
+        if pending(&state.operator)?.is_some() || state.settings.enabled() != enabled {
             return Ok(false);
         }
         let Some(key) = key(root, state, policy)? else {
