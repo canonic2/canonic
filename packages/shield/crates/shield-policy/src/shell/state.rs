@@ -517,8 +517,15 @@ fn changes_files(node: &Node) -> bool {
                         .map(operand)
                         .collect::<Option<Vec<_>>>()
                         .is_none_or(|words| {
+                            let shell_syntax = !assigned
+                                && !words.is_empty()
+                                && crate::location::shell_check_file(
+                                    &words[0],
+                                    &words[1..].iter().map(String::as_str).collect::<Vec<_>>(),
+                                )
+                                .is_some();
                             !words.is_empty()
-                                && super::filesystem_may_change(&words, false, assigned)
+                                && super::filesystem_may_change(&words, shell_syntax, assigned)
                         })
         }
         Node::Redirected { body, redirections } => {

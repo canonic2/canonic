@@ -104,16 +104,12 @@ fn grammar(name: &str) -> Option<Grammar> {
     })
 }
 
-fn stdin_path(path: &str) -> bool {
-    matches!(path, "-" | "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0")
-}
-
 /// Where the command takes its code from, or `None` for a program that is
 /// not a known shell or interpreter. An unresolved word is `None`.
 fn code_source(words: &[Option<&str>]) -> Option<Code> {
     let name = (*words.first()?)?;
     let operand = |at: usize| match words.get(at) {
-        Some(Some(path)) if stdin_path(path) => Code::Stdin,
+        Some(Some(path)) if crate::location::stdin_path(path) => Code::Stdin,
         Some(_) => Code::Word(at),
         None => Code::Elsewhere,
     };

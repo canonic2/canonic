@@ -976,6 +976,112 @@ fn node_syntax_checks_use_file_policy_without_overriding_explicit_refusals() {
     }
 }
 
+#[test]
+fn shell_syntax_checks_follow_matching_rules_and_file_policy() {
+    use crate::{configuration::Candidate, policy::Scope};
+    let root = assert_fs::TempDir::new().unwrap();
+    let script = root.path().join("scripts");
+    std::fs::create_dir(&script).unwrap();
+    std::fs::write(script.join("check.sh"), "echo ok\n").unwrap();
+    std::fs::write(root.path().join("local.sh"), "echo local\n").unwrap();
+    std::fs::write(root.path().join(".env"), "SECRET=1\n").unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let grammar = json!({"kind":"options","prefix":[],"flags":["-n","-v","-f","--norc","--noprofile","--posix"],"values":["-o"],"operands":{"match":{"regex":"^.+$"},"min":1,"max":1}});
+    let pack = json!({"schema_version":2,"kind":"pack","id":"acme/baseline","version":"1.0.0","description":"Acme shell syntax fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},"capabilities":["argument-rules-v1","argument-paths-v1","argument-path-file-kind-v1","fallback-rules-v1","location-v1","regex-v1","requirements-v1","structured-rules-v1"],"rules":[
+        {"id":"shell-fallback","decision":"ask","fallback":true,"conditions":{"domain":"argv","executable":{"one_of":["sh","bash","zsh"]},"arguments":{"kind":"any"}}},
+        {"id":"shell-syntax-check","decision":"allow","conditions":{"domain":"argv","executable":{"one_of":["sh","bash","zsh"]},"arguments":grammar},"requirements":{"argument_paths":{"grammar":grammar,"operands":{"kind":"file","path":{"within":{"root":"project"}}}}},"on_unmet":{"decision":"ask"}},
+        {"id":"read","decision":"allow","conditions":{"domain":"file","action":"read"},"requirements":{"sources":{"all":{"within":{"root":"project"}}}},"on_unmet":{"decision":"deny","message":"Read inside the project."}}
+    ]}).to_string();
+    let config = json!({"schema_version":1,"packs":[{"id":"acme/baseline","version":"1.0.0","path":"baseline.yml"}],"access_paths":{"deny_read":[".env"]}}).to_string();
+    let captured = Candidate::from_yaml(&config)
+        .unwrap()
+        .capture(&[pack], None)
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, captured)]).unwrap();
+    for dialect in [Dialect::Posix, Dialect::Bash] {
+        for source in [
+            "sh -n scripts/check.sh",
+            "bash -n scripts/check.sh",
+            "bash -n local.sh",
+            "zsh -n scripts/check.sh",
+            "zsh -fn scripts/check.sh",
+            "bash -vn scripts/check.sh",
+            "bash --norc --noprofile -n scripts/check.sh",
+            "bash -o noexec scripts/check.sh",
+            "bash -n -- scripts/check.sh",
+            // Syntax check preserves file evidence across lists and pipelines.
+            "bash -n scripts/check.sh && sh -n scripts/check.sh",
+            "bash -n scripts/check.sh | sh -n scripts/check.sh",
+        ] {
+            let result = analyze(source, dialect, cwd, cwd, &evaluator).unwrap();
+            assert_eq!(
+                result["decision"], "allow",
+                "{dialect:?} {source}: {result}"
+            );
+        }
+        // Excluded read targets are still denied even though the syntax-check rule allows argv.
+        let denied = analyze("bash -n .env", dialect, cwd, cwd, &evaluator).unwrap();
+        assert_eq!(denied["decision"], "deny", "{dialect:?}: {denied}");
+        // Forms that may execute code, read stdin, carry assignments, miss cwd (PATH search), or use impostors still ask.
+        for source in [
+            "bash scripts/check.sh",
+            "bash -n -",
+            "bash -n missing.sh",
+            "bash -nc 'echo hi'",
+            "FOO=1 bash -n scripts/check.sh",
+            "./bash -n scripts/check.sh",
+        ] {
+            let result = analyze(source, dialect, cwd, cwd, &evaluator).unwrap();
+            assert_eq!(result["decision"], "ask", "{dialect:?} {source}: {result}");
+        }
+    }
+
+    // Without argv rules, file-read policy (allow, ask, deny) decides, and explicit argv refusals still win.
+    for (file_decision, explicit_argv, expected) in [
+        ("allow", None, "allow"),
+        ("ask", None, "ask"),
+        ("deny", None, "deny"),
+        ("allow", Some("ask"), "ask"),
+        ("allow", Some("deny"), "deny"),
+    ] {
+        let mut rules = vec![json!({
+            "id":"read",
+            "decision":file_decision,
+            "conditions":{"domain":"file","action":"read"},
+            "requirements":{"sources":{"all":{"within":{"root":"project"}}}},
+            "on_unmet":{"decision":"deny","message":"Read inside the project."}
+        })];
+        if let Some(decision) = explicit_argv {
+            rules.push(json!({
+                "id":"bash-explicit",
+                "decision":decision,
+                "conditions":{"domain":"argv","executable":"bash","arguments":{"kind":"any"}}
+            }));
+        }
+        let custom = crate::policy::rules::document(&rules).unwrap().to_string();
+        let captured = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+            .unwrap()
+            .capture(&[], Some(&custom))
+            .unwrap();
+        let evaluator = Evaluator::new(vec![(Scope::Project, captured)]).unwrap();
+        let result = analyze(
+            "bash -n scripts/check.sh",
+            Dialect::Bash,
+            cwd,
+            cwd,
+            &evaluator,
+        )
+        .unwrap();
+        assert_eq!(
+            result["decision"], expected,
+            "file={file_decision} argv={explicit_argv:?}: {result}"
+        );
+        if explicit_argv.is_none() {
+            assert_eq!(result["operations"][0]["policy_request"]["kind"], "file");
+        }
+    }
+}
+
 fn http_client_evaluator(fetch: &Value, explicit: Option<&str>) -> Evaluator {
     use crate::{configuration::Candidate, policy::Scope};
     let clients = json!({"one_of":["curl","wget","/usr/bin/curl","/usr/bin/wget"]});

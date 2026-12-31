@@ -1711,13 +1711,16 @@ impl Analysis<'_> {
             cwd::Target::default()
         };
         let resolved_directory = target_directory.directory.is_some();
+        let arg_refs: Vec<_> = words[1..].iter().map(String::as_str).collect();
+        let stable = !state.cwd_unknown
+            && !state.filesystem_unknown
+            && self
+                .working_files
+                .is_none_or(|scope| !scope.filesystem_unknown);
         let syntax_check = launch.assignments.is_none()
-            && !self.clients.node_preload
-            && crate::location::node_check_file(
-                &words[0],
-                &words[1..].iter().map(String::as_str).collect::<Vec<_>>(),
-            )
-            .is_some();
+            && self
+                .syntax_check_file(&words[0], &arg_refs, &request.cwd, stable)
+                .is_some();
         let opaque = (opaque_executable(&words[0])
             && !version_query(words)
             && !builtin_query(words)
@@ -1727,7 +1730,11 @@ impl Analysis<'_> {
             && !resolved_transfer)
             || bindings::printf_mutates(words);
         let executable_name = words[0].rsplit('/').next().unwrap_or_default();
-        let interpreter = bindings::script_interpreter(executable_name);
+        let shell_run = crate::location::shell_script_file(&words[0], &arg_refs);
+        let shell_startup_env = shell_run
+            .as_ref()
+            .and_then(|run| self.shell_startup_env(&words[0], run.no_rcs));
+        let interpreter = bindings::script_interpreter(executable_name) || shell_run.is_some();
         launch.list_execution_candidate &= opaque && interpreter;
         let environment_known = !state.environment_unknown;
         let effects = crate::effects::classify(&request);
@@ -1768,6 +1775,7 @@ impl Analysis<'_> {
             || launch.list_execution_candidate)
             && !unknown_context
             && environment_known
+            && shell_startup_env.is_none()
             && policy_request.is_none()
             && interpreter
             && evaluation.evaluation().allows_trusted_execution();
@@ -1781,11 +1789,12 @@ impl Analysis<'_> {
         let gaps = Gaps {
             trust: launch.form_gap.filter(|_| !unknown_context),
             environment: self.environment_gap(state),
+            shell_startup_env: shell_startup_env.filter(|_| !unknown_context),
             files_unknown: state.filesystem_unknown,
             links_changed: state.links_changed,
             links_cause: state.links_cause.clone(),
             outputs_only: state.filesystem_unknown
-                && !interpreter
+                && !bindings::loads_files(&words[0], &arg_refs)
                 && state.writes.known().is_some(),
             file_change: state.file_change_cause.clone(),
         };
@@ -1976,6 +1985,56 @@ impl Analysis<'_> {
         Ok(same.then_some(evaluation))
     }
 
+    /// The single source file read by a recognized Node or shell syntax check.
+    fn syntax_check_file<'a>(
+        &self,
+        executable: &str,
+        arguments: &[&'a str],
+        cwd: &str,
+        stable: bool,
+    ) -> Option<&'a str> {
+        (!self.clients.node_preload)
+            .then(|| crate::location::node_check_file(executable, arguments))
+            .flatten()
+            .or_else(|| {
+                crate::location::shell_check_file_in_cwd(
+                    executable,
+                    arguments,
+                    std::path::Path::new(cwd),
+                    stable,
+                )
+            })
+    }
+
+    /// The first observed nonempty startup variable that can run extra code for
+    /// this shell launch (`BASH_ENV`/`ENV` for `sh`/`bash`, `ZDOTDIR` for `zsh`
+    /// unless `-f`/`--no-rcs` is set).
+    fn shell_startup_env(&self, executable: &str, no_rcs: bool) -> Option<&'static str> {
+        let name = executable.rsplit('/').next().unwrap_or_default();
+        let variables: &[&'static str] = match name {
+            "sh" | "bash" => &["BASH_ENV", "ENV"],
+            "zsh" if !no_rcs => &["ZDOTDIR"],
+            _ => return None,
+        };
+        let same = |observed: &str, target: &str| {
+            if cfg!(windows) {
+                observed.eq_ignore_ascii_case(target)
+            } else {
+                observed == target
+            }
+        };
+        variables.iter().copied().find(|&variable| {
+            self.clients.reported.is_some_and(|environment| {
+                environment
+                    .iter()
+                    .any(|(name, value)| same(name, variable) && !value.is_empty())
+            }) || self
+                .working_files
+                .and_then(|files| files.nonempty_environment.as_deref())
+                .is_some_and(|names| names.iter().any(|name| same(name, variable)))
+        })
+    }
+
     /// Why an environment requirement of a command run in `state` could not be
     /// checked. An unresolved folder is explained first, so it has none.
     fn environment_gap(&self, state: &State) -> Option<EnvironmentGap> {
@@ -2012,11 +2071,11 @@ impl Analysis<'_> {
             // Script interpreters may import another file written earlier in
             // the same request, so disjoint literal outputs never bypass their
             // file-stability checks.
-            let executable_name = request.executable.rsplit('/').next().unwrap_or_default();
-            let interpreter = bindings::script_interpreter(executable_name);
+            let arg_refs: Vec<_> = request.arguments.iter().map(String::as_str).collect();
+            let loads_files = bindings::loads_files(&request.executable, &arg_refs);
             let prior_known = !scope.filesystem_unknown;
             scope.filesystem_unknown |= state.filesystem_unknown;
-            scope.written_files = if scope.filesystem_unknown && !interpreter {
+            scope.written_files = if scope.filesystem_unknown && !loads_files {
                 state.writes.known().and_then(|paths| {
                     let mut combined = if prior_known {
                         Vec::new()
@@ -2086,24 +2145,28 @@ impl Analysis<'_> {
             };
             return Ok((evaluation, Some(typed)));
         }
-        if state.cwd_unknown || !evaluation.unmatched_fallback() {
+        if state.cwd_unknown {
             return Ok((evaluation, None));
         }
         let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
-        if !self.clients.node_preload
-            && let Some(file) = crate::location::node_check_file(&request.executable, &arguments)
+        let stable = !state.filesystem_unknown
+            && self
+                .working_files
+                .is_none_or(|scope| !scope.filesystem_unknown);
+        if (evaluation.unmatched_fallback() || evaluation.unmatched_project_scope_grant())
+            && let Some(file) =
+                self.syntax_check_file(&request.executable, &arguments, &request.cwd, stable)
         {
             return self.read_evaluation(request, vec![file.into()]);
+        }
+        if !evaluation.unmatched_fallback() {
+            return Ok((evaluation, None));
         }
         if !state.environment_unknown
             && let Some(web) = self.http_evaluation(request, &arguments, false)?
         {
             return Ok(web);
         }
-        let stable = !state.filesystem_unknown
-            && self
-                .working_files
-                .is_none_or(|scope| !scope.filesystem_unknown);
         if let Some(sources) = crate::location::text_read_sources(
             &request.executable,
             &request.arguments,

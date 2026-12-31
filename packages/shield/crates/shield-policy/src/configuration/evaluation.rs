@@ -109,6 +109,14 @@ impl CandidateEvaluation {
         self.evaluation.trusted_exec_fallback()
     }
 
+    /// Whether an unmatched argv request received an automatic project-scope
+    /// read grant rather than an explicit rule decision.
+    pub(crate) fn unmatched_project_scope_grant(&self) -> bool {
+        self.decision == Decision::Allow
+            && self.evaluation.matches.is_empty()
+            && self.evaluation.reason == "project-scope-grant"
+    }
+
     pub(crate) fn yield_stock_find_launch_review(&mut self) {
         if self.evaluation.stock_find_launch_review() {
             self.allow_checked_fallback("checked-find-exec", "checked-find-exec");

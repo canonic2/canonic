@@ -832,6 +832,9 @@ pub(crate) enum ArgumentRewrite {
 pub(crate) struct Gaps {
     pub(crate) trust: Option<TrustGap>,
     pub(crate) environment: Option<EnvironmentGap>,
+    /// A nonempty startup variable (`BASH_ENV`, `ENV`, `ZDOTDIR`) blocking
+    /// shell execution trust.
+    pub(crate) shell_startup_env: Option<&'static str>,
     /// Another command may change files before or while this one runs.
     pub(crate) files_unknown: bool,
     /// An earlier mutation may have linked, renamed or removed folders.

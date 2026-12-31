@@ -3067,6 +3067,57 @@ fn node_syntax_checks_read_source_and_respect_project_exclusions() {
 }
 
 #[test]
+fn shell_syntax_checks_read_source_and_respect_project_exclusions() {
+    let (root, _) = fixture();
+    let excluded_files = [
+        ".shield/state/state.json",
+        ".shield/review/state.json",
+        ".codex/hooks.json",
+    ];
+    fs::write(root.path().join("acme.sh"), "echo ok\n").unwrap();
+    for agent in ["codex", "claude"] {
+        let source = format!("'{}' -n acme.sh", root.path().join("tools/bash").display());
+        let reply = call(root.path(), agent, &source);
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"],
+            if agent == "codex" { "deny" } else { "ask" },
+            "{reply}"
+        );
+        for source in [
+            "bash -n acme.sh",
+            "sh -n acme.sh",
+            "zsh -n acme.sh",
+            "bash -o noexec acme.sh",
+            "bash -n .shield/config.yml",
+        ] {
+            assert_permitted(&call(root.path(), agent, source), agent);
+        }
+    }
+    deny_fixture_reads(
+        root.path(),
+        &[
+            ".shield/state",
+            ".shield/review",
+            ".codex/hooks.json",
+            "noexec",
+        ],
+    );
+    for agent in ["codex", "claude"] {
+        // Option value `noexec` is not a file target, so excluding a path named `noexec` must not block the check.
+        assert_permitted(&call(root.path(), agent, "bash -o noexec acme.sh"), agent);
+        for path in excluded_files {
+            let source = format!("bash -n {path}");
+            let reply = call(root.path(), agent, &source);
+            assert_eq!(denial_decision(&reply), "deny", "{source}: {reply}");
+            assert!(
+                reason(&reply).contains("read exclusions"),
+                "{source}: {reply}"
+            );
+        }
+    }
+}
+
+#[test]
 fn permission_request_uses_current_policy_and_never_the_default_mode() {
     use crate::{
         cli::public::IntegrationChoice,
