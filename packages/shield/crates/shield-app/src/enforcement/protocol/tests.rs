@@ -363,6 +363,7 @@ fn sdk_handoff_refusal_retains_its_cause_without_writing_to_another_project() {
                 Some(Err(PreparationError::Refused(handoff_failure(
                     &Error::Runtime(RuntimeError::StaleSnapshot),
                 )))),
+                None,
                 &|_| {},
             );
             let receipt = outcome.receipt;

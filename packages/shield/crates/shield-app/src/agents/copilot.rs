@@ -137,20 +137,11 @@ impl AgentAdapter for Copilot {
     ) -> Option<Request<'a>> {
         let mut request = self.request_for_event(host, event)?;
         if request.shield_tool.is_none() && request.tool.contains('-') {
-            use super::hook::missing_folder;
-            // Copilot loaded MCP files from every folder down to its working
-            // folder. Once that folder is deleted, the nearest one left in the
-            // project stands in for it, for the call and its completion, so
-            // the files that remain still count. Outside the project the
-            // hook decides an MCP call from the project root.
-            if let Some(folder) = missing_folder::surviving(project, &request.cwd) {
-                request.cwd = folder.into();
-            }
-            let cwd = if missing_folder::is_gone(&request.cwd) {
-                project
-            } else {
-                Path::new(request.cwd.as_ref())
-            };
+            // Match the folder `missing_folder::settle` picks for this call.
+            let settled = super::hook::missing_folder::mcp_folder(project, &request.cwd);
+            let cwd = settled
+                .as_deref()
+                .unwrap_or_else(|| Path::new(request.cwd.as_ref()));
             request.operation = match mcp_scopes::discover(project, cwd) {
                 Ok(observed) => mcp_scopes::operation(&observed, request.tool, request.input),
                 // The hook reads the files again and gives the reason.

@@ -1481,6 +1481,7 @@ fn parallel_hooks_in_a_new_explicit_session_ignore_reference_capture() {
         &json!({"command": "acme read"}),
         native,
         Some(Ok(prepared)),
+        None,
         &|_| {},
     );
     assert_eq!(outcome.code, 0, "{}", outcome.receipt);
@@ -2929,6 +2930,23 @@ fn native_host(root: &Path, agent: &str, event: &str, name: &str, input: &Value)
             json!({"hook_event_name":event,"tool_name":name,"tool_use_id":"acme-tool","session_id":"acme-session","cwd":root,"tool_input":input})
         }
     }
+}
+
+/// History holds one joined decision and completion entry for `tool_id`.
+fn assert_joined(context: &review::Context, tool_id: &str, cwd: &str) -> Value {
+    let mut matching: Vec<Value> = review::mcp::shown_history(context, json!({}))
+        .into_iter()
+        .filter(|entry| entry["provenance"]["tool_use_id"] == tool_id)
+        .collect();
+    assert_eq!(
+        matching.len(),
+        1,
+        "expected one joined entry for {tool_id}: {matching:?}"
+    );
+    let entry = matching.swap_remove(0);
+    assert_eq!(entry["provenance"]["cwd"], cwd, "{entry}");
+    assert_eq!(entry["observations_total"], 2, "{entry}");
+    entry
 }
 
 fn denial_decision(value: &Value) -> &Value {

@@ -131,7 +131,7 @@ fn claude_scope_conflicts_fixture() {
     let path = Path::new(&std::env::var_os("CLAUDE_CONFIG_DIR").unwrap()).join(".claude.json");
     let project = root.path().canonicalize().unwrap();
     assert_permitted(&scope_call(root.path(), root.path(), "claude"), "claude");
-    // An MCP call uses no working folder, so a deleted one doesn't matter.
+    // Claude reads MCP files from the session project, so a deleted folder doesn't matter.
     let deleted = root.path().join("deleted");
     assert_permitted(&scope_call(root.path(), &deleted, "claude"), "claude");
     for value in [
@@ -230,11 +230,14 @@ fn codex_scope_conflicts_fixture() {
     .unwrap();
     assert_permitted(&scope_call(root.path(), root.path(), "codex"), "codex");
     let nested = root.path().join("nested");
+    let deleted = nested.join("deleted");
     fs::create_dir_all(nested.join(".codex")).unwrap();
     let closer = nested.join(".codex/config.toml");
     fs::write(&closer, source).unwrap();
     assert_blocked(root.path(), &nested, "codex");
+    assert_blocked(root.path(), &deleted, "codex");
     fs::write(&closer, "[").unwrap();
     assert_blocked(root.path(), &nested, "codex");
+    assert_blocked(root.path(), &deleted, "codex");
     assert_permitted(&scope_call(root.path(), root.path(), "codex"), "codex");
 }

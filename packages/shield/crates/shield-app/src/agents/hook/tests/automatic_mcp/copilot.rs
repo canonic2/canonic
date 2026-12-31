@@ -16,6 +16,18 @@ fn envelope(cwd: &Path, event: &str, tool: &str, query: &str) -> Value {
     host
 }
 
+fn send_at(root: &Path, cwd: &Path, event_name: &str, call_id: &str, tool: &str) -> Value {
+    let event = find("copilot-cli").unwrap().event(event_name).unwrap();
+    let mut host = envelope(cwd, event_name, tool, "rename");
+    host["toolCallId"] = json!(call_id);
+    translate_for(
+        root,
+        "copilot-cli",
+        event,
+        &serde_json::to_vec(&host).unwrap(),
+    )
+}
+
 fn call_at(root: &Path, cwd: &Path, tool: &str, query: &str) -> Value {
     let host = envelope(cwd, "preToolUse", tool, query);
     translate_for(
@@ -82,36 +94,7 @@ fn policy_decisions() {
     assert_eq!(decision(root, "acme-docs_search", "outside"), "deny");
     assert_eq!(decision(root, "acme-delete", "rename"), "deny");
     assert_eq!(decision(root, "acme-review", "rename"), "ask");
-
-    // A deleted working folder leaves the files in the folders that remain to
-    // decide, and the call's completion still joins its decision.
-    let deleted = root.join("deleted");
-    let reply = call_at(root, &deleted, "acme-delete", "rename");
-    assert_eq!(reply["permissionDecision"], "deny", "{reply}");
-    let completed = |context: &review::Context| {
-        review::mcp::shown_history(context, json!({}))
-            .iter()
-            .filter(|entry| entry["observations_total"] == 2)
-            .count()
-    };
-    let before = completed(&context);
-    for (name, event) in [
-        ("preToolUse", Event::Before),
-        ("postToolUse", Event::Completed),
-    ] {
-        let mut host = envelope(&deleted, name, "acme-docs_search", "rename");
-        host["toolCallId"] = json!("acme-deleted-call");
-        let reply = translate_for(
-            root,
-            "copilot-cli",
-            event,
-            &serde_json::to_vec(&host).unwrap(),
-        );
-        if name == "preToolUse" {
-            assert_eq!(reply["permissionDecision"], "allow", "{reply}");
-        }
-    }
-    assert_eq!(completed(&context), before + 1);
+    deleted_folder_decisions(&context, root);
 
     // Tools of a server no file configures, of one Copilot configures itself
     // and of one that matches no pack stay with Copilot.
@@ -166,6 +149,49 @@ fn policy_decisions() {
     keeps_host_permissions(root, "acme-docs-docs_search");
 }
 
+fn deleted_folder_decisions(context: &review::Context, root: &Path) {
+    // A deleted working folder (inside or outside the project) evaluates from
+    // the project root while keeping the reported cwd in history so completions
+    // join, including when the call itself deletes its own working folder.
+    let deleted = root.join("deleted");
+    let reply = call_at(root, &deleted, "acme-delete", "rename");
+    assert_eq!(reply["permissionDecision"], "deny", "{reply}");
+    let outside = assert_fs::TempDir::new().unwrap();
+    let outside_deleted = outside.path().join("deleted");
+    for (cwd, call_id, expected_cwd) in [
+        (&deleted, "acme-deleted-call", "deleted"),
+        (
+            &outside_deleted,
+            "acme-outside-deleted-call",
+            outside_deleted.to_str().unwrap(),
+        ),
+    ] {
+        let reply = send_at(root, cwd, "preToolUse", call_id, "acme-docs_search");
+        assert_eq!(reply["permissionDecision"], "allow", "{reply}");
+        send_at(root, cwd, "postToolUse", call_id, "acme-docs_search");
+        assert_joined(context, call_id, expected_cwd);
+    }
+    let wt = root.join("wt");
+    fs::create_dir(&wt).unwrap();
+    let reply = send_at(
+        root,
+        &wt,
+        "preToolUse",
+        "acme-self-delete",
+        "acme-docs_search",
+    );
+    assert_eq!(reply["permissionDecision"], "allow", "{reply}");
+    fs::remove_dir(&wt).unwrap();
+    send_at(
+        root,
+        &wt,
+        "postToolUse",
+        "acme-self-delete",
+        "acme-docs_search",
+    );
+    assert_joined(context, "acme-self-delete", "wt");
+}
+
 fn configuration_files() {
     let (_folder, context) = fixture();
     let root = Path::new(&context.project_root);
@@ -216,12 +242,15 @@ fn configuration_files() {
     keeps_host_permissions(root, "nested-docs_search");
 
     // Its file still counts after a folder below it, where the session
-    // works, is deleted.
+    // works, is deleted, and its completion still joins the decision.
     let deleted = nested.join("deleted");
+    let call_id = "acme-nested-deleted-call";
     assert_eq!(
-        call_at(root, &deleted, "nested-docs_search", "rename")["permissionDecision"],
+        send_at(root, &deleted, "preToolUse", call_id, "nested-docs_search")["permissionDecision"],
         "allow"
     );
+    send_at(root, &deleted, "postToolUse", call_id, "nested-docs_search");
+    assert_joined(&context, call_id, "acme-app/deleted");
     write(&project, &json!({"mcpServers":{"nested":connector()}}));
     refused_for(
         &call_at(root, &deleted, "nested-docs_search", "rename"),

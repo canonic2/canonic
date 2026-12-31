@@ -327,7 +327,7 @@ fn handle(
         }
     };
     log.event("hook_stage", || json!({"stage":"project_open_ready"}));
-    missing_folder::settle(&context.project_root, request);
+    let reported_cwd = missing_folder::settle(&context.project_root, request);
     // Disabled enforcement applies neither policy nor the session's mode,
     // only the protection floor.
     if let Some(disabled) = disabled {
@@ -385,7 +385,10 @@ fn handle(
     let notice = legacy_mode(root, adapter, request, token, snapshot, log);
     decide_operations(
         adapter,
-        request,
+        SettledRequest {
+            request,
+            reported_cwd: reported_cwd.as_deref(),
+        },
         &context,
         operations,
         prepared,
@@ -454,6 +457,14 @@ fn legacy_mode(
     effective.notice
 }
 
+#[derive(Clone, Copy)]
+struct SettledRequest<'a, 'b> {
+    request: &'a Request<'b>,
+    /// The host-reported working folder before [`missing_folder::settle`]
+    /// replaced it, kept for history provenance so completions still join.
+    reported_cwd: Option<&'a str>,
+}
+
 /// One native batch retains a single exact source authority through every
 /// override and the final vendor callback. Individual observations are optional.
 #[expect(
@@ -463,7 +474,7 @@ fn legacy_mode(
 )]
 fn decide_operations(
     adapter: &dyn AgentAdapter,
-    request: &Request<'_>,
+    settled: SettledRequest<'_, '_>,
     context: &crate::review::Context,
     operations: Vec<Value>,
     mut prepared: Option<protocol::PreparedResult>,
@@ -471,6 +482,7 @@ fn decide_operations(
     mut unmodeled: bool,
     notice: Option<&str>,
 ) -> Option<Value> {
+    let request = settled.request;
     let root = Path::new(&context.project_root);
     let local_id = observation_id(request);
     let mut strictest: Option<(Reply, Option<Arc<protocol::PreparedMcp>>)> = None;
@@ -504,7 +516,7 @@ fn decide_operations(
             pending_history,
         }) = decide(
             adapter,
-            request,
+            settled,
             context,
             &id,
             operation,
@@ -891,13 +903,14 @@ fn answers_mcp_prompt(
 
 fn decide(
     adapter: &dyn AgentAdapter,
-    request: &Request<'_>,
+    settled: SettledRequest<'_, '_>,
     context: &crate::review::Context,
     id: &str,
     mut operation: Value,
     prepared: Option<protocol::PreparedResult>,
     log: &crate::diagnostics::Log,
 ) -> Option<NativeDecision> {
+    let request = settled.request;
     let root = Path::new(&context.project_root);
     let decided = operation.clone();
     if request.event.post() {
@@ -929,6 +942,7 @@ fn decide(
         request.input,
         native,
         prepared,
+        settled.reported_cwd,
         &|stage| log.event("hook_stage", || json!({"stage":stage})),
     );
     log.event("hook_evaluation", || json!({"exit":exit,"decision":receipt["decision"],"disposition":receipt["disposition"],"code":receipt["code"],"mode":receipt["mode"],"policy_revision":receipt["identity"]["policy_revision"],"history_status":receipt["history"]["status"]}));
