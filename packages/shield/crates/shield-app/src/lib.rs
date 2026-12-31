@@ -14,6 +14,7 @@ mod mcp_connections {
 }
 mod mcp_io;
 mod review;
+mod reviewer;
 pub mod runtime;
 mod runtime_protocol;
 

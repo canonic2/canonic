@@ -29,6 +29,7 @@ impl Serialize for Operation {
                 fields.serialize_entry("evaluation", evaluation)?;
                 match detail.as_ref() {
                     Invocation::Literal {
+                        agent_review,
                         effects,
                         evaluation_model,
                         context,
@@ -68,6 +69,9 @@ impl Serialize for Operation {
                         }
                         if let Some(stdin) = stdin {
                             fields.serialize_entry("stdin", stdin)?;
+                        }
+                        if *agent_review {
+                            fields.serialize_entry("agent_review", &true)?;
                         }
                     }
                     Invocation::Bound {

@@ -331,6 +331,35 @@ fn a_settings_only_local_file_survives_a_shared_change() {
 }
 
 #[test]
+fn reviewer_setting_validates_is_local_only_and_leaves_policy_revision_unchanged() {
+    let shared = "schema_version: 2\npacks: []\n";
+    let local = "schema_version: 2\nreviewer:\n  agent: claude\n  model: claude-haiku-4-5\n  timeout_seconds: 20\n";
+    let merged = crate::configuration::layers::merge(shared, Some(local)).unwrap();
+    let with_reviewer = crate::configuration::Candidate::from_yaml(&merged).unwrap();
+    let without_reviewer = crate::configuration::Candidate::from_yaml(shared).unwrap();
+    assert_eq!(with_reviewer.digest, without_reviewer.digest);
+
+    // Shared config.yml must refuse reviewer so a cloned repo cannot inject one.
+    let shared_with_reviewer = "schema_version: 2\npacks: []\nreviewer:\n  agent: claude\n";
+    assert!(crate::configuration::Candidate::from_yaml(shared_with_reviewer).is_err());
+
+    // Invalid reviewer fields refuse.
+    for bad in [
+        "reviewer: {agent: unknown}\n",
+        "reviewer: {agent: claude, model: --bad}\n",
+        "reviewer: {agent: claude, model: 'has space'}\n",
+        "reviewer: {agent: claude, executable: relative/path}\n",
+        "reviewer: {agent: claude, timeout_seconds: 0}\n",
+        "reviewer: {agent: claude, timeout_seconds: 121}\n",
+    ] {
+        assert!(
+            layer(bad).validate().is_err(),
+            "expected invalid reviewer refusal for {bad:?}"
+        );
+    }
+}
+
+#[test]
 fn set_into_keeps_other_keys_and_leaves() {
     let mut document =
         serde_json::json!({"schema_version":1,"packs":[],"history":{"enabled":false}});

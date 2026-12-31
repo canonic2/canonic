@@ -99,6 +99,8 @@ pub enum PublicCommand {
     Pack(Pack),
     /// List, add, remove or choose registry sources.
     Registry(Registry),
+    /// Show or configure the reviewer agent used by `agent_review` rules.
+    Reviewer(Reviewer),
     /// List, add, edit or remove project custom rules.
     Rule(Rule),
     /// List, inspect, approve or deny stored agent requests.
@@ -726,6 +728,49 @@ pub enum HistoryCommand {
     },
 }
 
+/// Configure the local coding agent CLI used to pre-evaluate `agent_review` rules.
+#[derive(Args)]
+pub struct Reviewer {
+    #[command(subcommand)]
+    pub command: ReviewerCommand,
+}
+
+#[derive(Subcommand)]
+pub enum ReviewerCommand {
+    /// Show the effective, user-global and project-local reviewer configuration.
+    Show,
+    /// Configure the local coding agent CLI for script pre-evaluation, after confirmation.
+    Set {
+        /// Local coding agent CLI to invoke (`claude`, `codex` or `gemini`).
+        #[arg(long, value_parser = ["claude", "codex", "gemini"])]
+        agent: String,
+        /// Optional model identifier passed to the reviewer CLI.
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional absolute path to the reviewer executable; otherwise resolved on PATH.
+        #[arg(long)]
+        executable: Option<String>,
+        /// Wall-clock timeout in seconds (1 to 120; default 30).
+        #[arg(long = "timeout", value_parser = clap::value_parser!(u64).range(1..=120))]
+        timeout_seconds: Option<u64>,
+        /// Write to this project's `.shield/config.local.yml` instead of `~/.shield/reviewer.yml`.
+        #[arg(long)]
+        local: bool,
+        /// Show the review without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove the configured reviewer agent, after confirmation.
+    Remove {
+        /// Remove the project-local override in `.shield/config.local.yml` instead of `~/.shield/reviewer.yml`.
+        #[arg(long)]
+        local: bool,
+        /// Show the review without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
 #[cfg(test)]
 mod mcp_setup_tests {
     use super::*;
@@ -1063,5 +1108,54 @@ mod mcp_setup_tests {
             panic!("Expected registry")
         };
         assert!(registry.scope == Scope::User);
+
+        let show = Cli::try_parse_from(["shield", "reviewer", "show", "--json"]).unwrap();
+        assert!(show.json);
+        assert!(matches!(
+            show.command,
+            PublicCommand::Reviewer(Reviewer {
+                command: ReviewerCommand::Show
+            })
+        ));
+        let set = Cli::try_parse_from([
+            "shield",
+            "reviewer",
+            "set",
+            "--agent",
+            "claude",
+            "--model",
+            "claude-haiku-4-5",
+            "--timeout",
+            "20",
+            "--local",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(matches!(
+            set.command,
+            PublicCommand::Reviewer(Reviewer {
+                command: ReviewerCommand::Set {
+                    ref agent,
+                    model: Some(_),
+                    timeout_seconds: Some(20),
+                    local: true,
+                    dry_run: true,
+                    ..
+                }
+            }) if agent == "claude"
+        ));
+        assert!(Cli::try_parse_from(["shield", "reviewer", "set", "--agent", "unknown"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "shield",
+                "reviewer",
+                "set",
+                "--agent",
+                "claude",
+                "--timeout",
+                "0"
+            ])
+            .is_err()
+        );
     }
 }

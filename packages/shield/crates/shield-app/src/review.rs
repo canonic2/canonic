@@ -57,8 +57,11 @@ use serde_json::{Value, json};
 pub(crate) use settings::approvals as configured_approvals;
 #[cfg(test)]
 pub(crate) use settings::claude_auto_mode_review_fixture;
+pub(crate) use settings::configured_reviewer;
 use std::{collections::BTreeMap, path::Path};
 use storage::Store;
+#[cfg(all(test, unix))]
+pub(crate) use tests::enrolled as enrolled_fixture;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {

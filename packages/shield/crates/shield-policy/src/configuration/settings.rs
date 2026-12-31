@@ -20,6 +20,85 @@ mod tests;
 pub const MAX_HISTORY_LIMIT: usize = 10_000;
 /// History entries kept when no layer sets `history.limit`.
 pub const DEFAULT_HISTORY_LIMIT: usize = 5000;
+/// Default wall-clock timeout for one agent pre-evaluation turn.
+pub const DEFAULT_REVIEWER_TIMEOUT_SECONDS: u64 = 30;
+/// Maximum wall-clock timeout for one agent pre-evaluation turn.
+pub const MAX_REVIEWER_TIMEOUT_SECONDS: u64 = 120;
+/// Local coding agent CLIs supported for pre-evaluation reviews.
+pub const REVIEWER_AGENTS: [&str; 3] = ["claude", "codex", "gemini"];
+
+/// Configuration for the local coding agent CLI that pre-evaluates commands
+/// matching `agent_review: true` rules. Stored in `~/.shield/reviewer.yml`
+/// and optionally overridden in `.shield/config.local.yml`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reviewer {
+    /// Local coding agent CLI ID (`claude`, `codex` or `gemini`).
+    pub agent: String,
+    /// Optional model identifier passed to the reviewer CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional explicit absolute executable path; otherwise discovered on PATH.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+    /// Wall-clock timeout in seconds (1 to 120; default 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+}
+
+impl Reviewer {
+    /// Effective timeout in seconds.
+    #[must_use]
+    pub fn timeout(&self) -> u64 {
+        self.timeout_seconds
+            .unwrap_or(DEFAULT_REVIEWER_TIMEOUT_SECONDS)
+    }
+
+    /// Validate agent ID, optional model, optional executable path and timeout.
+    ///
+    /// # Errors
+    /// Refuses unsupported agents, malformed models, relative executables and
+    /// timeouts outside 1 to [`MAX_REVIEWER_TIMEOUT_SECONDS`].
+    pub fn validate(&self) -> Result<(), Error> {
+        if !REVIEWER_AGENTS.contains(&self.agent.as_str()) {
+            return Err(Error::Contract(
+                "reviewer.agent must be one of: claude, codex, gemini",
+            ));
+        }
+        if let Some(model) = &self.model {
+            let valid = !model.is_empty()
+                && model.len() <= 128
+                && !model.starts_with('-')
+                && model
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace());
+            if !valid {
+                return Err(Error::Contract(
+                    "reviewer.model must be a nonempty ASCII model identifier without spaces or leading '-'",
+                ));
+            }
+        }
+        if let Some(executable) = &self.executable
+            && (executable.is_empty()
+                || executable.len() > 4096
+                || executable.contains('\0')
+                || executable.chars().any(char::is_control)
+                || !std::path::Path::new(executable).is_absolute())
+        {
+            return Err(Error::Contract(
+                "reviewer.executable must be an absolute path without control characters",
+            ));
+        }
+        if let Some(timeout) = self.timeout_seconds
+            && !(1..=MAX_REVIEWER_TIMEOUT_SECONDS).contains(&timeout)
+        {
+            return Err(Error::Contract(
+                "reviewer.timeout_seconds must be from 1 to 120",
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Whether native hooks apply policy. Earlier releases wrote `paused` for
 /// `disabled`; it is read as `disabled` and never written.
@@ -176,6 +255,9 @@ pub struct Layer {
     /// MCP tools set to ask before they run, or to run without asking.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub approvals: BTreeMap<String, Approval>,
+    /// Local-only override for the reviewer agent CLI used by `agent_review` rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<Reviewer>,
 }
 
 /// Every setting with its value in effect.
@@ -197,6 +279,8 @@ pub struct Values {
     pub claude_auto_mode_review: bool,
     /// MCP tool approvals both layers set, the local one winning per tool.
     pub approvals: BTreeMap<String, Approval>,
+    /// Local-layer reviewer agent override, when set in `config.local.yml`.
+    pub reviewer: Option<Reviewer>,
 }
 
 impl Default for Values {
@@ -271,6 +355,9 @@ impl Layer {
                 "approvals keys must be Shield MCP tool names such as policy_show",
             ));
         }
+        if let Some(reviewer) = &self.reviewer {
+            reviewer.validate()?;
+        }
         Ok(())
     }
 
@@ -305,6 +392,7 @@ impl Layer {
             claude_auto_mode_review: local
                 .claude_auto_mode_review
                 .or(self.claude_auto_mode_review),
+            reviewer: local.reviewer.clone().or_else(|| self.reviewer.clone()),
         }
     }
 
@@ -345,6 +433,7 @@ impl Layer {
             registries: self.registries.clone().unwrap_or_default(),
             claude_auto_mode_review: self.claude_auto_mode_review.unwrap_or(false),
             approvals: self.approvals.clone(),
+            reviewer: self.reviewer.clone(),
         }
     }
 
@@ -385,13 +474,16 @@ impl Layer {
                 changes.approvals.insert(tool.clone(), *approval);
             }
         }
+        if current.reviewer != target.reviewer {
+            changes.reviewer.clone_from(&target.reviewer);
+        }
         changes
     }
 }
 
 /// The keys of a configuration document that hold settings, including the
 /// local layer's settings as the layer merge carries them.
-pub const KEYS: [&str; 9] = [
+pub const KEYS: [&str; 10] = [
     "approvals",
     "enforcement",
     "protection",
@@ -400,6 +492,7 @@ pub const KEYS: [&str; 9] = [
     "history",
     "registries",
     "claude_auto_mode_review",
+    "reviewer",
     "local_settings",
 ];
 
@@ -441,8 +534,10 @@ pub fn set_into(document: &mut Map<String, Value>, changes: &Layer) {
     };
     for (key, value) in changes {
         match (document.get_mut(&key), value) {
-            // `registries` is replaced whole, like the layer merge.
-            (Some(Value::Object(existing)), Value::Object(leaves)) if key != "registries" => {
+            // `registries` and `reviewer` are replaced whole, like the layer merge.
+            (Some(Value::Object(existing)), Value::Object(leaves))
+                if key != "registries" && key != "reviewer" =>
+            {
                 existing.extend(leaves);
             }
             (_, value) => {

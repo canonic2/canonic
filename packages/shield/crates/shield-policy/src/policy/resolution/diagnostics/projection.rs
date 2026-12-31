@@ -84,6 +84,7 @@ impl Serialize for Match {
             .filter(|_| !self.private_input && self.applied);
         let fields = 8
             + usize::from(self.trust_execution)
+            + usize::from(self.agent_review)
             + usize::from(self.fallback)
             + usize::from(self.precondition)
             + usize::from(self.yielded_reason.is_some())
@@ -101,6 +102,9 @@ impl Serialize for Match {
         value.serialize_field("applied", &self.applied)?;
         if self.trust_execution {
             value.serialize_field("trust_execution", &true)?;
+        }
+        if self.agent_review {
+            value.serialize_field("agent_review", &true)?;
         }
         if let Some(reason) = self.yielded_reason {
             value.serialize_field("yielded_reason", reason)?;

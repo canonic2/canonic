@@ -47,6 +47,11 @@ impl Sources {
     fn parse(&self) -> Result<Layer, Error> {
         crate::diagnostics::trace::count("settings.parses", 1);
         let shared: Layer = crate::policy::parse(&self.shared)?;
+        if shared.reviewer.is_some() {
+            return Err(Error::Invalid(
+                "reviewer cannot be configured in shared config.yml; use config.local.yml or ~/.shield/reviewer.yml",
+            ));
+        }
         shared.validate()?;
         let local = match &self.local {
             Some(local) => crate::policy::parse(local)?,
@@ -328,6 +333,7 @@ impl Legacy {
             registries: self.registries.clone(),
             claude_auto_mode_review: None,
             approvals: BTreeMap::new(),
+            reviewer: None,
         }
     }
 }
@@ -339,6 +345,14 @@ impl Legacy {
 /// Refuses unreadable files and invalid settings.
 pub(crate) fn approvals(root: &Path) -> Result<BTreeMap<String, settings::Approval>, Error> {
     Ok(read(root)?.map_or_default(|layer| layer.approvals))
+}
+
+/// The project-local reviewer agent override in `.shield/config.local.yml`, if any.
+///
+/// # Errors
+/// Refuses unreadable files and invalid settings.
+pub(crate) fn configured_reviewer(root: &Path) -> Result<Option<settings::Reviewer>, Error> {
+    Ok(read(root)?.and_then(|layer| layer.reviewer))
 }
 
 /// Whether `state` holds settings from an earlier checkpoint that its folder's
@@ -439,6 +453,44 @@ pub(in crate::review) fn default_modes(modes: BTreeMap<String, DefaultMode>) -> 
         default_mode: modes,
         ..Layer::default()
     }
+}
+
+/// The layer that sets the project-local reviewer agent override.
+pub(in crate::review) fn reviewer(reviewer: settings::Reviewer) -> Layer {
+    Layer {
+        reviewer: Some(reviewer),
+        ..Layer::default()
+    }
+}
+
+/// Remove the `reviewer` key from `config.local.yml`, keeping all other local
+/// settings and formatting intact. Returns whether a key was present.
+pub(in crate::review) fn remove_reviewer(context: &Context) -> Result<bool, Error> {
+    let root = Path::new(&context.project_root);
+    if !crate::layout::configured(root) {
+        return Err(Error::Invalid(
+            "this project has no policy files; run shield init to create them",
+        ));
+    }
+    let selection = crate::layout::select(root)?;
+    let shared = text(&selection.file)?.ok_or(Error::Invalid("project configuration missing"))?;
+    let Some(previous) = text(&selection.bundle().join(LOCAL))? else {
+        return Ok(false);
+    };
+    let mut document: Value = crate::policy::parse(&previous)?;
+    let fields = document
+        .as_object_mut()
+        .ok_or(Error::Invalid("config.local.yml must be a mapping"))?;
+    if fields.remove("reviewer").is_none() {
+        return Ok(false);
+    }
+    let written = crate::policy_files::write(Some(&previous), &document)?;
+    crate::configuration::Candidate::from_layers(&shared, Some(&written.text))?;
+    super::publication::projections::materialize(
+        context,
+        &BTreeMap::from([(LOCAL.to_owned(), written.text)]),
+    )?;
+    Ok(true)
 }
 
 /// Change the project's registries without review: in `config.local.yml`, as

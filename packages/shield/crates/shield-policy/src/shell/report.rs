@@ -55,7 +55,11 @@ impl Report {
             &mut operations,
             checkpoint,
         )?;
-        let coverage = if !complete || operations.iter().any(Operation::interpreter_needs_review) {
+        let coverage = if !complete
+            || operations
+                .iter()
+                .any(|op| op.interpreter_needs_review() || op.agent_review())
+        {
             ReportCoverage::Partial
         } else if matches!(structure, structure::Node::Command { .. })
             && !operations.iter().any(|op| {
@@ -625,6 +629,12 @@ impl Operation {
             Invocation::Literal { interpreter_needs_review: true, .. }
         ))
     }
+    pub(crate) fn agent_review(&self) -> bool {
+        matches!(&self.data, Data::Invocation { detail, .. } if matches!(
+            detail.as_ref(),
+            Invocation::Literal { agent_review: true, .. }
+        ))
+    }
     /// What this launch lacks for execution trust or its rule's requirements.
     pub(crate) fn gaps(&self) -> Option<&Gaps> {
         if let Data::Invocation { detail, .. } = &self.data
@@ -870,6 +880,7 @@ pub(crate) enum EnvironmentGap {
 pub(super) enum Invocation {
     Literal {
         interpreter_needs_review: bool,
+        agent_review: bool,
         gaps: Gaps,
         uncovered_code_variables: Vec<crate::policy::rules::code_variables::Match>,
         effects: Option<Box<effects::Hints>>,

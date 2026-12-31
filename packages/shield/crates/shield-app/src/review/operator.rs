@@ -5,6 +5,7 @@ mod packs;
 mod presentation;
 mod proposal;
 mod registries;
+mod reviewer;
 mod rules;
 mod sdk;
 mod session_grants;
@@ -233,6 +234,10 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 return super::registries::list_page(None, &args).map(Output::independent);
             }
             return registries::mutate(None, &super::registries::fetcher(), registry, input.json)
+                .map(Output::independent);
+        }
+        PublicCommand::Reviewer(command) => {
+            return reviewer::run(&start, input.project.is_some(), command, input.json)
                 .map(Output::independent);
         }
         PublicCommand::Session(crate::cli::public::Session {

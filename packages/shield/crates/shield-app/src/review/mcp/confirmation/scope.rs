@@ -235,6 +235,12 @@ fn details(rule: &Value) -> Vec<String> {
             .into(),
         );
     }
+    if rule["agent_review"] == true {
+        lines.push(
+            "Pre-evaluate matching commands and any referenced script files with Shield's configured reviewer agent (Allow, Ask, or Deny). Falls back to Ask if no reviewer is configured or evaluation fails."
+                .into(),
+        );
+    }
     if rule["requirements"]
         .as_object()
         .is_some_and(|v| !v.is_empty())

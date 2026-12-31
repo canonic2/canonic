@@ -37,6 +37,8 @@ that produced a decision.
 
 - [Writing policy rules](policy-rules.md) starts with one exact command and
   covers arguments, paths, web rules, and reusable pack rules.
+- [Agent pre-evaluation for scripts](agent-review.md) lets a configured local
+  coding agent CLI review scripts before Shield allows them to run.
 - [Validating permission packs](pack-validation.md) shows how to test expected
   decisions without running the commands.
 

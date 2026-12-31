@@ -15,7 +15,7 @@ pub(super) fn retry_locked<T>(mut operation: impl FnMut() -> Result<T, Error>) -
     }
 }
 
-pub(super) fn enrolled() -> (assert_fs::TempDir, Context) {
+pub(crate) fn enrolled() -> (assert_fs::TempDir, Context) {
     let root = assert_fs::TempDir::new().unwrap();
     let bundle =
         configuration::Bundle::capture("schema_version: 1\npacks: []\n", &[], None).unwrap();

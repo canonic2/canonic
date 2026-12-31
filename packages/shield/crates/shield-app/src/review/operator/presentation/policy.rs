@@ -419,6 +419,9 @@ pub(super) fn rule_conditions(rule: &Value) -> String {
             " · trusts the code run by the matched command"
         });
     }
+    if rule["agent_review"] == true {
+        text.push_str(" · pre-evaluated by configured reviewer agent");
+    }
     if let Some(set) = rule["command_set"].as_str() {
         let _ = write!(text, " · commands in {set}");
     }

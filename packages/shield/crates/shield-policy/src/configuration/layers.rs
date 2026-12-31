@@ -105,6 +105,8 @@ struct LocalDocument {
     claude_auto_mode_review: Option<bool>,
     #[serde(default)]
     approvals: BTreeMap<String, super::settings::Approval>,
+    #[serde(default)]
+    reviewer: Option<super::settings::Reviewer>,
 }
 
 impl LocalDocument {
@@ -119,6 +121,7 @@ impl LocalDocument {
             registries: self.registries.clone(),
             claude_auto_mode_review: self.claude_auto_mode_review,
             approvals: self.approvals.clone(),
+            reviewer: self.reviewer.clone(),
         }
     }
 }
