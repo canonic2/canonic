@@ -454,7 +454,6 @@ fn unsupported_repository_modes_refuse_before_creating_paths() {
         "submodule",
         "partial",
         "unborn",
-        "sha256",
         "shallow",
     ] {
         let f = Fixture::new();
@@ -477,23 +476,10 @@ fn unsupported_repository_modes_refuse_before_creating_paths() {
                 );
                 p
             }
-            "sha256" | "unborn" => {
+            "unborn" => {
                 let p = f.path("other");
                 fs::create_dir(&p).unwrap();
-                git(
-                    &p,
-                    &[
-                        "init",
-                        if mode == "sha256" {
-                            "--object-format=sha256"
-                        } else {
-                            "--object-format=sha1"
-                        },
-                    ],
-                );
-                if mode == "sha256" {
-                    git(&p, &["commit", "--allow-empty", "-m", "sha256"]);
-                }
+                git(&p, &["init"]);
                 p
             }
             "sparse" => {
@@ -537,6 +523,12 @@ fn unsupported_repository_modes_refuse_before_creating_paths() {
             assert!(
                 error.message.contains("hub workspace attach"),
                 "{mode}: {error}"
+            );
+        }
+        if mode == "shallow" {
+            assert!(
+                error.message.contains("a shallow repository;"),
+                "names only the shallow history: {error}"
             );
         }
         assert!(!f.path("destination").exists());

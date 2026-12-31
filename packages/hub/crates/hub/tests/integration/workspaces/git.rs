@@ -1023,6 +1023,68 @@ fn workspace_base_cli_mcp_and_direct_creation_share_remote_and_copy_defaults() {
 }
 
 #[test]
+fn sha256_repositories_create_show_and_remove_managed_checkouts() {
+    let mut manager = Manager::new();
+    git(
+        &manager.project,
+        &["init", "-b", "main", "--object-format=sha256"],
+    );
+    fs::write(manager.project.join("tracked"), "committed\n").unwrap();
+    git(&manager.project, &["add", "."]);
+    git(&manager.project, &["commit", "-m", "fixture"]);
+    let published = git(&manager.project, &["rev-parse", "HEAD"]);
+    assert_eq!(published.len(), 64);
+    let remote = manager.project.parent().unwrap().join("remote.git");
+    let remote = remote.to_str().unwrap();
+    git(&manager.project, &["clone", "--bare", ".", remote]);
+    git(&manager.project, &["remote", "add", "origin", remote]);
+    git(
+        &manager.project,
+        &["commit", "--allow-empty", "-m", "local only"],
+    );
+    let local = git(&manager.project, &["rev-parse", "HEAD"]);
+
+    let from_local = args(&manager, "from-local", &fresh_id());
+    let mut from_remote = args(&manager, "from-remote", &fresh_id());
+    from_remote.truncate(from_remote.len() - 2);
+    for (name, arguments, commit, freshness) in [
+        ("from-local", from_local, local, "local"),
+        ("from-remote", from_remote, published, "fetched"),
+    ] {
+        let created = invoke(&manager, &arguments);
+        assert_eq!(
+            created["data"]["operation"]["phase"], "succeeded",
+            "{created}"
+        );
+        // The next manager reads the full commit back from saved state.
+        manager.stop();
+        manager.start();
+        let shown = call(&manager.root, &["workspace", "show", "-w", name]);
+        let base = &shown["data"]["base_selection"]["git"];
+        assert_eq!(base["commit"], commit, "{shown}");
+        assert_eq!(base["freshness"], freshness, "{shown}");
+        let checkout = manager.project.with_file_name(name);
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), commit);
+
+        let plan = call(&manager.root, &["workspace", "remove", "-w", name]);
+        let digest = plan["data"]["digest"].as_str().unwrap();
+        let removed = settled(
+            &manager,
+            call(
+                &manager.root,
+                &["workspace", "remove", "-w", name, "--confirm", digest],
+            ),
+        );
+        assert_eq!(
+            removed["data"]["operation"]["phase"], "succeeded",
+            "{removed}"
+        );
+        assert!(!checkout.exists());
+        assert_eq!(git(&manager.project, &["branch", "--list", name]), "");
+    }
+}
+
+#[test]
 fn terminal_creations_prepare_side_by_side_from_an_absent_manager() {
     let mut manager = Manager::new();
     // Each hook finishes only once the other's has started, so creations that

@@ -76,10 +76,19 @@ impl Fixture {
     /// Panics if temporary filesystem operations or native Git commands fail.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_object_format("sha1")
+    }
+    /// Creates a committed disposable repository that stores `format` objects.
+    ///
+    /// # Panics
+    /// Panics if temporary filesystem operations or native Git commands fail.
+    #[must_use]
+    pub fn with_object_format(format: &str) -> Self {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("acme source");
         fs::create_dir(&source).unwrap();
-        git(&source, &["init", "-b", "main"]);
+        let format = format!("--object-format={format}");
+        git(&source, &["init", "-b", "main", &format]);
         fs::write(source.join("tracked"), "committed\n").unwrap();
         fs::write(source.join(".gitignore"), ".env\ndeps/\n").unwrap();
         git(&source, &["add", "."]);
