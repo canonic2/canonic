@@ -272,3 +272,24 @@ fn confirmation_distinguishes_regular_file_argument_paths() {
         "{after}"
     );
 }
+
+#[test]
+fn confirmation_describes_session_temp_root_and_accept_opt_in() {
+    let rule = json!({"id":"yarn-test","decision":"allow",
+        "conditions":{"domain":"argv","executable":"yarn",
+            "arguments":{"kind":"options","prefix":["test"],"flags":[],"values":["--config"],"operands":true},
+            "cwd":{"within":{"root":"session_temp"}}},
+        "requirements":{"argument_paths":{
+            "grammar":{"kind":"options","prefix":["test"],"flags":[],"values":["--config"],"operands":true},
+            "options":{"--config":{"path":{"within":{"root":"project"}},"kind":"file","accept":"verified_session_temp","recursive":false}}}},
+        "on_unmet":{"decision":"ask"}});
+    let form = rule_lines(&json!({"kind":"rule","change":"added","rule":rule}), "").join("\n");
+    assert!(
+        form.contains("working directory: within verified session temporary folder"),
+        "{form}"
+    );
+    assert!(
+        form.contains("option --config paths: existing regular file within project directory, or a verified session temporary folder; recursive: disabled"),
+        "{form}"
+    );
+}

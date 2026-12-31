@@ -95,9 +95,12 @@ impl FileChangeCause {
 pub struct WorkingFiles {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
-    /// Adapter-selected skill libraries, agent memory and session scratch
-    /// folders, editable without opening the configuration folder around them.
+    /// Adapter-selected skill libraries and agent memory folders, editable
+    /// without opening the configuration folder around them.
     pub skills: Vec<PathBuf>,
+    /// Writable temporary or scratch folders verified by the adapter as owned
+    /// by the requesting session, never shared system temp or external write roots.
+    pub session_temp: Vec<PathBuf>,
     /// Adapter-selected configuration folders; temporary access never opens them.
     pub protected: Vec<PathBuf>,
     /// The user's home folder, where HTTP clients read their configuration.
@@ -163,10 +166,16 @@ impl WorkingFiles {
         Arc::make_mut(self.nonempty_environment.get_or_insert_with(Arc::default)).extend(names);
     }
 
+    /// Writable roots that the agent may create on first use and that remain
+    /// editable even inside a protected configuration home.
+    pub fn creatable_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.skills.iter().chain(self.session_temp.iter())
+    }
+
     pub fn roots(&self, read: bool) -> impl Iterator<Item = &PathBuf> {
         self.write
             .iter()
-            .chain(self.skills.iter())
+            .chain(self.creatable_roots())
             .chain(self.read.iter().filter(move |_| read))
     }
 }

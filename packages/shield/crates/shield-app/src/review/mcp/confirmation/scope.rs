@@ -340,6 +340,7 @@ fn reference(value: &Value) -> String {
         Some("project") => "project directory",
         Some("read") => "approved read folders",
         Some("write") => "approved write folders",
+        Some("session_temp") => "verified session temporary folder",
         Some("absolute") => return text(&value["path"]),
         _ => return "unrecognized path root".into(),
     };
@@ -421,8 +422,13 @@ fn argument_paths(value: &Value) -> String {
 fn argument_path(selection: &Value) -> String {
     let kind = if selection["kind"] == "file" {
         "existing regular file "
-    } else if selection.get("accept").is_some() {
+    } else if selection["accept"] == "verified_main_checkout" {
         "Git folder or worktree Git file, with every repository folder it reads, a verified Hub main checkout accepted, "
+    } else {
+        ""
+    };
+    let accept = if selection["accept"] == "verified_session_temp" {
+        ", or a verified session temporary folder"
     } else {
         ""
     };
@@ -430,7 +436,7 @@ fn argument_path(selection: &Value) -> String {
         .get("relative_to")
         .map_or_default(|names| format!("; relative to the folder {} names", list(names, text)));
     format!(
-        "{kind}{}; recursive: {}{folder}",
+        "{kind}{}{accept}; recursive: {}{folder}",
         path(&selection["path"]),
         text(&selection["recursive"])
     )

@@ -414,16 +414,7 @@ fn argument_paths(
     let options = &predicate["options"];
     let chains = |name: &str| locations.chains_argument_directory(name);
     let cwd = Path::new(&facts.context.cwd);
-    if chains("-C")
-        && (!cwd.is_absolute()
-            || grammar["unknown_options"] == "skip"
-            || grammar["parse"] == "stop_at_operand"
-            || grammar["prefix"].as_array().is_some_and(|prefix| {
-                prefix
-                    .iter()
-                    .any(|word| word.as_str().is_none_or(|word| word.starts_with('-')))
-            }))
-    {
+    if chains("-C") && !valid_chained_directory_grammar(cwd, grammar) {
         return Ok(Some("evidence_unavailable"));
     }
     let mut unknown = false;
@@ -437,8 +428,11 @@ fn argument_paths(
             (Some(path), Some(selection)) => locations.argument_path(
                 path,
                 &selection["path"],
-                selection["recursive"] == true,
-                selection["kind"] == "file",
+                super::resources::ArgumentPathOptions {
+                    recursive: selection["recursive"] == true,
+                    existing_file: selection["kind"] == "file",
+                    accept_session_temp: selection["accept"] == super::VERIFIED_SESSION_TEMP,
+                },
                 patterns,
             )?,
             _ => Some("evidence_unavailable"),
@@ -498,6 +492,17 @@ fn argument_paths(
         }
     }
     Ok(unknown.then_some("evidence_unavailable"))
+}
+
+fn valid_chained_directory_grammar(cwd: &Path, grammar: &Value) -> bool {
+    cwd.is_absolute()
+        && grammar["unknown_options"] != "skip"
+        && grammar["parse"] != "stop_at_operand"
+        && !grammar["prefix"].as_array().is_some_and(|prefix| {
+            prefix
+                .iter()
+                .any(|word| word.as_str().is_none_or(|word| word.starts_with('-')))
+        })
 }
 
 /// The paths an argument may name, all of which have to pass, or `None` when

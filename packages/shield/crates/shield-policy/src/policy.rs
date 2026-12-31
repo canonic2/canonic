@@ -124,6 +124,7 @@ pub const CAPABILITIES: &[&str] = &[
     rules::FIELD_PATH_MAIN_CHECKOUT,
     rules::ARGUMENT_PATH_GIT_FILE,
     rules::ARGUMENT_PATH_FOLDER,
+    rules::SESSION_TEMP_ROOT,
     "risk-token-exceptions-v1",
 ];
 

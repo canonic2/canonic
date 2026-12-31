@@ -3,7 +3,9 @@
 //! annotations carry no constraints. Admission adds semantic checks, including
 //! expiry timestamps, unique list members, rule
 //! identifiers and method names.
-use crate::policy::rules::{VERIFIED_MAIN_CHECKOUT, command_environment, executable_blake3};
+use crate::policy::rules::{
+    VERIFIED_MAIN_CHECKOUT, VERIFIED_SESSION_TEMP, command_environment, executable_blake3,
+};
 use serde_json::{Value, json};
 
 fn reference(name: &str) -> Value {
@@ -74,7 +76,7 @@ fn base() -> Value {
     );
     let mut path_ref = one_of(vec![
         object(
-            json!({"root":{"enum":["project","read","write"]},"path":nonempty(4096)}),
+            json!({"root":{"enum":["project","read","write","session_temp"]},"path":nonempty(4096)}),
             &["root"],
         ),
         object(
@@ -83,7 +85,7 @@ fn base() -> Value {
         ),
     ]);
     path_ref["description"] = json!(
-        "Path-reference object, never a string. Use {\"root\":\"project\"} for the checkout root; add a relative path for a child. read/write select approved access roots. absolute requires path and is not portable in project rule proposals."
+        "Path-reference object, never a string. Use {\"root\":\"project\"} for the checkout root; add a relative path for a child. read/write select approved access roots. session_temp selects temporary folders verified as owned by the requesting session. absolute requires path and is not portable in project rule proposals."
     );
     let mut path = one_of(vec![
         object(json!({"exact":reference("path_reference")}), &["exact"]),
@@ -199,7 +201,7 @@ fn arguments() -> Value {
 
 fn argument_paths() -> Value {
     let selection = object(
-        json!({"path":reference("path"),"recursive":{"type":"boolean"},"kind":{"const":"file"},"accept":{"const":VERIFIED_MAIN_CHECKOUT},
+        json!({"path":reference("path"),"recursive":{"type":"boolean"},"kind":{"const":"file"},"accept":{"enum":[VERIFIED_MAIN_CHECKOUT,VERIFIED_SESSION_TEMP]},
             "relative_to":{"type":"array","minItems":1,"maxItems":256,"uniqueItems":true,"items":nonempty(4096),
                 "description":"Options naming the folder the tool resolves this path from, such as --cwd and its short form. Without one of them, the path resolves from the request's folder."}}),
         &["path"],

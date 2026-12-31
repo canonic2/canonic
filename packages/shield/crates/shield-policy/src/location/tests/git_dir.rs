@@ -250,7 +250,12 @@ fn git_dir_arguments_check_every_repository_folder_against_the_predicate() {
     // Hub record verifies the main checkout here.
     assert_eq!(
         observer
-            .argument_path(".git", &within, false, false, &NoPatterns)
+            .argument_path(
+                ".git",
+                &within,
+                crate::policy::rules::resources::ArgumentPathOptions::default(),
+                &NoPatterns,
+            )
             .unwrap(),
         None
     );
@@ -306,6 +311,7 @@ fn git_dir_argument_matches_main_checkout_folders_from_that_checkout() {
                 },
                 &NoPatterns,
                 verified.as_ref(),
+                false,
             )
             .unwrap()
             .is_none()

@@ -2027,6 +2027,7 @@ fn check_antigravity_runtime_access(project: &Path) {
         );
     }
     check_antigravity_folder_access(&schema, &note, &decide_in, session);
+    check_antigravity_session_temp_predicate(&note, &other, &decide_in, session);
 
     if !cfg!(windows) {
         check_antigravity_shell_access(&schema, &note, &shell);
@@ -2118,6 +2119,109 @@ fn check_antigravity_folder_access(
             &|| Ok(()),
         );
         assert_eq!(preview["data"]["decision"], decision, "{path:?}: {preview}");
+    }
+}
+
+/// Antigravity's verified scratch folder satisfies `accept: verified_session_temp`,
+/// while shared temp, sibling sessions, and offline previews do not.
+fn check_antigravity_session_temp_predicate(
+    note: &Path,
+    other_scratch: &Path,
+    decide_in: &dyn Fn(&Path, &str, &str, Value) -> Value,
+    session: &str,
+) {
+    let project = assert_fs::TempDir::new().unwrap();
+    let shared_dir = assert_fs::TempDir::new().unwrap();
+    let scratch = note.parent().unwrap();
+    let project_cfg = project.path().join("vitest.config.mjs");
+    let session_cfg = scratch.join("vitest.config.mjs");
+    let sibling_cfg = other_scratch.join("vitest.config.mjs");
+    let shared_tmp = shared_dir.path().join("vitest.config.mjs");
+    for file in [&project_cfg, &session_cfg, &sibling_cfg, &shared_tmp] {
+        fs::write(file, "export default {};\n").unwrap();
+    }
+    let grammar = json!({
+        "kind": "options",
+        "prefix": ["test"],
+        "flags": [],
+        "values": ["--config"],
+        "operands": true
+    });
+    let rule = json!({
+        "id": "yarn-test-config",
+        "decision": "allow",
+        "conditions": {
+            "domain": "argv",
+            "executable": "yarn",
+            "arguments": grammar
+        },
+        "requirements": {
+            "argument_paths": {
+                "grammar": grammar,
+                "options": {
+                    "--config": {
+                        "path": {"within": {"root": "project"}},
+                        "kind": "file",
+                        "accept": "verified_session_temp"
+                    }
+                }
+            }
+        },
+        "on_unmet": {"decision": "ask"}
+    });
+    let mut context = scoped_project_with_config(
+        project.path(),
+        "schema_version: 2\npacks: []\nrules: rules.yml\n",
+    );
+    fs::write(
+        project.path().join(".shield/rules.yml"),
+        crate::policy::rules::document(&[rule]).unwrap().to_string(),
+    )
+    .unwrap();
+    context.surface = "mcp".into();
+    context.agent = Some("agy".into());
+    let root = PathBuf::from(&context.project_root);
+
+    if !cfg!(windows) {
+        let run = |cfg: &Path| {
+            decide_in(
+                &root,
+                session,
+                "run_command",
+                json!({"CommandLine": format!("yarn test --config '{}'", cfg.display())}),
+            )
+        };
+        assert_eq!(run(&project_cfg)["decision"], "auto_approve");
+        assert_eq!(run(&session_cfg)["decision"], "auto_approve");
+        assert_eq!(run(&shared_tmp)["decision"], "force_ask");
+        // Another session's scratch lies inside protected `~/.gemini`.
+        assert_eq!(run(&sibling_cfg)["decision"], "deny");
+    }
+
+    // Offline preview has no verified session-temp root: project config allows,
+    // session scratch and shared temp ask.
+    let connection = review::mcp::Connection::new("antigravity-session-temp-acme".into());
+    for (cfg, expected) in [
+        (&project_cfg, "allow"),
+        (&session_cfg, "ask"),
+        (&shared_tmp, "ask"),
+    ] {
+        let preview = review::mcp::call(
+            &context,
+            &connection,
+            "policy_evaluate",
+            &json!({
+                "input": {
+                    "kind": "argv",
+                    "executable": "yarn",
+                    "arguments": ["test", "--config", cfg],
+                    "original_input": {}
+                },
+                "context": {"cwd": root, "environment": {}}
+            }),
+            &|| Ok(()),
+        );
+        assert_eq!(preview["data"]["decision"], expected, "{cfg:?}: {preview}");
     }
 }
 

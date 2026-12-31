@@ -2,6 +2,14 @@
 use crate::policy::{Error, rules::patterns::Provider};
 use serde_json::Value;
 
+/// Options controlling one `argument_paths` selection check.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ArgumentPathOptions {
+    pub(crate) recursive: bool,
+    pub(crate) existing_file: bool,
+    pub(crate) accept_session_temp: bool,
+}
+
 pub(crate) trait Resources {
     /// Capture an outside-location witness for one requirement predicate.
     fn begin_location_check(&self) {}
@@ -26,8 +34,10 @@ pub(crate) trait Resources {
         self.argument_path(
             path,
             &selection["path"],
-            selection["recursive"] == true,
-            false,
+            ArgumentPathOptions {
+                recursive: selection["recursive"] == true,
+                ..Default::default()
+            },
             patterns,
         )
     }
@@ -50,8 +60,7 @@ pub(crate) trait Resources {
         &self,
         _path: &str,
         _predicate: &Value,
-        _recursive: bool,
-        _existing_file: bool,
+        _options: ArgumentPathOptions,
         _patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
         Ok(Some("evidence_unavailable"))

@@ -55,6 +55,10 @@ pub(crate) const VERIFIED_MAIN_CHECKOUT: &str = "verified_main_checkout";
 pub(crate) const ARGUMENT_PATH_GIT_FILE: &str = "argument-path-git-file-v1";
 /// `argument_paths` selections that resolve from the folder another option names.
 pub(crate) const ARGUMENT_PATH_FOLDER: &str = "argument-path-folder-v1";
+/// Path references using `root: session_temp` or `argument_paths` selections
+/// setting `accept: verified_session_temp`.
+pub(crate) const SESSION_TEMP_ROOT: &str = "session-temp-root-v1";
+pub(crate) const VERIFIED_SESSION_TEMP: &str = "verified_session_temp";
 
 /// An unmet requirement branch never grants what its requirement guards.
 pub(crate) fn validate_unmet(decision: Decision) -> Result<(), Error> {
@@ -828,16 +832,7 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
             argument_capabilities(value, result);
             for (key, v) in fields {
                 if key == "graphql" {
-                    result.insert("graphql-v1".into());
-                    if v["operation"] == "mutation" {
-                        result.insert("graphql-mutations-v1".into());
-                    }
-                    if crate::graphql::has_subtree(v) {
-                        result.insert("graphql-subtree-v1".into());
-                    }
-                    for selector in crate::graphql::selectors(v) {
-                        capabilities(selector, domain, result);
-                    }
+                    graphql_capabilities(v, domain, result);
                     continue;
                 }
                 if [
@@ -849,9 +844,13 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     "field_paths",
                 ]
                 .contains(&key.as_str())
-                    && access_reference(v)
                 {
-                    result.insert("access-paths-v1".into());
+                    if root_reference(v, &["read", "write"]) {
+                        result.insert("access-paths-v1".into());
+                    }
+                    if root_reference(v, &["session_temp"]) {
+                        result.insert(SESSION_TEMP_ROOT.into());
+                    }
                 }
                 if key == "argument_paths" || key == "field_paths" {
                     result.insert("location-v1".into());
@@ -910,6 +909,8 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                 result.extend(capability.map(str::to_owned));
                 if key == "root" && matches!(v.as_str(), Some("read" | "write")) {
                     result.insert("access-paths-v1".into());
+                } else if key == "root" && v == "session_temp" {
+                    result.insert(SESSION_TEMP_ROOT.into());
                 }
                 if !(domain == "mcp" && key == "arguments") {
                     capabilities(v, domain, result);
@@ -925,6 +926,19 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
     }
 }
 
+fn graphql_capabilities(v: &Value, domain: &str, result: &mut BTreeSet<String>) {
+    result.insert("graphql-v1".into());
+    if v["operation"] == "mutation" {
+        result.insert("graphql-mutations-v1".into());
+    }
+    if crate::graphql::has_subtree(v) {
+        result.insert("graphql-subtree-v1".into());
+    }
+    for selector in crate::graphql::selectors(v) {
+        capabilities(selector, domain, result);
+    }
+}
+
 /// The capabilities an `argument_paths` predicate's operand and option
 /// selections need beyond `argument-paths-v1`.
 fn argument_path_capabilities(value: &Value, result: &mut BTreeSet<String>) {
@@ -935,8 +949,18 @@ fn argument_path_capabilities(value: &Value, result: &mut BTreeSet<String>) {
     if operands.get("kind").is_some() || any_child_has_key(options, "kind") {
         result.insert("argument-path-file-kind-v1".into());
     }
-    if operands.get("accept").is_some() || any_child_has_key(options, "accept") {
+    let accepts = |expected: &str| {
+        operands["accept"] == expected
+            || options.as_object().is_some_and(|map| {
+                map.values()
+                    .any(|selection| selection["accept"] == expected)
+            })
+    };
+    if accepts(VERIFIED_MAIN_CHECKOUT) {
         result.insert(ARGUMENT_PATH_GIT_FILE.into());
+    }
+    if accepts(VERIFIED_SESSION_TEMP) {
+        result.insert(SESSION_TEMP_ROOT.into());
     }
     if operands.get("relative_to").is_some() || any_child_has_key(options, "relative_to") {
         result.insert(ARGUMENT_PATH_FOLDER.into());
@@ -981,15 +1005,16 @@ fn any_child_has_key(value: &Value, key: &str) -> bool {
         .is_some_and(|fields| fields.values().any(|child| child.get(key).is_some()))
 }
 
-fn access_reference(value: &Value) -> bool {
+fn root_reference(value: &Value, names: &[&str]) -> bool {
     match value {
         Value::Object(fields) => {
-            matches!(
-                fields.get("root").and_then(Value::as_str),
-                Some("read" | "write")
-            ) || fields.values().any(access_reference)
+            fields
+                .get("root")
+                .and_then(Value::as_str)
+                .is_some_and(|root| names.contains(&root))
+                || fields.values().any(|child| root_reference(child, names))
         }
-        Value::Array(items) => items.iter().any(access_reference),
+        Value::Array(items) => items.iter().any(|item| root_reference(item, names)),
         _ => false,
     }
 }
@@ -1459,7 +1484,7 @@ fn unbounded_grammar(arguments: &Value) -> &'static str {
 /// agent can already change and run the project's code, so a script in another
 /// folder it may write, such as its scratch folder, adds nothing.
 fn in_writable_scope(path: &Value) -> bool {
-    ["project", "write"]
+    ["project", "write", "session_temp"]
         .iter()
         .any(|root| path["within"]["root"] == *root || path["exact"]["root"] == *root)
 }
