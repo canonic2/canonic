@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto"
 import { createRequire } from "node:module"
 import { isAbsolute } from "node:path"
 import { pathToFileURL } from "node:url"
-import { childRuns, open } from "../src/copilot/connection.mjs"
+import { childRuns, open } from "../../agent-kit-plugins/src/copilot/connection.mjs"
 
 const entry = process.env.AGENT_KIT_COPILOT_SDK
 const test = (name, fn) => run(name, { skip: !entry, timeout: 15000 }, fn)

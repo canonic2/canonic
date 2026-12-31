@@ -1,0 +1,32 @@
+[package]
+name = "canonic-agent-kit-opencode-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "OpenCode configuration, policy and local assets"
+
+[features]
+relay = ["dep:canonic-agent-kit-mcp", "dep:canonic-mcp-kit"]
+sessions = ["dep:canonic-agent-kit-sessions"]
+
+[dependencies]
+base64.workspace = true
+canonic-agent-kit-files.workspace = true
+canonic-agent-kit-mcp = { workspace = true, optional = true }
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-mcp-kit = { workspace = true, optional = true }
+percent-encoding.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

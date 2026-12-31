@@ -15,7 +15,7 @@ assert.ok(root && isAbsolute(root))
 const runtime = createRequire(join(root, "fixture.cjs")).resolve("effect")
 assert.ok(runtime.startsWith(join(root, "node_modules") + "/") ||
   runtime.startsWith(join(root, "node_modules") + "\\"))
-const runner = fileURLToPath(new URL("../src/plugin/runner.mjs", import.meta.url))
+const runner = fileURLToPath(new URL("../../agent-kit-plugins/src/plugin/runner.mjs", import.meta.url))
 const entry = fileURLToPath(new URL("./fixtures/opencode-effect.mjs", import.meta.url))
 const args = [runner, pathToFileURL(runtime).href]
 if (process.argv[3] === "--opencode") {

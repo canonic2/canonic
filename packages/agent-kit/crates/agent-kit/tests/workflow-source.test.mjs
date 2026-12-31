@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { definitionSource } from "../src/dispatch/workflow/source.mjs"
+import { definitionSource } from "../../agent-kit-dispatch/src/dispatch/workflow/source.mjs"
 
 function fixture(t, source, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "acme-workflow-"))

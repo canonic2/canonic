@@ -1,10 +1,29 @@
 [workspace]
 members = [
     "crates/agent-kit",
+    "crates/agent-kit-acp",
+    "crates/agent-kit-claude",
+    "crates/agent-kit-codex",
+    "crates/agent-kit-context",
     "crates/agent-kit-core",
+    "crates/agent-kit-dispatch",
+    "crates/agent-kit-files",
+    "crates/agent-kit-history",
+    "crates/agent-kit-lint",
+    "crates/agent-kit-mcp",
+    "crates/agent-kit-opencode",
+    "crates/agent-kit-opencode-client",
+    "crates/agent-kit-opencode-config",
+    "crates/agent-kit-plugins",
+    "crates/agent-kit-protocol",
+    "crates/agent-kit-registration",
+    "crates/agent-kit-relay",
     "crates/agent-kit-sessions",
     "crates/agent-kit-skills",
-    "crates/agent-kit-lint",
+    "crates/agent-kit-t3",
+    "crates/agent-kit-terminal",
+    "crates/agent-kit-usage",
+    "crates/agent-kit-worktree",
 ]
 resolver = "3"
 
@@ -17,10 +36,29 @@ license-file = "LICENSE"
 repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
+canonic-agent-kit-acp = { path = "crates/agent-kit-acp", version = "=0.20.0" }
+canonic-agent-kit-claude = { path = "crates/agent-kit-claude", version = "=0.20.0" }
+canonic-agent-kit-codex = { path = "crates/agent-kit-codex", version = "=0.20.0" }
+canonic-agent-kit-context = { path = "crates/agent-kit-context", version = "=0.20.0" }
 canonic-agent-kit-core = { path = "crates/agent-kit-core", version = "=0.20.0" }
+canonic-agent-kit-dispatch = { path = "crates/agent-kit-dispatch", version = "=0.20.0" }
+canonic-agent-kit-files = { path = "crates/agent-kit-files", version = "=0.20.0" }
+canonic-agent-kit-history = { path = "crates/agent-kit-history", version = "=0.20.0" }
+canonic-agent-kit-lint = { path = "crates/agent-kit-lint", version = "=0.20.0" }
+canonic-agent-kit-mcp = { path = "crates/agent-kit-mcp", version = "=0.20.0" }
+canonic-agent-kit-opencode = { path = "crates/agent-kit-opencode", version = "=0.20.0" }
+canonic-agent-kit-opencode-client = { path = "crates/agent-kit-opencode-client", version = "=0.20.0" }
+canonic-agent-kit-opencode-config = { path = "crates/agent-kit-opencode-config", version = "=0.20.0" }
+canonic-agent-kit-plugins = { path = "crates/agent-kit-plugins", version = "=0.20.0" }
+canonic-agent-kit-protocol = { path = "crates/agent-kit-protocol", version = "=0.20.0" }
+canonic-agent-kit-registration = { path = "crates/agent-kit-registration", version = "=0.20.0" }
+canonic-agent-kit-relay = { path = "crates/agent-kit-relay", version = "=0.20.0" }
 canonic-agent-kit-sessions = { path = "crates/agent-kit-sessions", version = "=0.20.0" }
 canonic-agent-kit-skills = { path = "crates/agent-kit-skills", version = "=0.20.0" }
-canonic-agent-kit-lint = { path = "crates/agent-kit-lint", version = "=0.20.0" }
+canonic-agent-kit-t3 = { path = "crates/agent-kit-t3", version = "=0.20.0" }
+canonic-agent-kit-terminal = { path = "crates/agent-kit-terminal", version = "=0.20.0" }
+canonic-agent-kit-usage = { path = "crates/agent-kit-usage", version = "=0.20.0" }
+canonic-agent-kit-worktree = { path = "crates/agent-kit-worktree", version = "=0.20.0" }
 
 anyhow = "1"
 base64 = "0.23"

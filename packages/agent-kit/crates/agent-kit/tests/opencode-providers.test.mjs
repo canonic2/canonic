@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
-import { ChatReasoning, GeminiFinish, bedrockReasoning, connect, connections, inventory, modelCatalog, Failure, retryAfterMs, spendLimit, svgUsage } from "../src/opencode/api/catalog/provider.mjs"
+import { ChatReasoning, GeminiFinish, bedrockReasoning, connect, connections, inventory, modelCatalog, Failure, retryAfterMs, spendLimit, svgUsage } from "../../agent-kit-opencode-client/src/opencode/api/catalog/provider.mjs"
 import { reply } from "./support/opencode-wire.mjs"
 import { mediaReply } from "./support/opencode-media.mjs"
 

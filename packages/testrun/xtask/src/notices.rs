@@ -16,6 +16,10 @@ use crate::process::output;
 const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit",
     "canonic-agent-kit-core",
+    "canonic-agent-kit-files",
+    "canonic-agent-kit-registration",
+    "canonic-agent-kit-usage",
+    "canonic-agent-kit-worktree",
     "canonic-connection-kit",
     "canonic-connection-kit-oauth",
     "canonic-connection-kit-store",

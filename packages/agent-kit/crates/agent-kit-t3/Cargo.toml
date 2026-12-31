@@ -1,0 +1,44 @@
+[package]
+name = "canonic-agent-kit-t3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "T3 Code threads, projects and workflow integration"
+
+[features]
+sessions = ["dep:canonic-agent-kit-sessions"]
+runtime = ["canonic-agent-kit-relay/runtime"]
+workflow-sqlite = ["canonic-agent-kit-dispatch/workflow-sqlite", "dep:getrandom"]
+t3-attachments = ["workflow-sqlite", "dep:url", "dep:base64"]
+t3-links = ["dep:url", "dep:percent-encoding", "dep:pulldown-cmark"]
+t3-inbox = ["dep:unicode-segmentation", "dep:unicode-general-category"]
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+canonic-agent-kit-acp.workspace = true
+canonic-agent-kit-codex = { workspace = true, features = ["relay"] }
+canonic-agent-kit-dispatch.workspace = true
+canonic-agent-kit-files.workspace = true
+canonic-agent-kit-mcp = { workspace = true, features = ["t3"] }
+canonic-agent-kit-relay = { workspace = true, features = ["relay"] }
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-agent-kit-terminal.workspace = true
+canonic-agent-kit-usage.workspace = true
+canonic-mcp-kit.workspace = true
+getrandom = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+unicode-general-category = { workspace = true, optional = true }
+unicode-normalization.workspace = true
+unicode-segmentation = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[lints]
+workspace = true

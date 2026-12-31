@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { open } from "../src/opencode/sdk/catalog.mjs"
+import { open } from "../../agent-kit-opencode/src/opencode/sdk/catalog.mjs"
 
 function options() {
   return {

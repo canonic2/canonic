@@ -1,0 +1,33 @@
+[package]
+name = "canonic-agent-kit-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Agent MCP connections, discovery, tools and event subscriptions"
+
+[features]
+sessions = ["dep:canonic-agent-kit-sessions"]
+opencode = []
+t3 = []
+mcp-webhooks = ["dep:ring", "dep:time", "dep:url"]
+
+[dependencies]
+base64.workspace = true
+canonic-agent-kit-files.workspace = true
+canonic-agent-kit-protocol.workspace = true
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-mcp-kit.workspace = true
+getrandom.workspace = true
+ring = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[lints]
+workspace = true

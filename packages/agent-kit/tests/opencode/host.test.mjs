@@ -9,7 +9,7 @@ import { ClientApi } from "@opencode/protocol/client"
 import { Authorization } from "@opencode/protocol/middleware/authorization"
 import { SchemaErrorMiddleware } from "@opencode/protocol/middleware/schema-error"
 import { InvalidRequestError, SessionNotFoundError, UnauthorizedError } from "@opencode/protocol/errors"
-import { layer, serve } from "../../crates/agent-kit/src/opencode/sdk/host.mjs"
+import { layer, serve } from "../../crates/agent-kit-opencode/src/opencode/sdk/host.mjs"
 
 const origin = "https://example.invalid"
 const mount = (method, path, handle) => ({ method, path, handle })

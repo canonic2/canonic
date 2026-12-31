@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { execute, open } from "../src/opencode/sdk/cells.mjs"
+import { execute, open } from "../../agent-kit-opencode/src/opencode/sdk/cells.mjs"
 
 test("one-shot execution fixes extensions and bindings before review and respects revocation", async () => {
   const selected = { name: "files" }

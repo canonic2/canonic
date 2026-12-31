@@ -76,7 +76,7 @@ jobs:
           else
             crates=("canonic-$PACKAGE")
             case "$PACKAGE" in
-              agent-kit) crates+=(canonic-agent-kit-{core,sessions,skills,lint}) ;;
+              agent-kit) crates+=(canonic-agent-kit-{core,files,sessions,worktree,lint,skills,terminal,protocol,acp,context,mcp,registration,opencode-config,usage,codex,dispatch,relay,claude,opencode-client,t3,history,opencode,plugins}) ;;
               workflow-kit) crates+=(canonic-workflow-kit-{core,scripts}) ;;
               driver-kit) crates+=(canonic-driver-kit-{build,core,device,desktop,host,native,media,control,browser-wire,http,browser,android,ios,program}) ;;
               connection-kit) crates+=(canonic-connection-kit-{oauth,store}) ;;

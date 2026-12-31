@@ -12,7 +12,7 @@ Select verification categories individually.
 | Check formatting | `cargo fmt --all --check` |
 | Strict Clippy and type checking | `cargo clippy --locked --all-targets --all-features` |
 | Tests | `cargo nextest run --locked --all-features` |
-| Focused tests | `cargo nextest run --locked -p canonic-agent-kit --all-features --lib ownership_conflicts` |
+| Focused tests | `cargo nextest run --locked -p canonic-agent-kit-registration --all-features --lib ownership_conflicts` |
 | Documentation examples | `cargo test --doc --locked --all-features` |
 | API reference HTML | `cargo doc --locked --all-features --no-deps --document-private-items` |
 | Dependency audit | `cargo deny check` |
@@ -52,8 +52,8 @@ test run. When investigating a slow test, compare its time in the full suite
 with a focused run before profiling it. Assess any profile change using
 warm test runs, incremental rebuilds and fresh-target builds.
 
-[Registration tests](crates/agent-kit/src/tests/) group cases by behavior.
-The [shared fixtures](crates/agent-kit/src/tests.rs) create isolated contexts,
+[Registration tests](crates/agent-kit-registration/src/tests/) group cases by behavior.
+The [shared fixtures](crates/agent-kit-registration/src/tests.rs) create isolated contexts,
 options and hook commands. `storage.rs` has a kernel-lock lifetime regression. Fixtures own
 temporary project, home and state roots. Unix cases exercise permissions,
 symlinks, FIFOs and trusted catalog-check child processes; use host access when
@@ -718,25 +718,46 @@ and lint settings. Each member lives under `crates/`. Local consumers point to
 
 | Crate | Owns |
 | --- | --- |
-| [canonic-agent-kit](crates/agent-kit/src/lib.rs) | Registration, configuration, publication, coding agent runtime, terminals, relays, control and public feature exports |
+| [canonic-agent-kit](crates/agent-kit/src/lib.rs) | Public imports, feature selection, examples and consumer tests |
+| [canonic-agent-kit-files](crates/agent-kit-files/src/lib.rs) | Configuration codecs, file snapshots and durable replacement |
+| [canonic-agent-kit-worktree](crates/agent-kit-worktree/src/lib.rs) | Git worktree evidence, checkpoint and review operations |
+| [canonic-agent-kit-terminal](crates/agent-kit-terminal/src/lib.rs) | Native terminal observations, output and input encoding |
+| [canonic-agent-kit-protocol](crates/agent-kit-protocol/src/lib.rs) | Coding agent protocol identities, errors and frame observations |
+| [canonic-agent-kit-registration](crates/agent-kit-registration/src/lib.rs) | Native agent registration, host catalog and reviewed publication |
+| [canonic-agent-kit-usage](crates/agent-kit-usage/src/lib.rs) | Agent usage, pricing, quota and trace reporting |
+| [canonic-agent-kit-context](crates/agent-kit-context/src/lib.rs) | Portable conversation context, message selection and turn interruption |
+| [canonic-agent-kit-acp](crates/agent-kit-acp/src/lib.rs) | Agent Client Protocol sessions and native transport |
+| [canonic-agent-kit-mcp](crates/agent-kit-mcp/src/lib.rs) | Agent MCP connections, discovery, tools and event subscriptions |
+| [canonic-agent-kit-codex](crates/agent-kit-codex/src/lib.rs) | Codex app-server operations, account and thread control |
+| [canonic-agent-kit-dispatch](crates/agent-kit-dispatch/src/lib.rs) | Agent conversation scheduling, tasks and durable workflows |
+| [canonic-agent-kit-claude](crates/agent-kit-claude/src/lib.rs) | Claude Code conversation, task and transcript adapters |
+| [canonic-agent-kit-history](crates/agent-kit-history/src/lib.rs) | Native conversation history, discovery and Pi session continuity |
+| [canonic-agent-kit-relay](crates/agent-kit-relay/src/lib.rs) | Foreground relays, process supervision and connected control |
+| [canonic-agent-kit-t3](crates/agent-kit-t3/src/lib.rs) | T3 Code threads, projects and workflow integration |
+| [canonic-agent-kit-opencode-config](crates/agent-kit-opencode-config/src/lib.rs) | OpenCode configuration, policy and local assets |
+| [canonic-agent-kit-opencode-client](crates/agent-kit-opencode-client/src/lib.rs) | OpenCode server operations, model selection and native tools |
+| [canonic-agent-kit-opencode](crates/agent-kit-opencode/src/lib.rs) | OpenCode SDK, CLI and agent integrations |
+| [canonic-agent-kit-plugins](crates/agent-kit-plugins/src/lib.rs) | SDK bridges and hosted JavaScript plugins |
 | [canonic-agent-kit-core](crates/agent-kit-core/src/lib.rs) | `Scope` and host IDs and names used in more than one crate |
 | [canonic-agent-kit-sessions](crates/agent-kit-sessions/src/lib.rs) | Model connections, discovery, Messages codecs, conversation leases and private CLI profiles |
 | [canonic-agent-kit-skills](crates/agent-kit-skills/src/lib.rs) | Rendering and selecting native skill files and readers |
 | [canonic-agent-kit-lint](crates/agent-kit-lint/src/lib.rs) | Discovery, parsing, diagnostics and limits for agent files |
 
 Keep Sessions independent. Skills and Lint share only Core within this
-workspace. The facade enables Core's `cli` feature and selects each optional
-component by its feature name. Keep new dependencies in the member that uses
+workspace. Registration enables Core's
+`cli` feature. The facade assembles the public modules and forwards feature
+choices. Domain crates never depend on it. Group code by role inside the
+owning domain, keeping provider rules with that provider. Keep new dependencies in the member that uses
 them. A host ID shared by multiple members belongs in `HostIdentity`. Each
 component decides independently which hosts it supports.
 
 ### Where to make changes
 
-- **Registration** starts in [workflow.rs](crates/agent-kit/src/workflow.rs).
-  Its [submodules](crates/agent-kit/src/workflow/) reconcile servers, permissions
+- **Registration** starts in [workflow.rs](crates/agent-kit-registration/src/workflow.rs).
+  Its [submodules](crates/agent-kit-registration/src/workflow/) reconcile servers, permissions
   and hooks against ownership records. Prompts collect choices, reports describe
   a plan, and publication rechecks the files under lock before writing.
-- **Document edits** go in the [codec for that format](crates/agent-kit/src/document/).
+- **Document edits** go in the [codec for that format](crates/agent-kit-files/src/document/).
   The shared document API dispatches reads and edits against the same snapshot.
 - **Sessions** keeps provider rules in `connection.rs`, HTTPS request construction
   in `direct.rs`, and model aliases in `models.rs`. Conversation leases live in
@@ -759,44 +780,44 @@ cargo nextest run --locked -p canonic-agent-kit --features full --test component
 cargo nextest run --locked -p canonic-agent-kit-skills --test rendering
 cargo nextest run --locked -p canonic-agent-kit-lint --test diagnostics
 cargo nextest run --locked -p canonic-agent-kit-sessions --lib -E 'test(/^(claude|direct|process)::/)'
-cargo nextest run --locked -p canonic-agent-kit --features opencode --lib opencode::
+cargo nextest run --locked -p canonic-agent-kit-opencode --lib opencode::
 ```
 
 ## Add a host adapter
 
-Start with [Cursor](crates/agent-kit/src/agents/cursor.rs) for MCP configuration,
-[Qwen](crates/agent-kit/src/agents/qwen.rs) for an interactive CLI or
-[Antigravity](crates/agent-kit/src/agents/agy.rs) for a CLI with an ACP relay.
+Start with [Cursor](crates/agent-kit-registration/src/agents/cursor.rs) for MCP configuration,
+[Qwen](crates/agent-kit-registration/src/agents/qwen.rs) for an interactive CLI or
+[Antigravity](crates/agent-kit-registration/src/agents/agy.rs) for a CLI with an ACP relay.
 
-1. Create `crates/agent-kit/src/agents/<name>.rs`. Define `SURFACE` with the canonical ID,
+1. Create `crates/agent-kit-registration/src/agents/<name>.rs`. Define `SURFACE` with the canonical ID,
    display name, unambiguous discovery programs, files and scope restrictions.
    Give an explicit refusal reason for each unsupported scope. Declare shared
    project files on both hosts.
 2. Define `HOST` over `&SURFACE`. List only capabilities with reviewed
-   evidence. Select the wire formats from [entries.rs](crates/agent-kit/src/entries.rs).
+   evidence. Select the wire formats from [entries.rs](crates/agent-kit-registration/src/entries.rs).
    A schema describes how to write a setting. Only the capability evidence
    allows the checked API to use it. Keep unusual path precedence or tool
    rules in the adapter. Leave `tool_rules` and `launch` empty unless supported.
-3. Declare the module and add it to `catalog!` in [agents.rs](crates/agent-kit/src/agents.rs).
+3. Declare the module and add it to `catalog!` in [agents.rs](crates/agent-kit-registration/src/agents.rs).
    This sets the order of both public catalogs. Update `hosts::REVISION`
    when destinations, encodings or capability claims change.
 4. For interactive launches, declare the program, arguments, model flag and
    prompt syntax in `Launch`. For a foreground provider, define `PROVIDER`,
    reuse `PROVIDER.launch` in `HOST` and add the variant to `providers!` in
-   [terminal/provider.rs](crates/agent-kit/src/terminal/provider.rs). Specify client names,
+   [terminal/provider.rs](crates/agent-kit-registration/src/terminal/provider.rs). Specify client names,
    trust, resume, observation and relay protocol explicitly. Keep authorization
    in the caller. The runtime shares the protocol pump and input checks between
    local and externally supervised launches.
 5. Add a native entry fixture and a refusal case in
-   [hosts/tests.rs](crates/agent-kit/src/hosts/tests.rs). For CLI and relay adapters, check
+   [hosts/tests.rs](crates/agent-kit-registration/src/hosts/tests.rs). For CLI and relay adapters, check
    exact arguments, client identity and supported interactions in
-   [terminal/tests.rs](crates/agent-kit/src/terminal/tests.rs) and [relay/tests.rs](crates/agent-kit/src/relay/tests.rs).
+   [terminal/tests.rs](crates/agent-kit-registration/src/terminal/tests.rs) and [relay/tests.rs](crates/agent-kit-relay/src/relay/tests.rs).
 
 Check the registration path without optional features. Include the relevant
 feature tests for adapters that also launch a CLI or relay a turn.
 
 ```sh
-cargo nextest run --locked -p canonic-agent-kit --lib -E 'test(/^(hosts|entries|permissions)::/)'
+cargo nextest run --locked -p canonic-agent-kit-registration --lib -E 'test(/^(hosts|entries|permissions)::/)'
 cargo nextest run --locked -p canonic-agent-kit --features runtime --test runtime
 cargo nextest run --locked --all-features --lib -E 'test(/^(terminal|relay)::/)'
 ```

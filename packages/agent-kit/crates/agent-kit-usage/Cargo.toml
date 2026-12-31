@@ -1,0 +1,24 @@
+[package]
+name = "canonic-agent-kit-usage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Agent usage, pricing, quota and trace reporting"
+
+[features]
+relay = []
+t3-links = ["dep:url"]
+
+[dependencies]
+canonic-agent-kit-registration.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url = { workspace = true, optional = true }
+
+[lints]
+workspace = true

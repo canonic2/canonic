@@ -1,0 +1,58 @@
+[package]
+name = "canonic-agent-kit-opencode-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "OpenCode server operations, model selection and native tools"
+
+[features]
+relay = [
+    "dep:canonic-agent-kit-mcp",
+    "canonic-agent-kit-opencode-config/relay",
+    "dep:canonic-agent-kit-dispatch",
+    "canonic-agent-kit-mcp/opencode",
+    "dep:canonic-agent-kit-protocol",
+    "dep:canonic-mcp-kit",
+    "dep:getrandom",
+    "dep:unicode-general-category",
+]
+sessions = [
+    "canonic-agent-kit-opencode-config/sessions",
+    "dep:canonic-agent-kit-sessions",
+    "canonic-agent-kit-mcp?/sessions",
+]
+opencode-web = ["dep:html5gum"]
+opencode-projects = ["relay", "dep:ring", "dep:tokio"]
+opencode-execute = ["relay", "dep:rquickjs"]
+opencode-images = ["dep:image"]
+
+[dependencies]
+base64.workspace = true
+canonic-agent-kit-dispatch = { workspace = true, optional = true }
+canonic-agent-kit-files.workspace = true
+canonic-agent-kit-mcp = { workspace = true, optional = true }
+canonic-agent-kit-opencode-config.workspace = true
+canonic-agent-kit-protocol = { workspace = true, optional = true }
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-mcp-kit = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+html5gum = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+percent-encoding.workspace = true
+ring = { workspace = true, optional = true }
+rquickjs = { workspace = true, optional = true }
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, optional = true }
+unicode-general-category = { workspace = true, optional = true }
+url.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "canonic-agent-kit-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Coding agent protocol identities, errors and frame observations"
+
+[dependencies]
+canonic-agent-kit-core.workspace = true
+canonic-agent-kit-terminal.workspace = true
+canonic-mcp-kit.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

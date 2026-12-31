@@ -100,6 +100,8 @@ try {
     $firstPartyNames = @(
         'canonic-shield', 'shield-app', 'shield-json', 'shield-native', 'shield-policy',
         'shield-shell-syntax', 'shield-trace', 'canonic-agent-kit', 'canonic-agent-kit-core',
+        'canonic-agent-kit-files', 'canonic-agent-kit-registration',
+        'canonic-agent-kit-usage', 'canonic-agent-kit-worktree',
         'canonic-mcp-kit',
         'canonic-supervisor-kit', 'canonic-registry-kit', 'canonic-tui-kit', 'canonic-cli-update'
     )

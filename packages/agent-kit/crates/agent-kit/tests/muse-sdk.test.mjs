@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { isAbsolute, join } from "node:path"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { connect, environment, preset, session, spawn } from "../src/muse/connection.mjs"
+import { connect, environment, preset, session, spawn } from "../../agent-kit-plugins/src/muse/connection.mjs"
 
 const entry = process.env.AGENT_KIT_MUSE_SDK
 const test = entry ? run : run.skip

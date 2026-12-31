@@ -1,0 +1,41 @@
+[package]
+name = "canonic-agent-kit-registration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Native agent registration, host catalog and reviewed publication"
+
+[features]
+native-mcp = ["dep:anyhow", "nix/process", "nix/signal", "serde_json/preserve_order"]
+terminal = ["dep:canonic-agent-kit-terminal"]
+relay = ["terminal", "dep:canonic-agent-kit-protocol"]
+runtime = ["relay", "canonic-agent-kit-terminal/runtime"]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+canonic-agent-kit-core = { workspace = true, features = ["cli"] }
+canonic-agent-kit-files.workspace = true
+canonic-agent-kit-protocol = { workspace = true, optional = true }
+canonic-agent-kit-terminal = { workspace = true, optional = true }
+canonic-tui-kit.workspace = true
+clap.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+toml_edit.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+canonic-agent-kit-files = { workspace = true, features = ["edit-counts"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "canonic-agent-kit-acp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Agent Client Protocol sessions and native transport"
+
+[features]
+sessions = ["dep:canonic-agent-kit-sessions", "dep:tokio"]
+
+[dependencies]
+base64.workspace = true
+canonic-agent-kit-files.workspace = true
+canonic-agent-kit-protocol.workspace = true
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-agent-kit-terminal.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, optional = true }
+
+[lints]
+workspace = true

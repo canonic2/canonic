@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect"
 import * as protocol from "@opencode/protocol/simulation"
 import * as terminal from "@opencode/protocol/simulation/terminal"
 import * as image from "@opencode/protocol/simulation/image"
-import { connect, endpoint } from "../../crates/agent-kit/src/opencode/sdk/simulation.mjs"
+import { connect, endpoint } from "../../crates/agent-kit-opencode/src/opencode/sdk/simulation.mjs"
 
 const yes = () => true
 const server = { name: "disposable", version: "1" }

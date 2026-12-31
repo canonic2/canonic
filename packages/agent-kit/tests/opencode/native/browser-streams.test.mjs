@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { PassThrough } from "node:stream"
 import { test } from "node:test"
 import { StreamMux, StreamWire } from "@opencode/plugin-browser/experimental/stream"
-import { binarySocket, browserStreams } from "../../../crates/agent-kit/src/opencode/sdk/browser.mjs"
+import { binarySocket, browserStreams } from "../../../crates/agent-kit-opencode/src/opencode/sdk/browser.mjs"
 
 class Socket extends EventTarget {
   readyState = 1
