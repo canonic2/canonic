@@ -378,7 +378,8 @@ and `image_edit` cannot show an edit in its place.
 | `rotate`, `flip` | `turns` 1–3 clockwise; `axis` `horizontal` or `vertical` |
 | `round` | `radius` in pixels, for rounded corners |
 | `mask` | `file`, `channel` `alpha` or `luminance` |
-| `remove_background` | `colour` (the top-left pixel's by default), `tolerance`, `softness` |
+| `remove_background` | `colour` (the top-left pixel's by default), `tolerance`, `softness`: for a plain background |
+| `cut_out` | `at`, `grow`, `keep`, `remove`, `softness`, `show`: [keep a photo's main subject](#cut-out-a-subject) |
 | `adjust` | `brightness`, `contrast`, `saturation`, each −1 to 1 |
 | `convert_colour` | `to` `srgb` or `display-p3` |
 
@@ -412,6 +413,53 @@ recipe can live beside its images.
 To build a picture from several photos, colours, text and shapes, write a
 [layered image](layered-images.md) and draw it with `image_compose` or
 `workbench image compose`. A revision changes one layer of the file.
+
+### Cut out a subject
+
+`cut_out` finds the people, animals or objects that stand out in a photo and
+makes the rest transparent, even on a busy background. It uses macOS's own
+model on your computer; the photo is not sent anywhere.
+
+```sh
+workbench image edit portrait.jpg \
+  --steps '[{"cut_out":{"softness":2}}]' \
+  --outputs '[{"format":"png"}]' --out portrait-cutout.png
+```
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `at` | A point on each subject to keep, such as `[{"x": 640, "y": 300}]` | every subject |
+| `grow` | Pixels to move the edge out, or in when negative, from −100 to 100; diagonal edges move a little further. `-1` or `-2` removes a thin rim of background | `0` |
+| `keep` | SVG path data around areas to keep, such as `"M10 10 H90 V60 H10 Z"`. When no subject is found, it is the whole cut-out | none |
+| `remove` | SVG path data around areas to remove; it wins over `keep` | none |
+| `softness` | Pixels over which the edge fades, from 0 to 200 | as found |
+| `show` | `subject`, or `mask` for the mask as a picture | `subject` |
+
+Points and paths are in pixels of the image the step receives. The
+before/after picture is scaled down, so scale a position you read from it up
+to the image's size.
+
+To correct a mask by hand, save it as a picture:
+
+```sh
+workbench image edit portrait.jpg \
+  --steps '[{"cut_out":{"show":"mask"}}]' \
+  --outputs '[{"format":"png"}]' --out portrait-mask.png
+```
+
+Paint on it in any image editor (white keeps, black removes), then use the
+`mask` step where `cut_out` was, after the same earlier steps:
+
+```sh
+workbench image edit portrait.jpg \
+  --steps '[{"mask":{"file":"portrait-mask.png","channel":"luminance"}}]' \
+  --outputs '[{"format":"png"}]' --out portrait-cutout.png --replace
+```
+
+`--replace` writes over the first cut-out.
+
+Finding a subject needs macOS. On Windows and Linux `cut_out` is refused; make
+the mask in another tool and use the `mask` step.
 
 ## Change the canvas
 
