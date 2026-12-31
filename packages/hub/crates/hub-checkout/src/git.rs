@@ -652,6 +652,41 @@ fn backlink(administration: &Path) -> Result<PathBuf> {
     })
 }
 
+/// Whether `gitfile`, relative to both canonical folders, makes `checkout` a
+/// linked worktree of the repository `project` holds at the same place: the
+/// checkout's Git file names a worktree that repository's own administration
+/// registers, and the registration names the Git file back. No file committed
+/// to a repository can produce that registration, and a copied Git file does
+/// not match its back-link.
+#[must_use]
+pub fn is_linked_worktree(project: &Path, checkout: &Path, gitfile: &Path) -> bool {
+    linked(project, checkout, gitfile).is_some()
+}
+
+fn linked(project: &Path, checkout: &Path, gitfile: &Path) -> Option<()> {
+    let common = project.join(gitfile);
+    if !common.is_dir() || common.canonicalize().ok()? != common {
+        return None;
+    }
+    // Gate reaches a repository's Git file through a link inside the checkout.
+    let gitfile = checkout.join(gitfile).canonicalize().ok()?;
+    if !gitfile.starts_with(checkout) || !gitfile.is_file() {
+        return None;
+    }
+    let text = fs::read_to_string(&gitfile).ok()?;
+    let named = text
+        .strip_prefix("gitdir: ")?
+        .trim_end_matches(['\r', '\n']);
+    let administration = gitfile.parent()?.join(named).canonicalize().ok()?;
+    if administration.parent()? != common.join("worktrees") {
+        return None;
+    }
+    let shared = fs::read_to_string(administration.join("commondir")).ok()?;
+    let shared = administration.join(shared.trim_end_matches(['\r', '\n']));
+    let registered = backlink(&administration).ok()?.canonicalize().ok()?;
+    (shared.canonicalize().ok()? == common && registered == gitfile).then_some(())
+}
+
 fn receipt(intent: &Intent, directory: &Binding, pinned: bool) -> Result<Receipt> {
     storage::verify(directory)?;
     storage::verify(&intent.common)?;

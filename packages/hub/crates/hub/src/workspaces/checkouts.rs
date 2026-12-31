@@ -1,4 +1,5 @@
-//! The per-user record of the checkouts Hub created for a project.
+//! The per-user record of a project's checkouts: those Hub created, and the
+//! worktrees of the project its user attached.
 //!
 //! A repository can commit any file below a checkout, including Hub's own
 //! `.hub/local/` records, and every clone of it receives them. This record
@@ -31,6 +32,11 @@ struct Record {
     project: PathBuf,
     root_id: String,
     workspaces: Vec<ListedCheckout>,
+    /// Attached checkouts that are linked worktrees of the project. They are
+    /// members of the project, but Hub did not create them, so [`listed`],
+    /// which vouches for a checkout's configuration, leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attached: Vec<ListedCheckout>,
     /// Known identities that did not match a live checkout on publication.
     /// They prevent re-attestation and are invisible to registry consumers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -56,6 +62,14 @@ struct Binding {
     inode: u64,
     birth: std::num::NonZeroU64,
     gitfiles: Vec<PathBuf>,
+}
+
+#[cfg(unix)]
+impl Record {
+    /// Every checkout that is a member of the project.
+    fn checkouts(&self) -> impl Iterator<Item = &ListedCheckout> {
+        self.workspaces.iter().chain(&self.attached)
+    }
 }
 
 #[cfg(unix)]
@@ -92,11 +106,48 @@ fn binding(checkout: &Path, workspace: &Workspace) -> Option<Binding> {
 fn created(state: &Registry, workspace: &Workspace) -> bool {
     workspace.removal.is_none()
         && (workspace.gate_receipt.is_some() || workspace.git_receipt.is_some())
-        && state
-            .operations
-            .get(&workspace.operation_id)
-            .and_then(|operation| operation.arguments.as_ref())
-            .is_some_and(|attach| attach.selection.is_some())
+        && selected(state, workspace)
+}
+
+/// Whether Hub was asked to create `workspace`'s checkout from a source,
+/// prepared or not, rather than to attach a folder.
+#[cfg(unix)]
+fn selected(state: &Registry, workspace: &Workspace) -> bool {
+    state
+        .operations
+        .get(&workspace.operation_id)
+        .and_then(|operation| operation.arguments.as_ref())
+        .is_some_and(|attach| attach.selection.is_some())
+}
+
+/// The entry of an attached `workspace` whose checkout is a linked worktree of
+/// the canonical `project`, as each repository's own worktree administration
+/// shows now. Any other attached folder has none. The proof is read again on
+/// every publication, so no earlier record is needed.
+#[cfg(unix)]
+fn attached(root: &Path, project: &Path, workspace: &Workspace) -> Option<ListedCheckout> {
+    if workspace.removal.is_some() {
+        return None;
+    }
+    let checkout = root.join(&workspace.checkout.path).canonicalize().ok()?;
+    if checkout == project {
+        return None;
+    }
+    // Observe the identity before and after verification, so a replacement
+    // during the check binds nothing.
+    let observed = binding(&checkout, workspace)?;
+    let verified = !observed.gitfiles.is_empty()
+        && observed
+            .gitfiles
+            .iter()
+            .all(|gitfile| crate::checkout::git::is_linked_worktree(project, &checkout, gitfile));
+    (verified && binding(&checkout, workspace).as_ref() == Some(&observed)).then(|| {
+        ListedCheckout {
+            id: workspace.id.clone(),
+            checkout,
+            binding: Some(observed),
+        }
+    })
 }
 
 /// The record of `state` for the project holding the state folder `root`, or
@@ -104,7 +155,8 @@ fn created(state: &Registry, workspace: &Workspace) -> bool {
 /// state a repository can commit, so it only proposes checkouts: one is listed
 /// when `previous`, the record stored for this project, already lists it, or
 /// when its Git or Gate checkout matches Hub's provider receipt, which no
-/// committed file can produce.
+/// committed file can produce. An attached folder is listed apart from those,
+/// and only as a linked worktree of the project.
 #[cfg(unix)]
 fn record(
     root: &Path,
@@ -191,11 +243,18 @@ fn record(
             Some(checkout)
         })
         .collect();
+    let attached = state
+        .workspaces
+        .values()
+        .filter(|workspace| !selected(state, workspace))
+        .filter_map(|workspace| attached(root, &project, workspace))
+        .collect();
     Some(Record {
         version: VERSION,
         project,
         root_id: root_id.to_owned(),
         workspaces,
+        attached,
         retained_bindings,
     })
 }
@@ -219,6 +278,7 @@ pub(crate) fn publish(root: &Path, root_id: &str, state: &Registry) {
     }
     // Membership changed: bring each member's directory access up to date,
     // and withdraw Hub's grants from checkouts the record no longer lists.
+    // Attached checkouts are borrowed, so Hub writes no settings in them.
     let listed = |record: &Record| -> Vec<PathBuf> {
         record
             .workspaces
@@ -270,7 +330,8 @@ fn stored(root: &Path) -> Option<Record> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Whether the per-user record of the project at `project` lists `checkout`.
+/// Whether the per-user record of the project at `project` lists `checkout`
+/// as one Hub created. An attached worktree is not.
 #[cfg(unix)]
 pub(crate) fn listed(project: &Path, checkout: &Path) -> bool {
     let (Ok(project), Ok(checkout)) = (project.canonicalize(), checkout.canonicalize()) else {
@@ -338,15 +399,13 @@ fn members_of(record: &Record, project: &Path, checkout: &Path) -> Vec<PathBuf> 
     };
     if checkout != project
         && !record
-            .workspaces
-            .iter()
+            .checkouts()
             .any(|listed| listed.checkout == checkout && live(&listed))
     {
         return Vec::new();
     }
     let folders = record
-        .workspaces
-        .iter()
+        .checkouts()
         .filter(live)
         .map(|listed| listed.checkout.clone())
         .chain(std::iter::once(project.to_path_buf()))
@@ -436,6 +495,7 @@ mod tests {
                 checkout: checkout.clone(),
                 binding: None,
             }],
+            attached: Vec::new(),
             retained_bindings: Vec::new(),
         };
         assert_eq!(
@@ -529,6 +589,7 @@ mod tests {
                 link_gone,
                 claimed_elsewhere,
             ],
+            attached: Vec::new(),
             retained_bindings: Vec::new(),
         };
         // From the project: its checkouts, nested ones covered by it, and a
@@ -563,6 +624,19 @@ mod tests {
                 "{caller:?}"
             );
         }
+        // An attached worktree is a member from every side.
+        let with_attached = Record {
+            attached: vec![listed(&unlisted)],
+            ..record.clone()
+        };
+        assert_eq!(
+            members_of(&with_attached, &project, &project),
+            [unlisted.clone(), feature.clone(), review.clone()]
+        );
+        assert_eq!(
+            members_of(&with_attached, &project, &unlisted),
+            [project.clone(), feature.clone(), review.clone()]
+        );
         // Nor does a record for another project.
         assert_eq!(
             members_of(&record, &feature, &feature),

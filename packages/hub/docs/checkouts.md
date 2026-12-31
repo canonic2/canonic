@@ -508,6 +508,8 @@ git -C /path/to/acme worktree add -b review ../acme-review
 hub --project /path/to/acme workspace attach review /path/to/acme-review
 ```
 
+Agents working in the project can then use the worktree
+[like its other workspaces](agent-configuration.md#access-to-the-projects-other-workspaces).
 Prepare its submodules or filtered files with your usual Git commands. Hub never
 deletes an attached worktree; remove it with `git worktree remove` when you finish.
 
