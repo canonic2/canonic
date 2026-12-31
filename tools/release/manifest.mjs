@@ -8,6 +8,42 @@ import { checkVersion, digest } from './candidate.mjs';
 import { archiveName, loadProduct } from './product.mjs';
 import { signingKey } from './signing-key.mjs';
 
+export function defaultReleaseKey(root) {
+  return path.join(root, 'tools/release/software-release-ml-dsa-65.pub.pem');
+}
+
+function loadReleaseKey(file) {
+  let key;
+  try {
+    key = createPublicKey(fs.readFileSync(file));
+  } catch (error) {
+    throw new Error(`Cannot load ML-DSA-65 release public key ${file}: ${error.message}`);
+  }
+  if (key.asymmetricKeyType !== 'ml-dsa-65') {
+    throw new Error(`Expected an ML-DSA-65 release public key in ${file}.`);
+  }
+  return key;
+}
+
+/**
+ * Returns the committed release public key path under `root`. When
+ * `configuredKey` is set, requires that file to be readable and match the
+ * committed key.
+ */
+export function resolveReleaseKey(root, configuredKey = '') {
+  const committed = defaultReleaseKey(root);
+  if (!configuredKey) return committed;
+  const committedKey = loadReleaseKey(committed);
+  const supplied = path.resolve(root, configuredKey);
+  const suppliedKey = loadReleaseKey(supplied);
+  if (!suppliedKey.equals(committedKey)) {
+    throw new Error(
+      `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY (${supplied}) does not match the committed release public key (${committed}).`
+    );
+  }
+  return committed;
+}
+
 export function releaseManifest({ product, version, target, file, sha256 }) {
   checkVersion(version);
   const name = path.basename(file);
@@ -17,15 +53,23 @@ export function releaseManifest({ product, version, target, file, sha256 }) {
 }
 
 function verifyBytes(bytes, signature, pin) {
-  const key = createPublicKey(fs.readFileSync(pin));
-  if (key.asymmetricKeyType !== 'ml-dsa-65' || signature.length !== 3309 ||
-      !verify(null, bytes, key, signature)) throw new Error('Invalid ML-DSA-65 release signature.');
+  const key = loadReleaseKey(pin);
+  if (signature.length !== 3309 || !verify(null, bytes, key, signature)) {
+    throw new Error('Invalid ML-DSA-65 release signature.');
+  }
 }
 
 export function verifyRelease(record, pin, signature) {
   if (signature === undefined) {
     const file = record.file + '.ml-dsa-65.sig';
-    if (fs.statSync(file).size !== 3309) throw new Error('Invalid ML-DSA-65 signature size.');
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile()) {
+      throw new Error(
+        `Missing ML-DSA-65 release signature ${file} for ${record.product} ${record.version} (${record.target}). ` +
+        `CI/CD release candidate signing must attach ${path.basename(file)} before installation or publication.`
+      );
+    }
+    if (stat.size !== 3309) throw new Error('Invalid ML-DSA-65 signature size.');
     signature = fs.readFileSync(file);
   }
   verifyBytes(releaseManifest(record), signature, pin);
@@ -36,7 +80,7 @@ export function signRelease(record, pin, privateKeyPath, { reference, account, p
   if (!pin) throw new Error('Set CANONIC_RELEASE_ML_DSA_PUBLIC_KEY to the reviewed public key.');
   const key = signingKey(privateKeyPath, reference, account, privateKeyPem);
   if (key.asymmetricKeyType !== 'ml-dsa-65') throw new Error('Expected ML-DSA-65 signing key.');
-  if (!createPublicKey(key).equals(createPublicKey(fs.readFileSync(pin)))) {
+  if (!createPublicKey(key).equals(loadReleaseKey(pin))) {
     throw new Error('Release signing key differs from the reviewed ML-DSA-65 pin.');
   }
   const signature = sign(null, bytes, key);
@@ -64,7 +108,7 @@ async function candidateRecord(root, productName, version, target, folder) {
 if (import.meta.main) {
   const [action, product, version, target, file, sha256, ...extra] = process.argv.slice(2);
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  const candidatePin = path.join(root, 'tools/release/software-release-ml-dsa-65.pub.pem');
+  const candidatePin = defaultReleaseKey(root);
   if (action === 'verify-candidate-all') {
     if (!product || !version || !target || file || extra.length) {
       throw new Error('Usage: manifest.mjs verify-candidate-all PRODUCT VERSION ARTIFACTS_DIR');
@@ -92,7 +136,7 @@ if (import.meta.main) {
   } else if (['sign', 'verify'].includes(action) && sha256 && !extra.length) {
     if (await digest(file) !== sha256) throw new Error('Release digest differs from reviewed SHA-256.');
     const record = { product, version, target, file, sha256 };
-    const pin = process.env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY;
+    const pin = process.env.CANONIC_RELEASE_ML_DSA_PUBLIC_KEY?.trim() || candidatePin;
     if (action === 'sign') signRelease(record, pin, process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY, {
       reference: process.env.CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_REF,
       account: process.env.CANONIC_ML_DSA_OP_ACCOUNT,

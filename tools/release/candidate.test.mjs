@@ -234,7 +234,7 @@ test('files the saved run did not attest are refused, fresh or resumed', async t
   const target = product.targets[0];
   const folder = path.join(artifacts, `acme-${target}`);
   const archive = path.join(folder, archiveName('acme', VERSION, target));
-  // The maintainer's own signature is added after the download.
+  // The signing job adds this signature after the files are attested.
   fs.writeFileSync(`${archive}.ml-dsa-65.sig`, 'signature');
   await resume();
   fs.appendFileSync(`${archive}.sigstore.json`, ' ');

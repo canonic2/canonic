@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { signRelease, verifyRelease } from './manifest.mjs';
+import { defaultReleaseKey, signRelease, verifyRelease } from './manifest.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -14,13 +14,13 @@ const quiet = () => {};
 
 function signFixture(root, product, target, archive) {
   const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
-  const pin = path.join(root, 'pin.pem');
+  const pin = defaultReleaseKey(root);
   const secret = path.join(root, 'test.pem');
+  fs.mkdirSync(path.dirname(pin), { recursive: true });
   fs.writeFileSync(pin, publicKey.export({ type: 'spki', format: 'pem' }));
   fs.writeFileSync(secret, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
   const record = { product, target, version: VERSION, file: archive.archive, sha256: archive.sha256 };
   signRelease(record, pin, secret);
-  fs.writeFileSync(path.join(root, '.env'), `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY="${pin}"\n`);
   return { pin, record };
 }
 
@@ -37,7 +37,7 @@ function setup(t, name, { cosign = 0, extra, serve, config } = {}) {
   const calls = path.join(root, 'calls.log');
   const target = writeTarget(path.join(work, 'artifacts'), subject, LINUX, { calls, extra, serve });
   const signed = signFixture(root, name, LINUX, target);
-  const tools = path.join(root, 'tools');
+  const tools = path.join(root, 'mock-bin');
   fs.mkdirSync(tools);
   fs.writeFileSync(path.join(tools, 'cosign'), `#!/bin/sh\necho "$@" >> '${path.join(root, 'cosign.log')}'\nexit ${cosign}\n`, { mode: 0o755 });
   const key = path.join(root, 'release.pub');
@@ -53,23 +53,70 @@ function setup(t, name, { cosign = 0, extra, serve, config } = {}) {
   return { root, prefix, calls, target, install, ...signed };
 }
 
-test('every install requires an ML-DSA signature for exactly this candidate', async t => {
-  const { target, root, install, calls, pin, record } = setup(t, 'acme');
-  fs.rmSync(path.join(root, '.env'));
-  await assert.rejects(install(), /CANONIC_RELEASE_ML_DSA_PUBLIC_KEY/);
-  fs.writeFileSync(path.join(root, '.env'), `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY="${pin}"\n`);
+test('every install verifies the ML-DSA signature with the committed key by default and enforces an optional override', async t => {
+  const { target, root, prefix, install, calls, pin, record } = setup(t, 'acme');
+  const installed = path.join(prefix, 'bin', 'acme');
   const signature = target.archive + '.ml-dsa-65.sig';
   const bytes = fs.readFileSync(signature);
+
+  // Missing signature is refused with a clear message before running or modifying anything.
   fs.rmSync(signature);
-  await assert.rejects(install(), /ml-dsa-65.sig/);
+  await assert.rejects(install(), error => {
+    assert.match(error.message, /Missing ML-DSA-65 release signature/);
+    assert.match(error.message, /ml-dsa-65\.sig/);
+    assert.match(error.message, new RegExp(`acme ${VERSION.replaceAll('.', '\\.')} \\(${LINUX}\\)`));
+    assert.doesNotMatch(error.message, /ENOENT/);
+    return true;
+  });
   assert.equal(fs.existsSync(calls), false);
   fs.writeFileSync(signature, bytes);
+
   for (const change of [{ product: 'other' }, { version: '9.8.7' }, { target: 'other' }, { sha256: '0'.repeat(64) }]) {
     assert.throws(() => verifyRelease({ ...record, ...change }, pin), /ML-DSA-65/);
   }
+
+  // With CANONIC_RELEASE_ML_DSA_PUBLIC_KEY unset, install uses the committed key.
   await install();
-  fs.truncateSync(target.archive + '.ml-dsa-65.sig', 32);
+  assert.equal(fs.existsSync(installed), true);
+  fs.writeFileSync(installed, 'previous');
+
+  // Truncated signature is refused and leaves the installed binary untouched.
+  fs.truncateSync(signature, 32);
   await assert.rejects(install(), /signature size/);
+  assert.equal(fs.readFileSync(installed, 'utf8'), 'previous');
+  fs.writeFileSync(signature, bytes);
+
+  // A matching override key (relative in .env or absolute in env) is accepted.
+  const matching = path.join(root, 'reviewed.pem');
+  fs.copyFileSync(pin, matching);
+  fs.writeFileSync(path.join(root, '.env'), 'CANONIC_RELEASE_ML_DSA_PUBLIC_KEY="reviewed.pem"\n');
+  await install();
+  fs.writeFileSync(installed, 'previous');
+
+  // Mismatched, missing, and non-key override files are refused without touching the installed binary.
+  const other = generateKeyPairSync('ml-dsa-65').publicKey;
+  const mismatch = path.join(root, 'other.pem');
+  fs.writeFileSync(mismatch, other.export({ type: 'spki', format: 'pem' }));
+  const missingKey = path.join(root, 'missing.pem');
+  const invalidKey = path.join(root, 'invalid.pem');
+  fs.writeFileSync(invalidKey, 'not a key');
+  const linuxKey = path.join(root, 'release.pub');
+  for (const [override, check] of [
+    [mismatch, error => {
+      assert.match(error.message, /does not match the committed release public key/);
+      assert.ok(error.message.includes(mismatch), error.message);
+      assert.ok(error.message.includes(pin), error.message);
+      return true;
+    }],
+    [missingKey, /Cannot load ML-DSA-65 release public key/],
+    [invalidKey, /Cannot load ML-DSA-65 release public key/],
+  ]) {
+    await assert.rejects(
+      install({ env: { CANONIC_LINUX_SIGNING_PUBLIC_KEY: linuxKey, CANONIC_RELEASE_ML_DSA_PUBLIC_KEY: override } }),
+      check,
+    );
+    assert.equal(fs.readFileSync(installed, 'utf8'), 'previous');
+  }
 });
 
 test('archive entries must stay inside the archive folder', () => {

@@ -7,12 +7,17 @@ if ($null -ne $env:CANONIC_RELEASE_ML_DSA_PUBLIC_KEY -and
 }
 $signature = Join-Path $work 'release.sig'
 $record = Join-Path $work 'release.manifest'
+$signatureUrl = "https://github.com/canonic2/canonic/releases/download/$product/v$version/$name.ml-dsa-65.sig"
 if ($product -eq 'workbench') {
-    $signatureUrl = "https://canonic.sh/release-signatures/$product/$version/$name.ml-dsa-65.sig"
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $signatureUrl -OutFile $signature
+    } catch {
+        Remove-Item -LiteralPath $signature -Force -ErrorAction SilentlyContinue
+        Invoke-WebRequest -UseBasicParsing -Uri "https://canonic.sh/release-signatures/$product/$version/$name.ml-dsa-65.sig" -OutFile $signature
+    }
 } else {
-    $signatureUrl = "https://github.com/canonic2/canonic/releases/download/$product/v$version/$name.ml-dsa-65.sig"
+    Invoke-WebRequest -UseBasicParsing -Uri $signatureUrl -OutFile $signature
 }
-Invoke-WebRequest -UseBasicParsing -Uri $signatureUrl -OutFile $signature
 [IO.File]::WriteAllText($record, "canonic-release-v1`n$product`n$version`n$target`n$name`n$digest`n", [Text.Encoding]::ASCII)
 $openssl = Get-Command openssl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($openssl -and ((& $openssl.Source list -signature-algorithms) -match 'ML-DSA-65')) {
