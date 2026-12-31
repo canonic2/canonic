@@ -103,9 +103,15 @@ Colours are `#rrggbb`, `#rrggbbaa` or `transparent`.
 
 `file` is relative to the layered image's folder. `steps` are the
 [edit steps](agent-tools.md#inspect-and-edit-images) of `image_edit`, run on a
-copy of the image before it is placed; `mask` files resolve from the same
-folder. To put a person in front of the title, add the photo twice: once below
-the title, and once above it with a
+copy of the image before it is placed; the files that `mask` and `blend` steps
+name resolve from the same folder. Use them to
+[give one photo a look](agent-tools.md#give-a-photo-a-look), such as a duotone,
+blur or film grain, without changing the other layers. Steps run before the
+photo is scaled into its box, so start with a `resize` step to the box's size
+when a blur or grain should have an exact size on the canvas.
+
+To put a person in front of the title, add the photo twice: once below the
+title, and once above it with a
 [`cut_out` step](agent-tools.md#cut-out-a-subject).
 
 Without `width` and `height` the image has its own size, and with one of them
