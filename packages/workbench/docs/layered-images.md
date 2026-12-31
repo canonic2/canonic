@@ -104,7 +104,9 @@ Colours are `#rrggbb`, `#rrggbbaa` or `transparent`.
 `file` is relative to the layered image's folder. `steps` are the
 [edit steps](agent-tools.md#inspect-and-edit-images) of `image_edit`, run on a
 copy of the image before it is placed; `mask` files resolve from the same
-folder.
+folder. To put a person in front of the title, add the photo twice: once below
+the title, and once above it with a
+[`cut_out` step](agent-tools.md#cut-out-a-subject).
 
 Without `width` and `height` the image has its own size, and with one of them
 it keeps its ratio. With both, `fit` decides: `cover` fills the box and cuts
