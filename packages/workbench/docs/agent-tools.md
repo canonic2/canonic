@@ -409,6 +409,10 @@ paths are relative to the project; CLI paths to the working directory.
 `--steps` and `--outputs` also take `@file` for a JSON or YAML file, so a
 recipe can live beside its images.
 
+To build a picture from several photos, colours, text and shapes, write a
+[layered image](layered-images.md) and draw it with `image_compose` or
+`workbench image compose`. A revision changes one layer of the file.
+
 ## Change the canvas
 
 To read the user's drawings and notes, run:

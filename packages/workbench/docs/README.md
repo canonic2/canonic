@@ -19,6 +19,7 @@ share a screenshot with annotations and a prompt for a coding agent.
 - [Annotations and handoff](annotations-and-handoff.md) shows how to mark up a
   page and share the result with an agent.
 - [Docs](docs-pages.md) shows how to document components in Markdown with live examples.
+- [Layered images](layered-images.md) explains how to build covers and banners from photo, text and shape layers.
 - [Several spaces](spaces.md) explains how to add and switch between spaces.
 
 ## Previews
