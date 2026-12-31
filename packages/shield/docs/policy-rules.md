@@ -1128,8 +1128,15 @@ confirmation. For a YAML policy document, declare `structured-rules-v1`,
 and `trust-execution-v1`.
 
 When this rule applies, its Allow takes precedence over a generic pack Ask and
-covers the interpreter's code execution. A missing file, a link that resolves
-outside `tools/`, or unavailable environment evidence still requires review.
+covers the interpreter's code execution. The same applies to `sh`, `bash` and
+`zsh` when they run a checked script file. Shield blocks shell trust if it
+observes a nonempty `BASH_ENV` or `ENV` (for `sh`/`bash`) or `ZDOTDIR` (for
+`zsh` without `-f`/`--no-rcs`); add `environment: {unset_or_empty: [...]}` to
+the rule when you also want to require environment evidence when none was
+reported. `-c` scripts Shield can't read, `-s`, `-i`, `+` options, login or
+rc-file options, and scripts on standard input keep asking. A missing file, a
+link that resolves outside `tools/`, or unavailable environment evidence still
+requires review.
 
 In Bash and POSIX shells, the same rule can cover a direct literal invocation
 in a sequential or `&&` list, or as a stage of a `|` pipeline. For example,

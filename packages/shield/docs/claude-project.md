@@ -440,18 +440,22 @@ the agent revises the request or reports what it needed. The mode applies to
 that conversation only; your other sessions keep their prompts. The same page
 covers `allow-asks` and `allow-all` for a session you watch yourself.
 
-`node --check FILE` and `node -c FILE` are syntax checks, with an optional `--`
-before the single filename. This applies to bare `node`, `/bin/node` and
-`/usr/bin/node`; other executable paths follow ordinary command policy.
-When Node has no specific rule beyond a yielding Ask
+`node --check FILE`, `node -c FILE`, `sh -n FILE`, `bash -n FILE` and
+`zsh -n FILE` are syntax checks, with an optional `--` before the single
+filename (and safe parse flags such as `-v`, `-f`, `-o noexec`, Bash's
+`--norc`/`--noprofile`/`--posix`, or Zsh's `--no-exec`/`--no-rcs`). This
+applies to bare names and `/bin/*` or `/usr/bin/*`; other executable paths
+follow ordinary command policy.
+When the command has no specific rule beyond a yielding Ask
 fallback, Shield decides the check through file-read policy. An ordinary readable
-project source can therefore pass without an allowing mode or a Node permission
-pack. Explicit command Ask/Deny rules, outside-folder rules and protected files
-still apply. Extra runtime flags, stdin and multiple filenames retain ordinary
+project source can therefore pass without an allowing mode or a permission pack
+for Node or the shell. Explicit command Ask/Deny rules, outside-folder rules and
+protected files still apply. Other flags, stdin, multiple filenames and
+slashless shell filenames absent from the working directory retain ordinary
 command evaluation.
 When supplied environment metadata contains Node preload options in `NODE_OPTIONS`
-(`--require`/`-r`, `--import`, `--loader` or `--experimental-loader`), shell syntax
-checks also retain execution review because startup code can run.
+(`--require`/`-r`, `--import`, `--loader` or `--experimental-loader`), Node
+syntax checks retain execution review because startup code can run.
 
 Submitted relative paths use known request cwd. After a cwd change the analyzer
 cannot resolve, relative file redirections and supported destructive file operations

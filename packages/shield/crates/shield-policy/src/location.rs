@@ -22,6 +22,7 @@ pub use git::{noop_editor as git_noop_editor, restore_operands as git_restore_op
 mod inspect;
 mod node;
 mod policy_paths;
+mod shell_check;
 pub use policy_paths::EXCLUSION_CODES;
 pub(crate) use policy_paths::{Exclusion, ScopeEvidence};
 mod supabase;
@@ -504,6 +505,26 @@ pub fn node_check_file<'a>(executable: &str, arguments: &[&'a str]) -> Option<&'
     node::check_file(executable, arguments)
 }
 
+/// The single script file read by a supported POSIX/Bash/Zsh `-n` syntax check.
+#[must_use]
+pub fn shell_check_file<'a>(executable: &str, arguments: &[&'a str]) -> Option<&'a str> {
+    shell_check::check_file(executable, arguments)
+}
+
+/// As [`shell_check_file`], requiring a slashless filename to exist in `cwd`
+/// under stable filesystem observations so the shell cannot search `PATH`.
+#[must_use]
+pub fn shell_check_file_in_cwd<'a>(
+    executable: &str,
+    arguments: &[&'a str],
+    cwd: &Path,
+    stable: bool,
+) -> Option<&'a str> {
+    shell_check::check_file_in_cwd(executable, arguments, cwd, stable)
+}
+
+pub(crate) use shell_check::{is_shell_name, script_file as shell_script_file, stdin_path};
+
 /// Whether the submitted fixed text-filter syntax has only read effects.
 /// Every file a modeled text filter names, with whether it writes it, such as
 /// sed's in-place inputs and the files its script writes or reads.
@@ -559,18 +580,22 @@ pub(crate) use targets::{UnknownPattern, grep_unknown_patterns};
 /// Source paths of modeled operations that can both read and write files.
 #[must_use]
 pub fn mixed_read_paths(executable: &str, arguments: &[&str], cwd: &Path) -> Vec<(PathBuf, bool)> {
-    let arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_owned()).collect();
-    let targets = text::collect(executable, &arguments, cwd, false, false, false).or_else(|| {
+    let owned: Vec<_> = arguments.iter().map(|arg| (*arg).to_owned()).collect();
+    let targets = text::collect(executable, &owned, cwd, false, false, false).or_else(|| {
         let leaf = Path::new(executable).file_name()?.to_str()?;
         matches!(leaf, "cp" | "ln")
-            .then(|| targets::argv(executable, &arguments, cwd, false, false, false))
+            .then(|| targets::argv(executable, &owned, cwd, false, false, false))
     });
-    targets
+    let mut paths: Vec<_> = targets
         .into_iter()
         .flat_map(|targets| targets.items)
         .filter(|target| target.action == "read")
         .map(|target| (target.path, target.recursive))
-        .collect()
+        .collect();
+    if let Some(run) = shell_check::script_file(executable, arguments) {
+        paths.push((cwd.join(run.file), false));
+    }
+    paths
 }
 
 #[cfg(any(unix, windows))]

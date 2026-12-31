@@ -1194,3 +1194,247 @@ fn trusted_execution_is_shared_by_other_interpreters_and_separate_from_prefixes(
     rule["conditions"].as_object_mut().unwrap().remove("cwd");
     assert!(crate::policy::rules::document(&[rule]).is_err());
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies shell script trust across sh, bash, and zsh"
+)]
+fn trusted_execution_covers_shell_script_files() {
+    let temporary = assert_fs::TempDir::new().unwrap();
+    let project = temporary.path().join("project");
+    let scripts = project.join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("check.sh"), "echo ok\n").unwrap();
+    std::fs::write(scripts.join("secret.sh"), "echo secret\n").unwrap();
+    std::fs::write(project.join("+e"), "echo decoy\n").unwrap();
+    let outside_script = temporary.path().join("outside.sh");
+    std::fs::write(&outside_script, "echo outside\n").unwrap();
+    let cwd = project.to_str().unwrap();
+    let grammar = json!({
+        "kind":"options",
+        "prefix":[],
+        "flags":[],
+        "values":[],
+        "parse":"stop_at_operand",
+        "operands":{"match":{"regex":"(?s)[^-].*|-.+"},"min":1,"max":256}
+    });
+    let shell_rule = json!({
+        "id":"shell-script",
+        "decision":"allow",
+        "trust_execution":true,
+        "conditions":{
+            "domain":"argv",
+            "executable":{"one_of":["sh","bash","zsh"]},
+            "cwd":{"within":{"root":"write"}},
+            "arguments":grammar,
+            "environment":{"unset_or_empty":["BASH_ENV","ENV"]},
+            "argument_paths":{
+                "grammar":grammar,
+                "operand_indices":[0],
+                "operands":{"kind":"file","path":{"within":{"root":"write"}}}
+            }
+        }
+    });
+    let flagged_shell = json!({
+        "id":"bash-strict-script",
+        "decision":"allow",
+        "trust_execution":true,
+        "conditions":{
+            "domain":"argv",
+            "executable":"bash",
+            "cwd":{"within":{"root":"project"}},
+            "arguments":{"kind":"exact","values":["-eo","pipefail","scripts/check.sh"]},
+            "environment":{"unset_or_empty":["BASH_ENV","ENV"]}
+        }
+    });
+    let head_rule = argv_rule("head", "allow", "head", &[]);
+    let output_rule = json!({"id":"output","decision":"allow","conditions":{"domain":"file","action":"write"},
+        "requirements":{"destination":{"within":{"root":"project"}}},"on_unmet":{"decision":"ask"}});
+    let echo_rule = json!({"id":"echo","decision":"allow","conditions":{
+        "domain":"argv","executable":"echo","arguments":{"kind":"any"}}});
+    let rules = crate::policy::rules::document(&[
+        shell_rule,
+        flagged_shell,
+        head_rule,
+        output_rule,
+        echo_rule,
+    ])
+    .unwrap()
+    .to_string();
+    let config = "schema_version: 1\npacks: []\nrules: rules.yml\naccess_paths:\n  deny_read:\n    - scripts/secret.sh\n";
+    let snapshot = Candidate::from_yaml(config)
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let clean_env = BTreeMap::new();
+    let mut bash_env = BTreeMap::new();
+    bash_env.insert("BASH_ENV".into(), "/tmp/hook.sh".into());
+    let mut posix_env = BTreeMap::new();
+    posix_env.insert("ENV".into(), "/tmp/hook.sh".into());
+
+    for dialect in ["posix", "bash"] {
+        for source in [
+            "sh scripts/check.sh",
+            "bash scripts/check.sh",
+            "zsh ./scripts/check.sh",
+            "bash scripts/check.sh --flag value",
+            "bash -eo pipefail scripts/check.sh",
+            "bash scripts/check.sh | head",
+            "head | sh scripts/check.sh",
+        ] {
+            let (value, detail) = explain(&evaluator, cwd, dialect, source, Some(&clean_env));
+            assert_eq!(value["decision"], "allow", "{dialect} {source}: {detail}");
+        }
+        // A read-excluded script is denied even when the trust rule matches.
+        let (excluded, detail) = explain(
+            &evaluator,
+            cwd,
+            dialect,
+            "bash scripts/secret.sh",
+            Some(&clean_env),
+        );
+        assert_eq!(excluded["decision"], "deny", "{dialect}: {detail}");
+        // `+e` must not bypass operand_indices: [0] to execute an outside script.
+        let decoy = format!("bash +e '{}'", outside_script.display());
+        let (decoy_result, detail) = explain(&evaluator, cwd, dialect, &decoy, Some(&clean_env));
+        assert_eq!(
+            decoy_result["decision"], "ask",
+            "{dialect} {decoy}: {detail}"
+        );
+        for (env, label) in [
+            (None, "unreported"),
+            (Some(&bash_env), "BASH_ENV"),
+            (Some(&posix_env), "ENV"),
+        ] {
+            let (value, detail) = explain(&evaluator, cwd, dialect, "bash scripts/check.sh", env);
+            assert_eq!(value["decision"], "ask", "{dialect} {label}: {detail}");
+        }
+        let (disjoint, detail) = explain(
+            &evaluator,
+            cwd,
+            dialect,
+            "echo x > out.txt && bash scripts/check.sh",
+            Some(&clean_env),
+        );
+        assert_eq!(disjoint["decision"], "ask", "{dialect}: {detail}");
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies non-file shell forms and startup env vars remain asking"
+)]
+fn trusted_execution_keeps_non_file_shell_forms_and_startup_env_asking() {
+    let temporary = assert_fs::TempDir::new().unwrap();
+    let project = temporary.path().join("project");
+    std::fs::create_dir_all(project.join("scripts")).unwrap();
+    std::fs::write(project.join("scripts/check.sh"), "echo ok\n").unwrap();
+    std::fs::write(project.join("+e"), "echo plus\n").unwrap();
+    let cwd = project.to_str().unwrap();
+    let shells = json!({"one_of":["sh","bash","zsh"]});
+    let trusted_rule = |id: &str, executable: Value, arguments: Value| {
+        json!({
+            "id":id,
+            "decision":"allow",
+            "trust_execution":true,
+            "conditions":{
+                "domain":"argv",
+                "executable":executable,
+                "cwd":{"within":{"root":"project"}},
+                "arguments":arguments
+            }
+        })
+    };
+    let rules = crate::policy::rules::document(&[
+        trusted_rule(
+            "shell-script",
+            shells.clone(),
+            json!({"kind":"options","prefix":["scripts/check.sh"],"flags":[],"values":[],"operands":false}),
+        ),
+        trusted_rule(
+            "zsh-no-rcs",
+            json!("zsh"),
+            json!({"kind":"exact","values":["-f","scripts/check.sh"]}),
+        ),
+        trusted_rule(
+            "bash-plus-file",
+            json!("bash"),
+            json!({"kind":"exact","values":["--","+e"]}),
+        ),
+        trusted_rule(
+            "shell-stdin",
+            shells.clone(),
+            json!({"kind":"exact","values":["-s"]}),
+        ),
+        trusted_rule(
+            "shell-interactive",
+            shells.clone(),
+            json!({"kind":"exact","values":["-i","scripts/check.sh"]}),
+        ),
+        trusted_rule("shell-dash", shells, json!({"kind":"exact","values":["-"]})),
+        trusted_rule(
+            "zsh-inline",
+            json!("zsh"),
+            json!({"kind":"exact","values":["-c","$foo"]}),
+        ),
+    ])
+    .unwrap()
+    .to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let clean_env = BTreeMap::new();
+    let mut bash_env = BTreeMap::new();
+    bash_env.insert("BASH_ENV".into(), "/tmp/hook.sh".into());
+    let mut posix_env = BTreeMap::new();
+    posix_env.insert("ENV".into(), "/tmp/hook.sh".into());
+    let mut zdotdir_env = BTreeMap::new();
+    zdotdir_env.insert("ZDOTDIR".into(), "/tmp/zdotdir".into());
+
+    for source in ["bash scripts/check.sh", "bash -- +e"] {
+        let (value, detail) = explain(&evaluator, cwd, "bash", source, Some(&clean_env));
+        assert_eq!(value["decision"], "allow", "{source}: {detail}");
+    }
+    // Even without an environment predicate on the rule, observed startup variables
+    // block shell trust and explain which variable caused the Ask.
+    for (source, env, expected_var) in [
+        ("bash scripts/check.sh", &bash_env, "BASH_ENV"),
+        ("bash scripts/check.sh", &posix_env, "ENV"),
+        ("zsh scripts/check.sh", &zdotdir_env, "ZDOTDIR"),
+    ] {
+        let (value, detail) = explain(&evaluator, cwd, "bash", source, Some(env));
+        assert_eq!(
+            value["decision"], "ask",
+            "{source} {expected_var}: {detail}"
+        );
+        assert!(
+            detail.contains(&format!("`{expected_var}`")),
+            "{source} {expected_var}: {detail}"
+        );
+    }
+    // `zsh -f` disables `.zshenv`, so ZDOTDIR does not block it.
+    let (zsh_f, detail) = explain(
+        &evaluator,
+        cwd,
+        "bash",
+        "zsh -f scripts/check.sh",
+        Some(&zdotdir_env),
+    );
+    assert_eq!(zsh_f["decision"], "allow", "zsh -f: {detail}");
+    for source in [
+        "bash -s",
+        "sh -s",
+        "bash -i scripts/check.sh",
+        "sh -",
+        "zsh -c '$foo'",
+        "BASH_ENV=/tmp/hook.sh bash scripts/check.sh",
+    ] {
+        let (value, detail) = explain(&evaluator, cwd, "bash", source, Some(&clean_env));
+        assert_eq!(value["decision"], "ask", "{source}: {detail}");
+    }
+}

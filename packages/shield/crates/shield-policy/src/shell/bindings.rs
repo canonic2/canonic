@@ -158,6 +158,15 @@ pub(super) fn script_interpreter(name: &str) -> bool {
         })
 }
 
+/// Whether `executable` and `arguments` run code that may import or source
+/// other files written earlier in the same request.
+pub(super) fn loads_files(executable: &str, arguments: &[&str]) -> bool {
+    let name = executable.rsplit('/').next().unwrap_or_default();
+    script_interpreter(name)
+        || (crate::location::is_shell_name(name)
+            && crate::location::shell_check_file(executable, arguments).is_none())
+}
+
 pub(super) fn printf_mutates(words: &[String]) -> bool {
     words.first().is_some_and(|name| name == "printf")
         && (words.get(1).is_some_and(|arg| arg.starts_with("-v"))

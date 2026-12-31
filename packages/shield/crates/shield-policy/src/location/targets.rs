@@ -129,11 +129,19 @@ pub(super) fn argv(
     stable: bool,
     absences_hold: bool,
 ) -> Targets {
-    if let Some(file) = super::node_check_file(
-        executable,
-        &arguments.iter().map(String::as_str).collect::<Vec<_>>(),
-    ) {
+    let arg_refs: Vec<_> = arguments.iter().map(String::as_str).collect();
+    if let Some(file) = super::node_check_file(executable, &arg_refs)
+        .or_else(|| super::shell_check_file_in_cwd(executable, &arg_refs, cwd, stable))
+    {
         return resources("read", &[file.into()], None, false, false, false, cwd);
+    }
+    if let Some(run) = super::shell_script_file(executable, &arg_refs) {
+        // Keep the overall execution footprint incomplete so project-read
+        // scope never grants execution, while still exposing the script file
+        // to `deny_read` exclusions.
+        let mut targets = resources("read", &[run.file.into()], None, false, false, false, cwd);
+        targets.complete = false;
+        return targets;
     }
     if let Some(targets) =
         super::text::collect(executable, arguments, cwd, alone, stable, absences_hold)

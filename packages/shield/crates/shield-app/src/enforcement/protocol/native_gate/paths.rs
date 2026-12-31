@@ -428,6 +428,11 @@ fn access(request: &Value, gate_context: Option<(&Path, &Path)>) -> Access {
         "node" if crate::location::node_check_file(executable, &arguments).is_some() => {
             Access::Read
         }
+        "sh" | "bash" | "zsh"
+            if crate::location::shell_check_file(executable, &arguments).is_some() =>
+        {
+            Access::Read
+        }
         // These print their operands or a transformation of them, never files.
         "echo" | "printf" | "dirname" | "basename" => Access::Output,
         "rg" if crate::location::rg_lists_names(&arguments) => Access::Listing,
@@ -1277,6 +1282,7 @@ fn inspect_recorded(
                 .keys()
                 .all(|key| ["executable", "arguments", "cwd", "project"].contains(&key.as_str()))
                 && let Some(finding) = touch_request(value, cwd, cwd_known, guard)
+                    .or_else(|| shell_syntax_check_request(value, cwd, cwd_known, guard))
             {
                 return finding;
             }
@@ -1330,6 +1336,11 @@ fn inspect_recorded(
                                     && let Some((executable, arguments)) = words.split_first()
                                     && let Some(finding) =
                                         touch_paths(executable, arguments, cwd, cwd_known, guard)
+                                            .or_else(|| {
+                                                shell_syntax_check_paths(
+                                                    executable, arguments, cwd, cwd_known, guard,
+                                                )
+                                            })
                                 {
                                     return finding;
                                 }
@@ -1391,6 +1402,41 @@ fn checked_environment_paths(operation: &Value, cwd: &Path, guard: Guard<'_>) ->
             })
             .map(|path| inspect_path(path, cwd, guard, Access::Write)),
     )
+}
+
+fn shell_syntax_check_request(
+    request: &Value,
+    cwd: &Path,
+    cwd_known: bool,
+    guard: Guard<'_>,
+) -> Option<Finding> {
+    let executable = request["executable"].as_str()?;
+    let arguments: Option<Vec<_>> = request["arguments"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect();
+    shell_syntax_check_paths(executable, &arguments?, cwd, cwd_known, guard)
+}
+
+fn shell_syntax_check_paths(
+    executable: &str,
+    arguments: &[&str],
+    cwd: &Path,
+    cwd_known: bool,
+    guard: Guard<'_>,
+) -> Option<Finding> {
+    let file = crate::location::shell_check_file_in_cwd(executable, arguments, cwd, cwd_known)?;
+    if !cwd_known && !Path::new(file).is_absolute() {
+        return Some((Protection::Blocked, None));
+    }
+    Some(strictest(
+        [
+            inspect_path(executable, cwd, guard, Access::Write),
+            inspect_path(file, cwd, guard, Access::Read),
+        ]
+        .into_iter(),
+    ))
 }
 
 fn touch_request(

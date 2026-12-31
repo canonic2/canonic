@@ -1086,17 +1086,6 @@ fn trust_gap_reason(
     if !operation.interpreter_needs_review() || !evaluation.allows_trusted_execution() {
         return None;
     }
-    let (cause, alternative) = match (gaps.trust.map(trusted_form), gaps.environment) {
-        (Some((form, alternative)), _) => (
-            format!("Shield applies execution trust only to {form}"),
-            alternative,
-        ),
-        (None, Some(EnvironmentGap::Changed)) => (
-            format!("{environment_changed}, so execution trust does not apply"),
-            keep_environment,
-        ),
-        _ => return None,
-    };
     let subject = if separate_interpreter {
         "is allowed on its own under this policy".into()
     } else {
@@ -1108,6 +1097,26 @@ fn trust_gap_reason(
             "matches rule `{}`, which trusts the code it runs",
             rule.rule_id
         )
+    };
+    if let Some(variable) = gaps.shell_startup_env {
+        return Some((
+            3,
+            format!("{subject}, but `{variable}` is set, so the shell may run other code first"),
+            vec![format!(
+                "Unset `{variable}` before running this command, or request one-time approval."
+            )],
+        ));
+    }
+    let (cause, alternative) = match (gaps.trust.map(trusted_form), gaps.environment) {
+        (Some((form, alternative)), _) => (
+            format!("Shield applies execution trust only to {form}"),
+            alternative,
+        ),
+        (None, Some(EnvironmentGap::Changed)) => (
+            format!("{environment_changed}, so execution trust does not apply"),
+            keep_environment,
+        ),
+        _ => return None,
     };
     Some((
         3,
