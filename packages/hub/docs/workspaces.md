@@ -195,8 +195,10 @@ requires Shield, new Claude launches wait for verified enforcement. Shield repor
 own readiness even when Hub still has integrations to review.
 
 Hub registers existing Git checkouts or non-Git directories and retains private
-workspace data across CLI exit and manager restart. Attachment does not read the
-project configuration, run tools or change tracked files. [Managed Git worktrees](checkouts.md)
+workspace data across CLI exit and manager restart. Attachment runs no checkout
+hooks and copies no files from the project. In a Git worktree of a project that
+uses Shield, it also [sets up Shield](#shield-in-an-attached-worktree).
+[Managed Git worktrees](checkouts.md)
 use the same manager and operation contracts. [Process services](processes.md)
 adds explicit startup, stop and logs on macOS.
 
@@ -249,6 +251,31 @@ project. Each directory binds to at most one workspace. Hub finds a workspace
 directory at the path it recorded; if the directory is no longer there, Hub
 reports it as missing until you move it back or attach it again
 ([moving and copying projects](#moved-and-copied-projects)).
+
+### Shield in an attached worktree
+
+On macOS and Linux, when you attach a Git worktree of a project that uses Shield,
+Hub sets up Shield there, so agents can start in it as in a workspace Hub created:
+
+```sh
+git worktree add -b feature ../acme-feature
+hub workspace attach feature ../acme-feature
+```
+
+Hub adds the Shield integration you approved for new workspaces with `hub setup`
+at the project root, then runs [Shield's setup](agent-configuration.md#shield-setup)
+in the worktree. It adds none of the project's other integrations; run `hub setup`
+in the worktree for those.
+
+Hub skips this setup when the worktree has a Hub setup of its own, or when adding
+the integration would change an existing agent file. Shield leaves changes that
+need your review to you. The worktree is attached in every case. If Shield isn't
+working there yet, the result names the command to run next.
+
+Other folders you attach get no setup: plain folders, worktrees of another
+repository, and Gate worktrees attached without `--provider gate`. Attaching a
+moved worktree again only updates its saved path. Removing the workspace leaves
+the Shield files in the worktree.
 
 ### Follow a moved directory
 

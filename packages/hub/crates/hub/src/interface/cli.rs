@@ -312,7 +312,7 @@ pub enum WorkspaceCommand {
         #[arg(long)]
         no_wait: bool,
     },
-    /// Register a user-owned directory and, when needed, the project root; run no configured target.
+    /// Register a user-owned directory and, when needed, the project root; run no configured target. Sets up Shield in a Git worktree of a project that uses it.
     Attach {
         #[command(flatten)]
         initial: crate::features::task::initial::Initial,

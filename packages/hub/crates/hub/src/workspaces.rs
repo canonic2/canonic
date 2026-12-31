@@ -1166,7 +1166,7 @@ pub(crate) fn command_waiting(
             }
         }
     }
-    observe_shield(&cli.command, &mut result);
+    observe_shield(&root, &cli.command, &mut result);
     storage::assessment::decorate(&root, &mut result)?;
     Ok(result)
 }
@@ -1175,18 +1175,36 @@ pub(crate) fn command_waiting(
 /// finished creation and to the operation that a waiting caller follows
 /// instead, beside Hub's own agent setup. Shield is asked live, once, so the
 /// readiness follows Shield's setup when a person completes it.
-fn observe_shield(command: &crate::interface::cli::Command, result: &mut serde_json::Value) {
+fn observe_shield(
+    root: &Path,
+    command: &crate::interface::cli::Command,
+    result: &mut serde_json::Value,
+) {
     use crate::interface::cli::{Command, OperationCommand};
+    // Attachment runs Shield's setup only in a worktree of the project, so it
+    // asks Shield nothing about any other folder; `hub setup` registers its
+    // folder this way and reports Shield's setup itself.
+    if matches!(
+        command,
+        Command::Workspace {
+            command: WorkspaceCommand::Attach { .. }
+        }
+    ) && !result["workspace"]["checkout"]["path"]
+        .as_str()
+        .is_some_and(|checkout| {
+            checkouts::listed_attached(project::root_of(root), Path::new(checkout))
+        })
+    {
+        return;
+    }
     let view = match command {
         Command::Workspace {
             command: WorkspaceCommand::Show { .. },
         } => result,
-        // Attachment runs no Shield setup (an attached folder is the user's
-        // own), so it asks Shield nothing; `hub setup` registers its folder
-        // this way and reports Shield's setup itself.
         Command::Workspace {
             command:
                 WorkspaceCommand::Create { no_wait: false, .. }
+                | WorkspaceCommand::Attach { no_wait: false, .. }
                 | WorkspaceCommand::Prepare { no_wait: false, .. },
         }
         | Command::Operation {

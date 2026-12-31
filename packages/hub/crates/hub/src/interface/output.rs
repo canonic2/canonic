@@ -695,14 +695,7 @@ fn operation(command: &Command, data: &Value, style: Style) -> (String, u8) {
                 verb(command, data)
             );
             root_workspace(&mut out, data);
-            if matches!(
-                command,
-                Command::Workspace {
-                    command: WorkspaceCommand::Create { .. }
-                }
-            ) {
-                creation_details(&mut out, workspace, style);
-            }
+            registration_details(&mut out, command, data, style);
             left_behind(&mut out, data, style);
             0
         }
@@ -809,6 +802,22 @@ fn left_behind(out: &mut String, data: &Value, style: Style) {
                 ),
             ),
         );
+    }
+}
+
+/// What a finished creation or attachment adds to its outcome.
+fn registration_details(out: &mut String, command: &Command, data: &Value, style: Style) {
+    let Command::Workspace { command } = command else {
+        return;
+    };
+    match command {
+        WorkspaceCommand::Create { .. } => creation_details(out, &data["workspace"], style),
+        WorkspaceCommand::Attach { .. } => {
+            if let Some(step) = crate::checkout::preparation::view::shield_step(data) {
+                let _ = writeln!(out, "{step}");
+            }
+        }
+        _ => {}
     }
 }
 

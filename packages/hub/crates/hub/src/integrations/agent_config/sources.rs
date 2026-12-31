@@ -227,12 +227,6 @@ impl Snapshot {
 /// has, such as one committed to it, is kept; publication receipts and
 /// journals are never copied. Returns the copied paths.
 fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathBuf>, SeedError> {
-    let checkout = destination.path.as_path();
-    let from = |relative: &Path| {
-        destination
-            .local()
-            .join(relative.strip_prefix(project.local()).unwrap_or(relative))
-    };
     let mut files = vec![project.local_config()];
     files.extend(
         folder(project, Layer::Local, &mut 0)
@@ -242,27 +236,49 @@ fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathBuf>, SeedEr
     );
     let mut copied = Vec::new();
     for relative in files {
-        let Some(source) =
-            read_private(&project.path, &relative).map_err(SeedError::ProjectSource)?
-        else {
-            continue;
-        };
-        let relative = from(&relative);
-        let target = mcp_project::checked(checkout, &relative).map_err(|error| {
-            SeedError::Copy(Error::invalid(name(&relative), "", format!("{error:#}")))
-        })?;
-        if target.symlink_metadata().is_ok() {
-            continue;
-        }
-        mcp_project::prepare_private(checkout, &destination.local())
-            .and_then(|()| mcp_project::publish(checkout, &relative, &source.bytes, false))
-            .map_err(|error| {
-                SeedError::Copy(Error::invalid(name(&relative), "", format!("{error:#}")))
-            })?;
-        copied.push(relative);
+        copied.extend(copy_private(project, destination, &relative)?);
     }
     copied.extend(super::catalog::seed(project, destination));
     Ok(copied)
+}
+
+/// Copies the project's private definition of the server `id` alone, if it has
+/// one, keeping a definition the checkout already has.
+pub(crate) fn seed_definition(
+    project: &Root,
+    destination: &Root,
+    id: &str,
+) -> Result<(), SeedError> {
+    copy_private(project, destination, &project.definition(Layer::Local, id)).map(drop)
+}
+
+/// Copies `relative`, a file of the project's private layer, into the
+/// checkout's. Returns the path it wrote: none when the project has no such
+/// file or the checkout has its own.
+fn copy_private(
+    project: &Root,
+    destination: &Root,
+    relative: &Path,
+) -> Result<Option<PathBuf>, SeedError> {
+    let checkout = destination.path.as_path();
+    let Some(source) = read_private(&project.path, relative).map_err(SeedError::ProjectSource)?
+    else {
+        return Ok(None);
+    };
+    let relative = destination
+        .local()
+        .join(relative.strip_prefix(project.local()).unwrap_or(relative));
+    let failed = |error: anyhow::Error| {
+        SeedError::Copy(Error::invalid(name(&relative), "", format!("{error:#}")))
+    };
+    let target = mcp_project::checked(checkout, &relative).map_err(failed)?;
+    if target.symlink_metadata().is_ok() {
+        return Ok(None);
+    }
+    mcp_project::prepare_private(checkout, &destination.local())
+        .and_then(|()| mcp_project::publish(checkout, &relative, &source.bytes, false))
+        .map_err(failed)?;
+    Ok(Some(relative))
 }
 
 /// Seeds a checkout Hub just created: from the project's selected source tree

@@ -7076,7 +7076,77 @@ fn create_checkout(project: &Project, checkout: &Project) -> Option<checkout::Ou
 fn create_checkout_setup(project: &Project, checkout: &Project) -> Option<checkout::Setup> {
     let (project, checkout_root) = (project.root().path, checkout.root().path);
     crate::integrations::agent_config::sources::seed_checkout(&project, &checkout_root).unwrap();
-    checkout::configure_with(&project, &checkout_root, || Ok(checkout.environment()))
+    checkout::configure_with(&project, &checkout_root, checkout::Coverage::Full, || {
+        Ok(checkout.environment())
+    })
+}
+
+/// An attached worktree gets the Shield integration the project approved, not
+/// the project's other servers, and only where that changes no existing file.
+#[test]
+fn an_attached_worktree_receives_only_the_approved_shield_integration() {
+    const SHIELD: (&str, &str) = (
+        ".hub/mcp/shield.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - agents: [claude]\n    events: [pre_tool_use]\n    command: '{command} hook --agent {agent}'\n",
+    );
+    // Shield's setup pins its executable in the private layer, which Git
+    // doesn't carry into a worktree.
+    const PIN: (&str, &str) = (
+        ".hub/local/mcp/shield.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: /opt/acme/shield, args: [mcp, serve]}\n",
+    );
+    let sources = [CONFIG, GUARD, SHIELD];
+    let project = Project::new(&[CONFIG, GUARD, SHIELD, PIN]).choosing(&["claude"]);
+    let configure = |worktree: &Project| {
+        checkout::configure_with(
+            &project.root().path,
+            &worktree.root().path,
+            checkout::Coverage::Shield,
+            || Ok(worktree.environment()),
+        )
+        .unwrap()
+        .outcome
+    };
+
+    // A project that approved nothing for new workspaces shares nothing.
+    setup_root(&project, false);
+    let worktree = Project::new(&sources);
+    assert_eq!(
+        configure(&worktree),
+        checkout::Outcome::ProjectReviewRequired
+    );
+    assert!(!worktree.root().path.join(".mcp.json").exists());
+
+    setup_root(&project, true);
+    assert_eq!(configure(&worktree), checkout::Outcome::Configured);
+    let servers = worktree.json(".mcp.json")["mcpServers"].clone();
+    assert_eq!(
+        servers.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["shield"]
+    );
+    assert!(
+        worktree
+            .read(CLAUDE_LOCAL)
+            .contains("'/opt/acme/shield' hook --agent claude")
+    );
+
+    // Its own setup is now recorded, so attaching it again changes nothing.
+    fs::remove_file(worktree.root().path.join(".mcp.json")).unwrap();
+    assert_eq!(
+        configure(&worktree),
+        checkout::Outcome::CheckoutReviewRequired
+    );
+    assert!(!worktree.root().path.join(".mcp.json").exists());
+
+    // A native file the user already has there is never edited.
+    let edited = Project::new(&sources);
+    edited.edit(CLAUDE_LOCAL, r#"{"model":"opus"}"#);
+    assert_eq!(
+        configure(&edited),
+        checkout::Outcome::CheckoutReviewRequired
+    );
+    assert_eq!(edited.read(CLAUDE_LOCAL), r#"{"model":"opus"}"#);
+    assert!(!edited.root().path.join(".mcp.json").exists());
 }
 
 #[cfg(target_os = "macos")]

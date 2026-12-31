@@ -337,14 +337,18 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
         )
         .expect("writing to a string");
     }
-    let shield = value.get("shield").unwrap_or(&value["workspace"]["shield"]);
-    if let (Some(message), Some(command)) = (
-        shield["message"].as_str(),
-        shield["next_action"]["command"].as_str(),
-    ) {
-        write!(text, "\n{message}. Next: `{command}`").expect("writing to a string");
+    if let Some(step) = shield_step(value) {
+        write!(text, "\n{step}").expect("writing to a string");
     }
     Some(text)
+}
+
+/// Shield's message and command for the checkout, unless nothing is left to do.
+pub(crate) fn shield_step(value: &Value) -> Option<String> {
+    let shield = value.get("shield").unwrap_or(&value["workspace"]["shield"]);
+    let message = shield["message"].as_str()?;
+    let command = shield["next_action"]["command"].as_str()?;
+    Some(format!("{message}. Next: `{command}`"))
 }
 
 /// What a new checkout still lacks, for the result of the request that made it.

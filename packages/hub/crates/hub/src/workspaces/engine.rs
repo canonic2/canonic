@@ -1553,7 +1553,7 @@ impl Engine {
             super::project::link(&workspace.checkout.path, &project, &root_id, &workspace.id)?;
             // A checkout Hub created starts with the project's private agent
             // configuration, as a copied folder would; attached folders are
-            // the user's own and are left as they are.
+            // the user's own and get at most Shield's setup, below.
             if managed {
                 use crate::integrations::agent_config::{directory_access, publication::checkout};
 
@@ -1591,6 +1591,11 @@ impl Engine {
                     op.phase != Phase::Accepted
                 },
         )?;
+        // Last, so recovery of an attachment interrupted here finds its
+        // provisioned workspace.
+        if !managed && let Some(project) = project_root {
+            shield_attached_worktree(&root, project, &workspace);
+        }
         self.finish_registration(operation, generation, Some(receipt), agent_setup)
     }
 
@@ -2596,6 +2601,25 @@ fn data_verified(workspace: &Workspace, data_path: &Path) -> Option<bool> {
                 binding.path == data_path.join(name) && storage::verify(binding).is_ok()
             })
     })
+}
+
+/// Sets up Shield in the attached `workspace` when it is a linked worktree of
+/// `project`, whose state folder is `root`. Attaching succeeds whatever comes
+/// of it: Shield's readiness reports a step that remains.
+fn shield_attached_worktree(root: &Path, project: &Path, workspace: &Workspace) {
+    use crate::integrations::{
+        agent_config::{directory_access, publication::checkout},
+        shield,
+    };
+
+    let path = &workspace.checkout.path;
+    if shield::detected(path)
+        && super::checkouts::is_attached_worktree(root, workspace)
+        && checkout::configure_shield(project, path)
+        && shield::setup_unreported(path)
+    {
+        directory_access::record_handover(project, path);
+    }
 }
 
 pub(crate) fn provision(

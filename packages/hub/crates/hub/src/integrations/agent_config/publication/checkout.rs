@@ -271,8 +271,27 @@ pub(crate) fn setup_action(path: &Path) -> serde_json::Value {
         "command":format!("hub --project {quoted} setup")})
 }
 
+/// How much of what the project approved for new workspaces a checkout gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Coverage {
+    /// Everything, in a checkout Hub created.
+    Full,
+    /// Shield's integration alone, in a worktree its user attached.
+    Shield,
+}
+
 pub(crate) fn configure(project: &Path, checkout: &Path) -> Option<Setup> {
-    configure_with(project, checkout, Environment::native)
+    configure_with(project, checkout, Coverage::Full, Environment::native)
+}
+
+/// Publishes the project's approved Shield integration, and nothing else, in
+/// `checkout`, a worktree its user attached. One with its own recorded setup,
+/// or where publishing would change an existing agent file, gets none. Returns
+/// whether Shield's own setup can follow: the integration is in place, or the
+/// project publishes no agent configuration through Hub.
+pub(crate) fn configure_shield(project: &Path, checkout: &Path) -> bool {
+    configure_with(project, checkout, Coverage::Shield, Environment::native)
+        .is_none_or(|setup| setup.outcome == Outcome::Configured)
 }
 
 /// Seed the private sources before checkout hooks. A source refusal withholds
@@ -306,9 +325,15 @@ pub(crate) fn seed(project: &Path, checkout: &Path) -> Result<Option<Setup>> {
     }
     match sources::seed_checkout(project, checkout) {
         Ok(_) => Ok(None),
-        Err(SeedError::ProjectSource(error)) => source_failure(error, SourceScope::Project),
-        Err(SeedError::CheckoutSource(error)) => source_failure(error, SourceScope::Checkout),
-        Err(SeedError::Copy(error)) => Err(error),
+        Err(error) => seed_failure(error),
+    }
+}
+
+fn seed_failure(error: SeedError) -> Result<Option<Setup>> {
+    match error {
+        SeedError::ProjectSource(error) => source_failure(error, SourceScope::Project),
+        SeedError::CheckoutSource(error) => source_failure(error, SourceScope::Checkout),
+        SeedError::Copy(error) => Err(error),
     }
 }
 
@@ -316,9 +341,11 @@ pub(crate) fn seed(project: &Path, checkout: &Path) -> Result<Option<Setup>> {
 pub(super) fn configure_with(
     project: &Path,
     checkout: &Path,
+    coverage: Coverage,
     environment: impl FnOnce() -> Result<Environment>,
 ) -> Option<Setup> {
-    publish(project, checkout, environment).unwrap_or(Some(Outcome::PublicationFailed.into()))
+    publish(project, checkout, coverage, environment)
+        .unwrap_or(Some(Outcome::PublicationFailed.into()))
 }
 
 /// What setup can repair when an agent of `kind` starts in `checkout`, from
@@ -422,6 +449,7 @@ fn observe_publication(path: &Path, recorded: Option<Outcome>) -> Result<Option<
 fn publish(
     project: &Path,
     checkout: &Path,
+    coverage: Coverage,
     environment: impl FnOnce() -> Result<Environment>,
 ) -> Result<Option<Setup>> {
     let withheld = |reason: Reason| Ok(Some(reason.into()));
@@ -450,6 +478,16 @@ fn publish(
         Ok(None) => return withheld(Reason::NotProjectRoot),
         Err(error) => return source_failure(error, SourceScope::Checkout),
     };
+    if coverage == Coverage::Shield {
+        if state::receipts(&checkout)?.0.is_some() {
+            return withheld(Reason::CheckoutChoices);
+        }
+        // The project approved the executable its private definition pins,
+        // which a fresh worktree lacks. Creation copies the whole private layer.
+        if let Err(error) = sources::seed_definition(&project, &checkout, SHIELD_SERVER) {
+            return seed_failure(error);
+        }
+    }
     let effective = match resolve_sources(&checkout, &approved.agents) {
         Ok(effective) => effective,
         Err(error) => return source_failure(error, SourceScope::Checkout),
@@ -474,7 +512,44 @@ fn publish(
                 owned.entries.retain(|_, receipt| !receipt.preexisting);
                 owned
             });
-    publish_approved(&project, &effective, authorized, &environment).map(Some)
+    match coverage {
+        Coverage::Full => publish_approved(&project, &effective, authorized, &environment),
+        Coverage::Shield => publish_shield(&project, &effective, &authorized, &environment),
+    }
+    .map(Some)
+}
+
+fn publish_shield(
+    project: &Root,
+    effective: &resolve::Effective,
+    approved: &state::Receipts,
+    environment: &Environment,
+) -> Result<Setup> {
+    let scopes: &[&[&str]] = &[&[SHIELD_SERVER]];
+    let Some((plan, scope)) =
+        workspace_integrations(project, effective, approved, environment, scopes)
+    else {
+        return Ok(Outcome::CheckoutReviewRequired.into());
+    };
+    // Creation may add entries beside others in a file; this folder is the
+    // user's, so a file that already exists there is never edited.
+    let edited = plan.effects.iter().find(|effect| {
+        plan.documents
+            .get(&effect.destination)
+            .is_some_and(|document| document.before.is_some())
+    });
+    if let Some(effect) = edited {
+        let path = effect.destination.clone();
+        return Ok(Reason::ReplacesFile { path }.into());
+    }
+    accept(
+        project,
+        &effective.snapshot.root,
+        plan,
+        &scope,
+        environment,
+        Outcome::Configured.into(),
+    )
 }
 
 fn publish_approved(
@@ -530,8 +605,9 @@ fn publish_approved(
         Ok(plan) => (plan, Outcome::Configured.into()),
         Err(reason) if recorded => return Ok(reason.into()),
         Err(reason) => {
+            let scopes: &[&[&str]] = &[&["hub", SHIELD_SERVER], &["hub"], &[SHIELD_SERVER]];
             let Some((plan, scope)) =
-                workspace_integrations(project, effective, &authorized, environment)
+                workspace_integrations(project, effective, &authorized, environment, scopes)
             else {
                 return Ok(reason.into());
             };
@@ -539,24 +615,38 @@ fn publish_approved(
             (plan, reason.into())
         }
     };
+    accept(project, checkout, plan, &authorized, environment, status)
+}
+
+/// Applies `plan`, which `approved` covers, and reports `status` unless the
+/// project paused one of its grants meanwhile.
+fn accept(
+    project: &Root,
+    checkout: &Root,
+    plan: super::Plan,
+    approved: &state::Receipts,
+    environment: &Environment,
+    status: Setup,
+) -> Result<Setup> {
     let published = plan.receipts_after.clone();
     plan.apply(environment)?;
-    if follow_pause(project, &authorized, checkout, &published)? {
+    if follow_pause(project, approved, checkout, &published)? {
         return Ok(Reason::GrantPaused.into());
     }
     Ok(status)
 }
 
-/// A new checkout can still receive Hub and Shield if a different server
-/// needs review. Plan each scope from sources under the same locks. Never
+/// A checkout without its own setup can still receive Hub and Shield if a
+/// different server needs review. Plans the first of `scopes`, sets of server
+/// IDs, that the project approved, from sources under the same locks. Never
 /// slice a rendered file or resume a paused grant.
 fn workspace_integrations(
     project: &Root,
     effective: &resolve::Effective,
     approved: &state::Receipts,
     environment: &Environment,
+    scopes: &[&[&str]],
 ) -> Option<(super::Plan, state::Receipts)> {
-    let scopes: &[&[&str]] = &[&["hub", SHIELD_SERVER], &["hub"], &[SHIELD_SERVER]];
     for servers in scopes {
         if !servers
             .iter()
