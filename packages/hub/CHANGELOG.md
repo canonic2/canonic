@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.98.0
+
+- Create, show and remove managed workspaces of Git repositories that use the SHA-256 object format, from a local revision or a fetched remote base. Hub refuses a full commit ID whose length doesn't match the repository's object format, and a refusal for a shallow repository names only its shallow history.
+- On macOS and Linux, attaching a Git worktree of a project that uses Shield with `hub workspace attach` or `workspace_attach` also sets up Shield there, so agents can start in it. Hub adds only the Shield integration you approved for new workspaces, never edits an existing agent file, and leaves a worktree with its own Hub setup alone. If Shield isn't working there yet, the result names the command to run next.
+- Agents working in a project get directory access to the Git worktrees you attached to it, as they do to the workspaces Hub created. Shield 0.97.0 and earlier still treat those worktrees as outside the project.
+- Project state moves to format 25 on the first command that changes it. Reconnect MCP sessions still running an older Hub.
+
 ## 0.97.0
 
 - Update Hub in place with `hub update`, which checks for the latest stable release, verifies its checksum and signature against the pinned release key, and preserves installation receipts. Use `hub update --check` (with optional `--json`) to check without installing.
