@@ -290,6 +290,10 @@ fn predicates(value: &Value, domain: &str, conditions: bool) -> String {
             "environment" => format!("environment constraints: {}", text(value)),
             "command_environment" => format!("explicit command environment: {}", text(value)),
             "executable_blake3" => format!("executable BLAKE3: {}", text(value)),
+            "git_fast_import_pipeline" => format!(
+                "verified local git fast-export pipeline into destination repository: {}",
+                path(&value["destination"])
+            ),
             "possible_effects" => format!("possible effects: {}", text(value)),
             _ => format!(
                 "additional constraint {}: {}",

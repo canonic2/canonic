@@ -8,6 +8,11 @@ mod docker;
 pub(crate) use docker::isolated_bind_source;
 mod evidence;
 mod git;
+mod git_fast_stream;
+pub(crate) use git_fast_stream::{
+    git_env_clean, is_verified_fast_export_args, is_verified_fast_export_producer,
+    parse_fast_import_consumer,
+};
 #[cfg(test)]
 mod tests;
 

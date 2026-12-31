@@ -5,6 +5,16 @@ use crate::policy::resolution::diagnostics::Private;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+/// Whether every redirection in `redirections` only discards stderr to
+/// `/dev/null`, leaving stdin and stdout untouched.
+pub(super) fn discards_stderr_only(redirections: &[Redirection]) -> bool {
+    redirections.iter().all(|redirection| {
+        redirection.operator == ">"
+            && redirection.descriptor.as_deref() == Some("2")
+            && redirection.target.literal.as_deref() == Some("/dev/null")
+    })
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(super) enum Target {

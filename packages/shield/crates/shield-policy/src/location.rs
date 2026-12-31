@@ -253,6 +253,35 @@ fn verified_main(
 /// links. Git reads objects and refs through `commondir` and alternates as well
 /// as through the named folder, so checking the folder alone would let
 /// `--git-dir` select repository data elsewhere.
+/// Whether `dir` has a valid Git `HEAD` and concrete object/ref storage
+/// (either directly or through `commondir`).
+fn valid_git_repository(dir: &Path) -> bool {
+    let head = dir.join("HEAD");
+    if !fs::metadata(&head).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 4096) {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(&head) else {
+        return false;
+    };
+    let line = raw.trim_end_matches(['\r', '\n']);
+    let valid_head = line
+        .strip_prefix("ref: ")
+        .is_some_and(|reference| !reference.is_empty() && !reference.chars().any(char::is_control))
+        || matches!(line.len(), 40 | 64) && line.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid_head {
+        return false;
+    }
+    let has_storage =
+        |folder: &Path| folder.join("objects").is_dir() && folder.join("refs").is_dir();
+    if has_storage(dir) {
+        return true;
+    }
+    matches!(
+        crate::git_file::optional(&dir.join("commondir"), MAX_LINK_BYTES),
+        Some(Some(text)) if crate::git_file::resolve(dir, &text).is_some_and(|common| has_storage(&common))
+    )
+}
+
 fn repository_folders_within(path: &Path, mut allowed: impl FnMut(&Path) -> bool) -> bool {
     /// Folders one check follows, bounding `commondir` and alternates chains.
     const MAX_FOLDERS: usize = 16;
@@ -577,7 +606,7 @@ pub(crate) fn inspects_only(executable: &str, arguments: Option<&[String]>) -> b
     targets::inspects_only(executable, arguments)
 }
 
-pub(crate) use targets::{UnknownPattern, grep_unknown_patterns};
+pub(crate) use targets::{UnknownPattern, grep_unknown_patterns, system_leaf};
 
 /// Source paths of modeled operations that can both read and write files.
 #[must_use]
@@ -749,6 +778,7 @@ pub struct Observer {
     project: PathBuf,
     cwd: PathBuf,
     launch_cwd: Option<PathBuf>,
+    submitted_argv: Option<(String, Vec<String>)>,
     executable: Option<PathBuf>,
     access_paths: crate::configuration::AccessPaths,
     explicit_access: bool,
@@ -762,6 +792,7 @@ pub struct Observer {
     #[cfg(any(unix, windows))]
     entries: RefCell<BTreeMap<PathBuf, EntryIdentity>>,
     targets: OnceCell<Targets>,
+    fast_import_writes: RefCell<Vec<PathBuf>>,
     executable_blake3: OnceCell<Option<blake3::Hash>>,
     location_evidence: RefCell<Option<Value>>,
     output_overlap: Cell<bool>,
@@ -809,6 +840,7 @@ impl Observer {
             project: project.into(),
             cwd: cwd.into(),
             launch_cwd: None,
+            submitted_argv: None,
             executable: executable.map(PathBuf::from),
             access_paths: crate::configuration::AccessPaths::default(),
             explicit_access: false,
@@ -822,6 +854,7 @@ impl Observer {
             #[cfg(any(unix, windows))]
             entries: RefCell::new(BTreeMap::new()),
             targets: OnceCell::new(),
+            fast_import_writes: RefCell::new(Vec::new()),
             executable_blake3: OnceCell::new(),
             location_evidence: RefCell::default(),
             output_overlap: Cell::new(false),
@@ -849,8 +882,14 @@ impl Observer {
         self
     }
 
-    pub(crate) fn with_launch_cwd_override(mut self, cwd: Option<&str>) -> Self {
-        self.launch_cwd = cwd.map(PathBuf::from);
+    pub(crate) fn with_submitted_request(
+        mut self,
+        submitted: Option<&crate::policy::Request>,
+    ) -> Self {
+        if let Some(request) = submitted {
+            self.launch_cwd = Some(PathBuf::from(&request.cwd));
+            self.submitted_argv = Some((request.executable.clone(), request.arguments.clone()));
+        }
         self
     }
 
@@ -1095,26 +1134,90 @@ impl Observer {
         Some((path, metadata))
     }
 
+    fn protected_exclusions(&self, include_git: bool) -> Vec<PathBuf> {
+        let project_files = self.project_roots().flat_map(|root| {
+            [
+                Some(crate::layout::SHIELD),
+                Some(crate::layout::GROUPED_BUNDLE),
+                include_git.then_some(".git"),
+            ]
+            .into_iter()
+            .flatten()
+            .map(move |name| root.join(name))
+        });
+        let request_files = self.working_files.iter().flat_map(|scope| &scope.protected);
+        project_files
+            .chain(request_files.cloned())
+            .chain(crate::layout::explicit_policy_files())
+            .collect()
+    }
+
+    fn is_protected_entry(&self, path: &Path, exclusions: &[PathBuf]) -> Option<&'static str> {
+        for excluded in exclusions {
+            match self.held_by(path, excluded, false) {
+                Ok(true) => return Some("location_excluded"),
+                Ok(false) => {}
+                Err(()) => return Some("evidence_unavailable"),
+            }
+        }
+        None
+    }
+
+    fn walk_repository_folders(
+        start: &Path,
+        mut check: impl FnMut(&Path) -> Result<Option<&'static str>, Error>,
+    ) -> Result<Option<&'static str>, Error> {
+        // The first failure: a mismatch code or an error, which ends the walk.
+        let mut failure = None;
+        let within = repository_folders_within(start, |folder| match check(folder) {
+            Ok(None) => true,
+            outcome => {
+                failure = Some(outcome);
+                false
+            }
+        });
+        match failure {
+            Some(outcome) => outcome,
+            None if within => Ok(None),
+            None => Ok(Some("evidence_unavailable")),
+        }
+    }
+
+    fn resolve_git_repository_entry(
+        &self,
+        submitted: &Path,
+        check_folder: &impl Fn(&Path) -> Result<Option<&'static str>, Error>,
+    ) -> Result<Result<PathBuf, &'static str>, Error> {
+        let Some(resolved) = self.observed(submitted, true) else {
+            return Ok(Err("evidence_unavailable"));
+        };
+        if fs::metadata(&resolved).is_ok_and(|metadata| metadata.is_file()) {
+            let Some(linked) = crate::git_file::Linked::resolve(submitted) else {
+                return Ok(Err("evidence_unavailable"));
+            };
+            if let Some(code) = check_folder(&linked.gitfile)? {
+                return Ok(Err(code));
+            }
+            if !valid_git_repository(&linked.admin) {
+                return Ok(Err("evidence_unavailable"));
+            }
+            Ok(Ok(linked.admin))
+        } else if valid_git_repository(&resolved) {
+            Ok(Ok(resolved))
+        } else {
+            Ok(Err("evidence_unavailable"))
+        }
+    }
+
     fn executable_entry_location(
         &self,
         path: PathBuf,
         predicate: &Value,
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
-        let project_files = self.project_roots().flat_map(|root| {
-            [crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE, ".git"]
-                .map(|name| root.join(name))
-        });
-        let request_files = self.working_files.iter().flat_map(|scope| &scope.protected);
-        for excluded in project_files
-            .chain(request_files.cloned())
-            .chain(crate::layout::explicit_policy_files())
-        {
-            match self.held_by(&path, &excluded, false) {
-                Ok(true) => return Ok(Some("location_excluded")),
-                Ok(false) => {}
-                Err(()) => return Ok(Some("evidence_unavailable")),
-            }
+        let exclusions = self.protected_exclusions(true);
+        if let Some(code) = self.is_protected_entry(&path, &exclusions) {
+            return Ok(Some(code));
         }
         self.path(
             predicate,
@@ -1537,7 +1640,7 @@ impl Observer {
     fn piped(&self) -> bool {
         self.working_files
             .as_ref()
-            .is_some_and(|scope| scope.stdin == StdinSource::Pipe)
+            .is_some_and(|scope| scope.stdin.is_pipe())
     }
 
     pub(crate) fn ensure_budget(&self) -> Result<(), Error> {
@@ -1861,21 +1964,103 @@ impl crate::policy::rules::resources::Resources for Observer {
         } else {
             (path, None)
         };
-        // The first failure: a mismatch code or an error, which ends the walk.
-        let mut failure = None;
-        let within =
-            repository_folders_within(&start, |folder| match check(folder, main.as_ref()) {
-                Ok(None) => true,
-                outcome => {
-                    failure = Some(outcome);
-                    false
-                }
-            });
-        match failure {
-            Some(outcome) => outcome,
-            None if within => Ok(None),
-            None => Ok(Some("evidence_unavailable")),
+        Self::walk_repository_folders(&start, |folder| check(folder, main.as_ref()))
+    }
+    fn submitted_argv(&self) -> Option<(&str, &[String])> {
+        self.submitted_argv
+            .as_ref()
+            .map(|(executable, arguments)| (executable.as_str(), arguments.as_slice()))
+    }
+    fn git_fast_import_destination(
+        &self,
+        dirs: &[&str],
+        git_dir: Option<&str>,
+        predicate: &Value,
+        patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        if self.filesystem_unknown() {
+            return Ok(Some("evidence_unavailable"));
         }
+        let exclusions = self.protected_exclusions(false);
+        let check_folder = |folder: &Path| -> Result<Option<&'static str>, Error> {
+            self.fast_import_writes.borrow_mut().push(folder.to_owned());
+            let parts: Vec<_> = folder.components().map(Component::as_os_str).collect();
+            let in_bundle = parts.iter().enumerate().any(|(index, part)| {
+                native_name(part, std::ffi::OsStr::new(crate::layout::SHIELD))
+                    || index > 0
+                        && native_name(part, std::ffi::OsStr::new("shield"))
+                        && native_name(parts[index - 1], std::ffi::OsStr::new(".config"))
+            });
+            if in_bundle {
+                return Ok(Some("location_excluded"));
+            }
+            if let Some(code) = self.is_protected_entry(folder, &exclusions) {
+                return Ok(Some(code));
+            }
+            self.path(
+                predicate,
+                &Target {
+                    action: "write",
+                    role: "destination",
+                    path: folder.to_owned(),
+                    recursive: false,
+                    descendants: Descendants::All,
+                    follow: true,
+                },
+                patterns,
+            )
+        };
+
+        // Resolve chained `-C` switches from the submitted launch cwd.
+        let mut base = self.launch_cwd.clone().unwrap_or_else(|| self.cwd.clone());
+        for dir in dirs {
+            if dir.is_empty() || dir.contains('\0') {
+                return Ok(Some("evidence_unavailable"));
+            }
+            let Some(resolved) = self.observed(&base.join(dir), true) else {
+                return Ok(Some("evidence_unavailable"));
+            };
+            if self.directory(&resolved) != Some(true) {
+                return Ok(Some("evidence_unavailable"));
+            }
+            base = resolved;
+        }
+        let Some(base) = self.observed(&base, true) else {
+            return Ok(Some("evidence_unavailable"));
+        };
+        if self.directory(&base) != Some(true) {
+            return Ok(Some("evidence_unavailable"));
+        }
+
+        // Locate the concrete Git repository directory without walking up
+        // parent directories. Check `.git` before inferring a bare layout so a
+        // worktree containing tracked `HEAD` and `objects/` cannot hide `.git`.
+        let repo_dir = if let Some(explicit) = git_dir {
+            if explicit.is_empty() || explicit.contains('\0') {
+                return Ok(Some("evidence_unavailable"));
+            }
+            match self.resolve_git_repository_entry(&base.join(explicit), &check_folder)? {
+                Ok(dir) => dir,
+                Err(code) => return Ok(Some(code)),
+            }
+        } else {
+            if let Some(code) = check_folder(&base)? {
+                return Ok(Some(code));
+            }
+            let dot_git = base.join(".git");
+            if dot_git.symlink_metadata().is_ok() {
+                match self.resolve_git_repository_entry(&dot_git, &check_folder)? {
+                    Ok(dir) => dir,
+                    Err(code) => return Ok(Some(code)),
+                }
+            } else if valid_git_repository(&base) {
+                base
+            } else {
+                return Ok(Some("evidence_unavailable"));
+            }
+        };
+
+        Self::walk_repository_folders(&repo_dir, check_folder)
     }
     fn chains_argument_directory(&self, name: &str) -> bool {
         let Input::Argv { executable, .. } = &self.input else {

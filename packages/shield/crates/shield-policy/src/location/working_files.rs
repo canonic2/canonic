@@ -11,6 +11,21 @@ pub enum StdinSource {
     Unverified,
     /// The shell analyzer established that this invocation receives a pipe on fd 0.
     Pipe,
+    /// The shell analyzer established that this invocation receives a direct `|`
+    /// pipe from an allowed, bounded local `git fast-export` producer.
+    GitFastExport,
+}
+
+impl StdinSource {
+    #[must_use]
+    pub const fn from_pipe(piped: bool) -> Self {
+        if piped { Self::Pipe } else { Self::Unverified }
+    }
+
+    #[must_use]
+    pub const fn is_pipe(self) -> bool {
+        matches!(self, Self::Pipe | Self::GitFastExport)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

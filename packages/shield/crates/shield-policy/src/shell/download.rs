@@ -211,12 +211,7 @@ impl Analysis<'_> {
     pub(super) fn downloaded(&self, operator: &str, left: &Node, start: usize) -> Option<Download> {
         // Only a discarded error stream leaves the piped body as it is.
         let plain = operator == "|"
-            && matches!(left, Node::Command { redirections, .. }
-            if redirections.iter().all(|redirection| {
-                redirection.operator == ">"
-                    && redirection.descriptor.as_deref() == Some("2")
-                    && redirection.target.literal.as_deref() == Some("/dev/null")
-            }));
+            && matches!(left, Node::Command { redirections, .. } if redirection::discards_stderr_only(redirections));
         printed(self.operations[start..].iter(), plain)
     }
 

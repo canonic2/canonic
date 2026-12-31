@@ -3,6 +3,7 @@ use super::*;
 mod command_environment;
 mod downloaded_code;
 mod file_evidence;
+mod git_fast_import_pipeline;
 mod shell_words;
 mod trusted_execution;
 mod trusted_launch;

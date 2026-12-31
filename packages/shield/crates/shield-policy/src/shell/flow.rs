@@ -275,9 +275,17 @@ impl Analysis<'_> {
             }
             // Only a simple command directly after the pipe is known
             // to read it; groups and subshells are not modeled.
-            rhs.stdin_pipe = matches!(right, Node::Command { .. });
             let start = self.operations.len();
             let a = self.isolated(left, &mut lhs, depth + 1)?;
+            rhs.stdin = if matches!(right, Node::Command { .. }) {
+                if self.verified_git_fast_export(operator, left, start, a, &lhs) {
+                    crate::location::StdinSource::GitFastExport
+                } else {
+                    crate::location::StdinSource::Pipe
+                }
+            } else {
+                crate::location::StdinSource::Unverified
+            };
             rhs.stdin_download = self.downloaded(operator, left, start);
             let b = self.isolated(right, &mut rhs, depth + 1)?;
             rhs.stdin_download = state.stdin_download;
@@ -679,6 +687,64 @@ impl Analysis<'_> {
             fallthrough = matches!(arm.terminator.as_str(), ";&" | ";;&").then_some(branch);
         }
         Ok(decision)
+    }
+
+    /// Whether `left` is an allowed, bounded local `git fast-export` producer
+    /// whose stdout reaches the right stage of a plain `|` pipe without
+    /// redirection tampering or Git environment overrides.
+    fn verified_git_fast_export(
+        &self,
+        operator: &str,
+        left: &Node,
+        start: usize,
+        decision: Decision,
+        lhs: &State,
+    ) -> bool {
+        if operator != "|" || decision != Decision::Allow || lhs.environment_unknown {
+            return false;
+        }
+        let Node::Command {
+            words,
+            redirections,
+            ..
+        } = left
+        else {
+            return false;
+        };
+        if words.is_empty()
+            || super::assignment(&words[0].raw)
+            || !super::redirection::discards_stderr_only(redirections)
+        {
+            return false;
+        }
+        let Some(literals) = words
+            .iter()
+            .map(|word| word.literal.clone())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let mut literal_ops = 0usize;
+        for operation in &self.operations[start..] {
+            if operation.decision != Decision::Allow {
+                return false;
+            }
+            match operation.coverage {
+                Coverage::LiteralArgv => literal_ops += 1,
+                Coverage::DescriptorFlow | Coverage::NullDeviceRedirection => {}
+                _ => return false,
+            }
+        }
+        if literal_ops != 1 {
+            return false;
+        }
+        let nonempty = self
+            .working_files
+            .and_then(|scope| scope.nonempty_environment.as_deref());
+        if !crate::effects::git_env_clean(self.clients.reported, nonempty) {
+            return false;
+        }
+        crate::effects::is_verified_fast_export_producer(&literals)
     }
 }
 

@@ -4236,3 +4236,77 @@ fn session_temp_root_and_argument_path_opt_in_are_declared_and_bounded() {
     let extended = json!({"path":{"within":{"root":"project"},"exclude":[{"root":"project","path":".shield"}],"match":{"glob":"*.mjs"}},"recursive":true,"accept":"verified_session_temp"});
     assert!(document(&[row(&extended)]).is_ok());
 }
+
+#[test]
+fn git_fast_import_pipeline_admission_requires_capability_and_bounded_shape() {
+    let rule = json!({
+        "id": "fast-import-local",
+        "decision": "allow",
+        "conditions": {
+            "domain": "argv",
+            "executable": "git",
+            "arguments": {"kind": "prefix", "values": ["fast-import"]}
+        },
+        "requirements": {
+            "git_fast_import_pipeline": {
+                "producer": "local_git_fast_export",
+                "destination": {"within": {"root": "write"}}
+            }
+        },
+        "on_unmet": {"decision": "ask"}
+    });
+    let mut source = document(std::slice::from_ref(&rule)).unwrap();
+    let caps = source["capabilities"].as_array().unwrap();
+    assert!(
+        caps.contains(&json!("git-fast-import-pipeline-v1")),
+        "{caps:?}"
+    );
+    assert!(caps.contains(&json!("location-v1")), "{caps:?}");
+    assert!(caps.contains(&json!("access-paths-v1")), "{caps:?}");
+    assert!(CustomRules::from_yaml(&source.to_string()).is_ok());
+
+    source["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|cap| cap != "git-fast-import-pipeline-v1");
+    assert!(CustomRules::from_yaml(&source.to_string()).is_err());
+
+    for invalid in [
+        json!({"producer": "any_pipe", "destination": {"within": {"root": "project"}}}),
+        json!({"producer": "local_git_fast_export", "destination": {"outside": {"root": "project"}}}),
+        json!({"producer": "local_git_fast_export", "destination": {"exact": {"root": "project"}}}),
+        json!({"producer": "local_git_fast_export"}),
+        json!({"producer": "local_git_fast_export", "destination": {"within": {"root": "project"}}, "extra": true}),
+    ] {
+        let mut bad = rule.clone();
+        bad["requirements"]["git_fast_import_pipeline"] = invalid.clone();
+        assert!(document(&[bad]).is_err(), "{invalid}");
+    }
+    let mut in_conditions = rule;
+    in_conditions["conditions"]["git_fast_import_pipeline"] =
+        in_conditions["requirements"]["git_fast_import_pipeline"].clone();
+    in_conditions
+        .as_object_mut()
+        .unwrap()
+        .remove("requirements");
+    in_conditions.as_object_mut().unwrap().remove("on_unmet");
+    assert!(document(&[in_conditions]).is_err());
+
+    // Proposal JSON schema matches admission: `destination` requires `within`.
+    let defs = crate::policy::model::schema::definitions();
+    let argv_req = defs["requirements"]["anyOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| {
+            entry["properties"]
+                .get("git_fast_import_pipeline")
+                .is_some()
+        })
+        .unwrap();
+    let dest = &argv_req["properties"]["git_fast_import_pipeline"]["properties"]["destination"];
+    assert_eq!(dest["required"], json!(["within"]));
+    assert!(dest["properties"].get("within").is_some());
+    assert!(dest["properties"].get("outside").is_none());
+    assert!(dest["properties"].get("exact").is_none());
+}

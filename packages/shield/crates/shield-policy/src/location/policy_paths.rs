@@ -1,10 +1,13 @@
 //! Match explicit access exclusions to observed filesystem effects.
 
-use super::{Observer, Target, lexical_path, native_path_within};
+use super::{Descendants, Observer, Target, lexical_path, native_path_within};
 use crate::policy::resolution::normalized::Input;
 use serde::Serialize;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 /// Reason codes of a request an access exclusion denies.
 pub const EXCLUSION_CODES: [&str; 2] = ["project-read-denied", "project-write-denied"];
@@ -13,7 +16,7 @@ pub(crate) struct Exclusion<'a> {
     pub(crate) code: &'static str,
     pub(crate) field: &'static str,
     pub(crate) entry: &'a str,
-    pub(crate) target: &'a Path,
+    pub(crate) target: Cow<'a, Path>,
 }
 
 #[derive(Serialize)]
@@ -125,7 +128,7 @@ impl Observer {
             return None;
         }
         let targets = self.targets.get_or_init(|| self.collect());
-        targets.items.iter().find_map(|target| {
+        if let Some(found) = targets.items.iter().find_map(|target| {
             let [read_denied, write_denied] = EXCLUSION_CODES;
             let (code, field, entries) = match target.action {
                 "write" | "remove" => (write_denied, "deny_write", &paths.deny_write),
@@ -139,7 +142,27 @@ impl Observer {
                 code,
                 field,
                 entry,
-                target: &target.path,
+                target: Cow::Borrowed(&target.path),
+            })
+        }) {
+            return Some(found);
+        }
+        let write_denied = EXCLUSION_CODES[1];
+        self.fast_import_writes.borrow().iter().find_map(|path| {
+            let target = Target {
+                action: "write",
+                role: "destination",
+                path: path.clone(),
+                recursive: false,
+                descendants: Descendants::All,
+                follow: true,
+            };
+            let entry = self.matching_exclusion(&target, &paths.deny_write)?;
+            Some(Exclusion {
+                code: write_denied,
+                field: "deny_write",
+                entry,
+                target: Cow::Owned(path.clone()),
             })
         })
     }

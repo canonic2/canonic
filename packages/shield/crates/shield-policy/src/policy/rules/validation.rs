@@ -1,7 +1,7 @@
 //! Source predicate admission, domain inventory and path-reference syntax.
 use super::{
     Error, Mismatch, VERIFIED_MAIN_CHECKOUT, VERIFIED_SESSION_TEMP, argument_rules,
-    command_environment, executable_blake3, selectors,
+    command_environment, executable_blake3, git_fast_import_pipeline, selectors,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +46,7 @@ pub(super) fn validate_predicates(
             "docker_isolated_bind",
             command_environment::KEY,
             executable_blake3::KEY,
+            git_fast_import_pipeline::KEY,
         ]);
     }
     if !requirements {
@@ -100,6 +101,7 @@ pub(super) fn validate_predicates(
             "environment" => environment(operand)?,
             command_environment::KEY => command_environment::validate(operand)?,
             executable_blake3::KEY => executable_blake3::validate(operand)?,
+            git_fast_import_pipeline::KEY => git_fast_import_pipeline::validate(operand)?,
             "cwd" | "destination" => path_predicate(operand)?,
             "sources" => quantified(operand, allow)?,
             "targets" => targets(operand, allow)?,
@@ -542,7 +544,7 @@ fn reference(value: &Value) -> Result<(), Error> {
         _ => Err(Error::Contract("invalid path reference")),
     }
 }
-fn path_predicate(value: &Value) -> Result<(), Error> {
+pub(super) fn path_predicate(value: &Value) -> Result<(), Error> {
     selectors::fields(
         value,
         &["exact", "within", "outside", "reaches", "exclude", "match"],

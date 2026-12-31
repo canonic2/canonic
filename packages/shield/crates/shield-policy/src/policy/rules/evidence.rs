@@ -37,6 +37,7 @@ pub(super) fn collect(
                 | "executable_location"
                 | "executable_blake3"
                 | "docker_isolated_bind"
+                | "git_fast_import_pipeline"
                 | "field_paths"
         )
     {

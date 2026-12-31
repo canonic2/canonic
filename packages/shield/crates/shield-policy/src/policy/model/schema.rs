@@ -5,6 +5,7 @@
 //! identifiers and method names.
 use crate::policy::rules::{
     VERIFIED_MAIN_CHECKOUT, VERIFIED_SESSION_TEMP, command_environment, executable_blake3,
+    git_fast_import_pipeline,
 };
 use serde_json::{Value, json};
 
@@ -293,6 +294,20 @@ fn domains() -> Value {
                 json!({"context":nonempty(128),"image":nonempty(4096),"command":list(nonempty(4096),1),"source":reference("path"),"target":nonempty(4096),"environment":list(nonempty(4096),1)}),
                 &["context", "image", "command", "source", "target"],
             );
+            req["properties"][git_fast_import_pipeline::KEY] = object(
+                json!({
+                    "producer":{"const":git_fast_import_pipeline::LOCAL_GIT_FAST_EXPORT},
+                    "destination":object(
+                        json!({
+                            "within":reference("path_reference"),
+                            "exclude":list(reference("path_reference"),0),
+                            "match":reference("text")
+                        }),
+                        &["within"],
+                    ),
+                }),
+                &["producer", "destination"],
+            );
         }
         req["minProperties"] = json!(1);
         requirements.push(req);
@@ -338,8 +353,12 @@ fn rule() -> Value {
     rule["then"] = json!({"properties":{"conditions":reference("historical_conditions")},"not":{"anyOf":[{"required":["historical_matcher"]},{"required":["requirements"]},{"required":["on_unmet"]},{"required":["guidance"]},{"required":["agents"]}]}});
     rule["else"] = json!({"properties":{"conditions":reference("conditions"),"reason":nonempty(4096),"expires_at":{"type":"string","format":"date-time"}}});
     rule["allOf"] = Value::Array(
-        [command_environment::KEY, executable_blake3::KEY]
-            .into_iter()
+        [
+            command_environment::KEY,
+            executable_blake3::KEY,
+            git_fast_import_pipeline::KEY,
+        ]
+        .into_iter()
             .map(|key| {
                 json!({
                     "if":{"required":["requirements"],"properties":{"requirements":{"required":[key]}}},

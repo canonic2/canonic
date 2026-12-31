@@ -20,6 +20,7 @@ pub(crate) mod code_variables;
 pub(crate) mod command_environment;
 pub(crate) mod directories;
 pub(crate) mod executable_blake3;
+pub(crate) mod git_fast_import_pipeline;
 pub(crate) mod patterns;
 pub(crate) mod resources;
 pub(crate) mod selectors;
@@ -835,16 +836,15 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     graphql_capabilities(v, domain, result);
                     continue;
                 }
-                if [
-                    "cwd",
-                    "sources",
-                    "destination",
-                    "targets",
-                    "argument_paths",
-                    "field_paths",
-                ]
-                .contains(&key.as_str())
-                {
+                if matches!(
+                    key.as_str(),
+                    "cwd"
+                        | "sources"
+                        | "destination"
+                        | "targets"
+                        | "argument_paths"
+                        | "field_paths"
+                ) {
                     if root_reference(v, &["read", "write"]) {
                         result.insert("access-paths-v1".into());
                     }
@@ -852,13 +852,11 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                         result.insert(SESSION_TEMP_ROOT.into());
                     }
                 }
-                if key == "argument_paths" || key == "field_paths" {
-                    result.insert("location-v1".into());
-                }
                 if key == "argument_paths" {
+                    result.insert("location-v1".into());
                     argument_path_capabilities(v, result);
-                }
-                if key == "field_paths" {
+                } else if key == "field_paths" {
+                    result.insert("location-v1".into());
                     field_path_capabilities(v, result);
                 }
                 if ["fields", "request_fields", "connection"].contains(&key.as_str())
@@ -895,6 +893,7 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     "argument_paths" => Some("argument-paths-v1"),
                     "executable_location" => Some("executable-location-v1"),
                     "docker_isolated_bind" => Some("docker-isolated-bind-v1"),
+                    "git_fast_import_pipeline" => Some(git_fast_import_pipeline::CAPABILITY),
                     "field_paths" => Some("field-paths-v1"),
                     "glob" => Some("glob-v1"),
                     "regex" => Some("regex-v1"),
@@ -1516,6 +1515,7 @@ fn rank(value: &Value) -> u8 {
         "executable_location",
         "executable_blake3",
         "docker_isolated_bind",
+        "git_fast_import_pipeline",
         "graphql",
         "field_paths",
         "sources",

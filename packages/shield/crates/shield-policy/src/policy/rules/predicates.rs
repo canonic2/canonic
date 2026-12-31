@@ -138,27 +138,7 @@ fn predicate_codes(
         "environment" if predicate.get("unset_or_empty").is_some() => {
             codes.extend(unset_or_empty(&predicate["unset_or_empty"], facts)?);
         }
-        "environment" => {
-            if let Some(environment) = &facts.context.environment {
-                if let Some(exact) = predicate.get("exact") {
-                    if *exact != json!(environment) {
-                        codes.push("predicate_mismatch");
-                    }
-                } else {
-                    for (name, selector) in predicate["fields"].as_object().ok_or(Error::Syntax)? {
-                        if let Some(v) = environment.get(name) {
-                            if !selectors::matches(selector, v, patterns)? {
-                                codes.push("predicate_mismatch");
-                            }
-                        } else {
-                            codes.push("field_missing");
-                        }
-                    }
-                }
-            } else {
-                codes.push("evidence_unavailable");
-            }
-        }
+        "environment" => codes.extend(environment_predicate(predicate, facts, patterns)?),
         "arguments" => match facts.input {
             Input::Argv { arguments, .. } if facts.known_arguments => {
                 codes.extend(argument_rules::matches(predicate, arguments, patterns)?.failures);
@@ -187,6 +167,11 @@ fn predicate_codes(
         "docker_isolated_bind" => {
             codes.extend(docker_isolated_bind(predicate, facts, patterns)?);
         }
+        key if key == super::git_fast_import_pipeline::KEY => {
+            codes.extend(super::git_fast_import_pipeline::evaluate(
+                predicate, facts, patterns,
+            )?);
+        }
         "graphql" => codes.extend(graphql(predicate, facts, patterns)?.map(|f| f.code)),
         "field_paths" => codes.extend(field_paths(predicate, facts, patterns)?),
         "targets" | "sources" | "destination" if !facts.known_arguments => {
@@ -214,6 +199,33 @@ fn predicate_codes(
             }
         }
         _ => return typed_codes(key, predicate, facts, patterns),
+    }
+    Ok(codes)
+}
+
+fn environment_predicate(
+    predicate: &Value,
+    facts: &Facts<'_>,
+    patterns: &dyn Provider,
+) -> Result<Vec<&'static str>, Error> {
+    let Some(environment) = &facts.context.environment else {
+        return Ok(vec!["evidence_unavailable"]);
+    };
+    let mut codes = Vec::new();
+    if let Some(exact) = predicate.get("exact") {
+        if *exact != json!(environment) {
+            codes.push("predicate_mismatch");
+        }
+        return Ok(codes);
+    }
+    for (name, selector) in predicate["fields"].as_object().ok_or(Error::Syntax)? {
+        if let Some(v) = environment.get(name) {
+            if !selectors::matches(selector, v, patterns)? {
+                codes.push("predicate_mismatch");
+            }
+        } else {
+            codes.push("field_missing");
+        }
     }
     Ok(codes)
 }

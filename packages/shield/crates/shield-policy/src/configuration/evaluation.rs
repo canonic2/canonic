@@ -1014,7 +1014,7 @@ impl Evaluator {
                 checkpoint,
                 known_cwd,
                 origin,
-                (&context, Some(&request.cwd)),
+                (&context, Some(request)),
             )?;
             result.directory_request = Some(normalized);
             return Ok(result);
@@ -1028,7 +1028,7 @@ impl Evaluator {
         checkpoint: &dyn Fn() -> Result<(), Error>,
         known_cwd: bool,
         origin: ArgvOrigin<'_>,
-        (context, launch_cwd): (&Context, Option<&str>),
+        (context, submitted): (&Context, Option<&Request>),
     ) -> Result<CandidateEvaluation, Error> {
         checkpoint()?;
         let input = argv_input(request);
@@ -1038,7 +1038,7 @@ impl Evaluator {
                 .with_access_paths(self.effective.access_paths())
                 .with_explicit_access(self.effective.explicit_access())
                 .with_working_files(context.working_files.as_ref())
-                .with_launch_cwd_override(launch_cwd)
+                .with_submitted_request(submitted)
         });
         let facts = policy::rules::Facts {
             input: &input,
