@@ -10,7 +10,7 @@ use std::fs;
 #[cfg(all(test, unix))]
 use std::path::PathBuf;
 
-pub(crate) use canonic_testrun_host::archive::Archive;
+pub(crate) use canonic_driver_kit_host::archive::Archive;
 impl Server {
     pub(super) fn journal_archive(&self, session: &str) -> Option<Archive> {
         self.sessions

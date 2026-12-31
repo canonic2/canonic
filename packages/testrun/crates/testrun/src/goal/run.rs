@@ -9,10 +9,14 @@
 //! whatever leaves the run: results, evidence and snapshot files.
 
 pub(crate) mod browser;
+pub(crate) mod browser_session;
 mod checks;
+pub(crate) mod device_session;
 mod mcp;
 mod mobile;
 mod pictures;
+#[cfg(test)]
+mod session_tests;
 pub(super) mod workflow;
 
 use super::arguments::Mask;

@@ -11,7 +11,7 @@
 //! unchanged one reuses the frozen tree without running setup. Each goal
 //! then gets a copy-on-write clone of the tree as its working directory.
 
-pub(crate) mod clone;
+pub(crate) use crate::isolation::clone;
 pub(crate) mod service;
 
 use crate::error::{Error, Result};
@@ -57,7 +57,7 @@ fn cache_root_at(root: &Path) -> Result<PathBuf> {
     // Fixtures can run before any goal or manager. Create their shared data
     // root privately so later connections do not refuse state we created.
     let root = canonic_supervisor_kit::endpoint::prepare_directory(root)
-        .map_err(|error| canonic_testrun_host::runtime_error::failure(&error))?;
+        .map_err(|error| canonic_driver_kit_host::runtime_error::failure(&error))?;
     Ok(root.join("cli").join("fixtures"))
 }
 
@@ -427,9 +427,7 @@ async fn build(
             let command = substituted(command, &resolved.params);
             let mut extra = env.clone();
             extra.extend(command.env.clone());
-            let outcome =
-                crate::program::command::run_setup(project, &root, &command, &extra, binaries)
-                    .await?;
+            let outcome = run_setup(project, &root, &command, &extra, binaries).await?;
             if outcome.code != Some(0) {
                 return Err(Error::new(
                     "FIXTURE_SETUP_FAILED",
@@ -555,6 +553,38 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 fn io(action: &str, path: &Path, error: &std::io::Error) -> Error {
     Error::new("FIXTURE_IO", format!("Cannot {action}: {error}")).details(json!({"path":path}))
+}
+
+/// Runs one fixture setup command in `root`'s working directory, isolated
+/// like the goals that will use the fixture.
+async fn run_setup(
+    project: &CliProject,
+    root: &crate::isolation::RunRoot,
+    command: &SetupCommand,
+    extra: &BTreeMap<String, String>,
+    binaries: &Binaries,
+) -> Result<crate::program::command::Outcome> {
+    let mut argv = command.command.clone();
+    argv[0] = binaries
+        .setup(project, &argv[0])
+        .await?
+        .path
+        .to_string_lossy()
+        .into_owned();
+    let prepared = crate::isolation::prepare(crate::isolation::Request {
+        argv,
+        root,
+        spec: &project.config.environment,
+        profile: crate::isolation::Profile::Command,
+        extra,
+        writable: project.writable(),
+        ports: Vec::new(),
+        binary_dirs: Vec::new(),
+        cwd: root.work(),
+    })
+    .await?;
+    crate::program::command::run_once(prepared, None, Duration::from_millis(command.timeout_ms))
+        .await
 }
 
 #[cfg(test)]

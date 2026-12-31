@@ -61,7 +61,7 @@ jobs:
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: testrun
-      tests: test(browser::profiles::windows::tests::) + test(program::terminal::tests::)
+      tests: test(goal::run::)
       workspace: true
       lint-workspace: true
 

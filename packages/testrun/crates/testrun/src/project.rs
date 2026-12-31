@@ -272,7 +272,7 @@ fn installed(inventory: &Value, app: &str) -> Value {
         }
     }
 }
-pub(crate) use canonic_testrun_host::environment::now;
+pub(crate) use canonic_driver_kit_host::environment::now;
 
 pub(crate) fn diagnostic(mut error: Error) -> Error {
     if error

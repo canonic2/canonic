@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-description = "Owned mobile QA sessions and MCP transport"
+description = "Owned mobile, browser and program QA sessions, workflows and MCP transport"
 
 [lib]
 name = "testrun"
@@ -15,30 +15,32 @@ path = "src/main.rs"
 
 [features]
 # Explicit acceptance suites require their documented target or download access.
-acceptance-ios-device = []
-acceptance-ios-runner = []
-acceptance-ios-simulator = ["canonic-testrun-simulator/acceptance-ios-simulator"]
-acceptance-android = ["canonic-testrun-android/acceptance-android"]
-acceptance-downloads = ["canonic-testrun-browser/acceptance-downloads"]
+acceptance-ios-device = ["canonic-driver-kit-ios/acceptance-ios-device"]
+acceptance-ios-runner = ["canonic-driver-kit-ios/acceptance-ios-runner"]
+acceptance-ios-simulator = ["canonic-driver-kit-ios/acceptance-ios-simulator"]
+acceptance-android = ["canonic-driver-kit-android/acceptance-android"]
+acceptance-downloads = ["canonic-driver-kit-browser/acceptance-downloads"]
 acceptance-builds = []
-acceptance-browser-driver = ["canonic-testrun-browser/acceptance-browser-driver"]
-acceptance-browser-lifecycle = ["canonic-testrun-browser/acceptance-browser-lifecycle"]
-acceptance-browser-public = ["canonic-testrun-browser/acceptance-browser-public"]
+acceptance-browser-driver = ["canonic-driver-kit-browser/acceptance-browser-driver"]
+acceptance-browser-lifecycle = ["canonic-driver-kit-browser/acceptance-browser-lifecycle"]
+acceptance-browser-public = ["canonic-driver-kit-browser/acceptance-browser-public"]
 
 [dependencies]
 canonic-cli-update = { path = "../../../cli-update" }
 canonic-driver-kit = { path = "../../../driver-kit/crates/driver-kit", version = "0.4.0" }
+canonic-driver-kit-android = { path = "../../../driver-kit/crates/driver-kit-android", version = "0.4.0" }
+canonic-driver-kit-browser = { path = "../../../driver-kit/crates/driver-kit-browser", version = "0.4.0" }
+canonic-driver-kit-control = { path = "../../../driver-kit/crates/driver-kit-control", version = "0.4.0" }
+canonic-driver-kit-core = { path = "../../../driver-kit/crates/driver-kit-core", version = "0.4.0", features = ["mcp"] }
+canonic-driver-kit-device = { path = "../../../driver-kit/crates/driver-kit-device", version = "0.4.0" }
+canonic-driver-kit-host = { path = "../../../driver-kit/crates/driver-kit-host", version = "0.4.0" }
+canonic-driver-kit-ios = { path = "../../../driver-kit/crates/driver-kit-ios", version = "0.4.0" }
+canonic-driver-kit-media = { path = "../../../driver-kit/crates/driver-kit-media", version = "0.4.0" }
+canonic-driver-kit-native = { path = "../../../driver-kit/crates/driver-kit-native", version = "0.4.0" }
+canonic-driver-kit-program = { path = "../../../driver-kit/crates/driver-kit-program", version = "0.4.0" }
 canonic-workflow-kit = { path = "../../../workflow-kit/crates/workflow-kit", version = "0.1.0" }
 canonic-connection-kit = { default-features = false, path = "../../../connection-kit/crates/connection-kit", version = "0.1.0" }
-canonic-testrun-android = { path = "../testrun-android" }
-canonic-testrun-simulator = { path = "../testrun-simulator" }
-canonic-testrun-browser = { path = "../testrun-browser" }
-canonic-testrun-media = { path = "../testrun-media" }
-canonic-testrun-control = { path = "../testrun-control" }
-canonic-testrun-native = { path = "../testrun-native" }
-canonic-testrun-host = { path = "../testrun-host" }
 canonic-testrun-diagnostics = { path = "../testrun-diagnostics" }
-canonic-testrun-foundation = { path = "../testrun-foundation" }
 canonic-agent-kit = { path = "../../../agent-kit/crates/agent-kit", version = "0.20.0" }
 canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.14.0" }
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.39.0" }
@@ -55,21 +57,16 @@ axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 tokio-tungstenite = "0.30"
 plist = "1.8"
-image = {version="0.25",default-features=false,features=["png","jpeg"]}
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.23"
 regex = "1.13"
 ureq = { version = "~3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 url = "2.5"
-time = { version="0.3",features=["formatting","parsing"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 idevice = { version = "=0.1.68", default-features = false, features = ["aws-lc", "usbmuxd", "core_device_proxy", "tunnel_tcp_stack", "display_stream", "amfi", "mobile_image_mounter", "cryptexd"] }
 flate2 = "1.1"
 tar = { version = "0.4", default-features = false }
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
-portable-pty = "0.9"
-vt100 = "0.18"
-dejavu = "=2.37.0"
-fontdue = { version = "0.9", default-features = false, features = ["std"] }
-unicode-normalization = "0.1"
 tempfile = "3.27"
 
 [target.'cfg(unix)'.dependencies]
@@ -86,13 +83,13 @@ windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Stor
 sha1 = "0.11"
 openssl = { version = "0.10.82", features = ["vendored"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-canonic-testrun-browser = { path = "../testrun-browser", features = ["test-support"] }
-canonic-testrun-host = { path = "../testrun-host", features = ["test-support"] }
-canonic-testrun-simulator = { path = "../testrun-simulator", features = ["test-support"] }
+canonic-driver-kit-browser = { path = "../../../driver-kit/crates/driver-kit-browser", version = "0.4.0", features = ["test-support"] }
+canonic-driver-kit-host = { path = "../../../driver-kit/crates/driver-kit-host", version = "0.4.0", features = ["test-support"] }
+canonic-driver-kit-ios = { path = "../../../driver-kit/crates/driver-kit-ios", version = "0.4.0", features = ["test-support"] }
 tokio = { version = "1.53.3", features = ["test-util"] }
 
 [build-dependencies]
-canonic-testrun-build = { path = "../testrun-build" }
+canonic-driver-kit-build = { path = "../../../driver-kit/crates/driver-kit-build", version = "0.4.0" }
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.39.0", features = ["docs-build"] }
 sha2 = "0.11"
 

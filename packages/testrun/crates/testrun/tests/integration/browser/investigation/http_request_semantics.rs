@@ -1,6 +1,6 @@
 //! Global request headers and zero HTTP-local timeout against the pinned SDK.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 async fn reference(

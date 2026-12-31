@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 license-file.workspace = true
 repository.workspace = true
-description = "Mobile device sessions and accessibility observations for host transports"
+description = "Mobile device actions, capability requests, lifecycle bounds and accessibility matching"
 
 [dependencies]
 canonic-driver-kit-core.workspace = true
@@ -16,8 +16,15 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "test-util"] }
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
 
-[lints]
-workspace = true
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+mod_module_files = "warn"

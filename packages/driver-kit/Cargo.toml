@@ -2,9 +2,19 @@
 members = [
     "crates/driver-kit",
     "crates/driver-kit-core",
+    "crates/driver-kit-build",
+    "crates/driver-kit-host",
+    "crates/driver-kit-native",
+    "crates/driver-kit-media",
+    "crates/driver-kit-control",
+    "crates/driver-kit-browser-wire",
+    "crates/driver-kit-http",
     "crates/driver-kit-browser",
-    "crates/driver-kit-desktop",
     "crates/driver-kit-device",
+    "crates/driver-kit-android",
+    "crates/driver-kit-ios",
+    "crates/driver-kit-desktop",
+    "crates/driver-kit-program",
 ]
 resolver = "3"
 
@@ -18,31 +28,80 @@ repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
 canonic-driver-kit-core = { path = "crates/driver-kit-core", version = "=0.4.0" }
+canonic-driver-kit-build = { path = "crates/driver-kit-build", version = "=0.4.0" }
+canonic-driver-kit-host = { path = "crates/driver-kit-host", version = "=0.4.0" }
+canonic-driver-kit-native = { path = "crates/driver-kit-native", version = "=0.4.0" }
+canonic-driver-kit-media = { path = "crates/driver-kit-media", version = "=0.4.0" }
+canonic-driver-kit-control = { path = "crates/driver-kit-control", version = "=0.4.0" }
+canonic-driver-kit-browser-wire = { path = "crates/driver-kit-browser-wire", version = "=0.4.0" }
+canonic-driver-kit-http = { path = "crates/driver-kit-http", version = "=0.4.0" }
 canonic-driver-kit-browser = { path = "crates/driver-kit-browser", version = "=0.4.0" }
-canonic-driver-kit-desktop = { path = "crates/driver-kit-desktop", version = "=0.4.0" }
 canonic-driver-kit-device = { path = "crates/driver-kit-device", version = "=0.4.0" }
+canonic-driver-kit-android = { path = "crates/driver-kit-android", version = "=0.4.0" }
+canonic-driver-kit-ios = { path = "crates/driver-kit-ios", version = "=0.4.0" }
+canonic-driver-kit-desktop = { path = "crates/driver-kit-desktop", version = "=0.4.0" }
+canonic-driver-kit-program = { path = "crates/driver-kit-program", version = "=0.4.0" }
 
+canonic-agent-kit = { path = "../agent-kit/crates/agent-kit", version = "0.20.0" }
 canonic-mcp-kit = { path = "../mcp-kit", version = "0.39.0" }
+canonic-supervisor-kit = { path = "../supervisor-kit", version = "0.14.0" }
+
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.23"
+brotli-decompressor = "6.4"
+cc = "1.2"
+cookie_store = { version = "0.22", default-features = false }
 data-encoding = "2.11"
+dejavu = "=2.37.0"
+dirs = "7.0"
+flate2 = "1.1"
+fontdue = { version = "0.9", default-features = false, features = ["std"] }
+futures-util = "0.3"
+idevice = { version = "=0.1.68", default-features = false, features = ["aws-lc", "usbmuxd", "core_device_proxy", "tunnel_tcp_stack", "display_stream", "amfi", "mobile_image_mounter", "cryptexd"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libc = "0.2"
+openssl = { version = "0.10.82", features = ["vendored"] }
+plist = "1.8"
+portable-pty = "0.9"
+quick-xml = "0.43"
 regex = "1.13"
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "dfa-build", "dfa-search"] }
+rustix = { version = "1.1", features = ["fs"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha1 = "0.11"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tempfile = "3.27"
 thiserror = "2.0"
+time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1.53.3", features = ["sync", "time", "rt"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = "0.30"
+unicode-normalization = "0.1"
+ureq = { version = "~3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+url = "2.5"
 uuid = { version = "1.24", features = ["v4", "serde"] }
+vt100 = "0.18"
+webpki-roots = "1.0.10"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell"] }
+zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
-unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
 [workspace.lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-unwrap_used = "warn"
-mod_module_files = "warn"
+all = { level = "warn", priority = -1 }
+too_many_lines = "warn"
+mod_module_files = "deny"
 
 [profile.dev]
 debug = false
+
+[profile.dev.package."*"]
+opt-level = 2

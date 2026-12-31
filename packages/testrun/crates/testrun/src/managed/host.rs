@@ -5,6 +5,10 @@
 //! emptiness decision.
 use super::{RELEASE, service::Service, storage, wire};
 use crate::error::{Error, Result};
+pub(crate) use canonic_driver_kit_host::runtime_error::{
+    absent, draining, exited, failure, outcome_lost_to_exit, outcome_unknown, overloaded,
+    unavailable,
+};
 use canonic_supervisor_kit::{
     self as runtime,
     connection::{Connection, Handoff},
@@ -13,10 +17,6 @@ use canonic_supervisor_kit::{
     net::Stream,
     protocol::{Control, Identity, ProductError, Request},
     server::{self, Context, Handler},
-};
-pub(crate) use canonic_testrun_host::runtime_error::{
-    absent, draining, exited, failure, outcome_lost_to_exit, outcome_unknown, overloaded,
-    unavailable,
 };
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};

@@ -1,0 +1,44 @@
+[package]
+name = "canonic-driver-kit-ios"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "iOS Simulator and physical iOS device automation, HID input, media streaming, playback and XCTest runner drivers for Driver Kit"
+
+[dependencies]
+base64.workspace = true
+canonic-driver-kit-core.workspace = true
+canonic-driver-kit-device.workspace = true
+canonic-driver-kit-host.workspace = true
+canonic-driver-kit-media.workspace = true
+canonic-driver-kit-native.workspace = true
+flate2.workspace = true
+idevice.workspace = true
+image.workspace = true
+plist.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = { workspace = true, optional = true }
+time.workspace = true
+tokio = { workspace = true, features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[features]
+test-support = ["dep:tempfile"]
+acceptance-ios-simulator = []
+acceptance-ios-device = []
+acceptance-ios-runner = []
+
+[lints]
+workspace = true

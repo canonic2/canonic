@@ -1,3 +1,3 @@
-//! Product-owned simulator boot policy over native capture/input ownership.
-pub(crate) use canonic_testrun_simulator::simulator::*;
+//! Product-owned simulator boot policy over Driver Kit's iOS simulator driver.
+pub(crate) use canonic_driver_kit_ios::simulator::*;
 pub(crate) mod lifecycle;

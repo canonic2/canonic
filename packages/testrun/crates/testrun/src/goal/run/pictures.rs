@@ -33,7 +33,8 @@ impl Runner<'_> {
             Kind::Mcp => unreachable!("protocol sessions have no screen"),
         }
         .map_err(|e| self.failure(line, e.message))?;
-        if frame.contains_home() {
+        let plain = frame.plain_text();
+        if crate::snapshot::Redaction::host_home().apply_paths(&plain) != plain {
             return Err(self.failure(
                 line,
                 "Cannot save a program screenshot containing a host home directory",

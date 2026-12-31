@@ -2,11 +2,11 @@
 use super::client_certificates::wire as tls;
 use super::socks_fixture as socks;
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod plain;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_proxy_refusal.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_proxy_refusal.rs"]
 mod refusal;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_connection_tunnel.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_connection_tunnel.rs"]
 mod tunnel;
 
 async fn reference(

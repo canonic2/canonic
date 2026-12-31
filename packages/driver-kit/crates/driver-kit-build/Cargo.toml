@@ -1,0 +1,19 @@
+[package]
+name = "canonic-driver-kit-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Build input selection, fingerprinting and artifact caching for Driver Kit native crates"
+
+[dependencies]
+sha2.workspace = true
+
+[dev-dependencies]
+sha1.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

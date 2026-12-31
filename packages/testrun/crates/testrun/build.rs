@@ -1,7 +1,7 @@
 //! Package product assets and identify the compiled runtime dependency graph.
 mod build_skills;
 use build_support::{dependency_inputs, fingerprint, inputs, local_dependencies};
-use canonic_testrun_build as build_support;
+use canonic_driver_kit_build as build_support;
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -49,12 +49,6 @@ fn runtime_identity(mut files: Vec<PathBuf>) {
     for (path, extensions) in [
         ("src", &["rs", "hex", "json", "js"][..]),
         ("../../probes", &["js", "dart"][..]),
-        ("../../native", &["m", "h", "c", "cpp"][..]),
-        ("../../helper/android", &["java"][..]),
-        (
-            "../../runner/ios",
-            &["swift", "m", "h", "pbxproj", "xcscheme"][..],
-        ),
     ] {
         // Directory watches also detect added/deleted inputs. Stray files may
         // rerun this cheap fingerprint, but never change identity or compile helpers.

@@ -1,0 +1,41 @@
+[package]
+name = "canonic-driver-kit-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Android ADB transport, UI hierarchy, input, capture, app management, network and playback drivers for Driver Kit"
+
+[dependencies]
+canonic-driver-kit-core.workspace = true
+canonic-driver-kit-device.workspace = true
+canonic-driver-kit-host.workspace = true
+canonic-driver-kit-media.workspace = true
+image.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+canonic-driver-kit-native.workspace = true
+
+[build-dependencies]
+canonic-driver-kit-build.workspace = true
+
+[features]
+acceptance-android = []
+
+[lints]
+workspace = true

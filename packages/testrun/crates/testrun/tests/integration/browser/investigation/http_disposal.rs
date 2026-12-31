@@ -2,7 +2,7 @@
 use super::*;
 mod closure;
 mod installed;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_disposal.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_disposal.rs"]
 mod wire;
 
 async fn reference(fixture: &Fixture, engine: &str, mode: &str) -> Value {

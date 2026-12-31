@@ -6,7 +6,7 @@ use super::{Failure, Runner, Step0, expand};
 use crate::browser::contract::{Engine, UrlMatcher};
 use crate::browser::page::{Action, Condition, Load, Navigation, Read as PageRead};
 use crate::browser::transfer::{Clearance, Provenance, Registration};
-pub(super) type Browsers = canonic_driver_kit::browser::Browsers<crate::drivers::Browser>;
+pub(super) type Browsers = super::browser_session::Browsers<crate::drivers::Browser>;
 use crate::goal::element::Element;
 use crate::goal::page::{
     Address, FAILURE_SCREENSHOT, Message, Opened, PageStep, Saved, State, browser_key,

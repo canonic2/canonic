@@ -6,13 +6,69 @@ rust-version.workspace = true
 publish.workspace = true
 license-file.workspace = true
 repository.workspace = true
-description = "Browser session ownership and page operations for host transports"
+description = "Browser engines (native Rust Chrome CDP and Playwright Firefox/WebKit), sessions, routing, storage and capture for Driver Kit"
 
 [dependencies]
+axum.workspace = true
+base64.workspace = true
+canonic-driver-kit-browser-wire.workspace = true
+canonic-driver-kit-control.workspace = true
 canonic-driver-kit-core.workspace = true
+canonic-driver-kit-host.workspace = true
+canonic-driver-kit-http.workspace = true
+canonic-driver-kit-media.workspace = true
+canonic-driver-kit-native.workspace = true
+canonic-mcp-kit.workspace = true
+canonic-supervisor-kit.workspace = true
+cookie_store.workspace = true
+dirs.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+image.workspace = true
+openssl.workspace = true
+regex.workspace = true
+regex-automata.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+ureq.workspace = true
+url.workspace = true
 uuid.workspace = true
+webpki-roots.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+canonic-driver-kit-browser-wire = { workspace = true, features = ["test-support"] }
+canonic-driver-kit-control = { workspace = true, features = ["test-support"] }
+canonic-driver-kit-http = { workspace = true, features = ["test-support"] }
+plist.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+plist.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[features]
+test-support = ["dep:tempfile"]
+acceptance-browser-driver = ["canonic-driver-kit-browser-wire/acceptance-browser-driver"]
+acceptance-browser-lifecycle = []
+acceptance-browser-public = ["canonic-driver-kit-browser-wire/acceptance-browser-public", "canonic-driver-kit-http/acceptance-browser-public"]
+acceptance-downloads = []
 
 [lints]
 workspace = true

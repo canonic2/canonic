@@ -186,6 +186,16 @@ impl Server {
                 let executable = std::env::current_exe()
                     .map_err(|_| Error::new("INTERNAL", "Cannot locate bundled device runner"))?;
                 let source = runner_source(&executable);
+                let selection = crate::host_setup::select(
+                    input.runner_team_id.as_deref(),
+                    input.runner_bundle_id.as_deref(),
+                )
+                .await?;
+                let signing = canonic_driver_kit_ios::device::SigningSelection {
+                    runner_team_id: selection.runner_team_id,
+                    runner_bundle_id: selection.runner_bundle_id,
+                    source: selection.source,
+                };
                 runner_setup = self
                     .runners
                     .prepare(
@@ -193,8 +203,7 @@ impl Server {
                         target.usb_id.ok_or_else(|| {
                             Error::new("USB_UNAVAILABLE", "Physical target has no USB connection")
                         })?,
-                        input.runner_team_id.as_deref(),
-                        input.runner_bundle_id.as_deref(),
+                        &signing,
                         &source,
                     )
                     .await?;
@@ -578,7 +587,8 @@ fn runner_source(executable: &Path) -> PathBuf {
     // Rust's path remapper does not rewrite this environment literal.
     #[cfg(not(testrun_packaged))]
     if !bundled.is_dir() {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runner/ios");
+        return Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../driver-kit/crates/driver-kit-ios/runner/ios");
     }
     bundled
 }
@@ -893,7 +903,8 @@ mod tests {
         #[cfg(not(testrun_packaged))]
         assert_eq!(
             runner_source(&executable),
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runner/ios")
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../driver-kit/crates/driver-kit-ios/runner/ios")
         );
 
         std::fs::create_dir_all(&bundled).unwrap();

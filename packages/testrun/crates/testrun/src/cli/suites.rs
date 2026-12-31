@@ -92,7 +92,11 @@ pub(super) async fn snapshot(command: SnapshotCommand, machine: bool) -> Result<
         }
         SnapshotCommand::Render { recording, at_ms } => {
             let frame = crate::program::capture::replay::read(&recording, at_ms)?;
-            print_result(frame.save().await?, machine, "Replayed terminal")
+            print_result(
+                frame.save_in(crate::managed::data_root()?).await?,
+                machine,
+                "Replayed terminal",
+            )
         }
     }
 }

@@ -564,12 +564,14 @@ impl Client {
     /// Status read from durable records while no manager runs.
     async fn offline(&self, name: &str, args: Value) -> Result<Value> {
         if matches!(name, "browser_status" | "browser_control_status") {
-            return crate::browser::runtime::offline(
+            let mut value = crate::browser::runtime::offline(
                 super::selection::pool_directory(&self.root, identity::POOL)?,
                 false,
                 &args,
             )
-            .await;
+            .await?;
+            super::browsers::stamp_testrun_version(&mut value);
+            return Ok(value);
         }
         if name != "status" {
             return Err(Error::new(

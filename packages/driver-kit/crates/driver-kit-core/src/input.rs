@@ -306,3 +306,45 @@ impl State {
         json!({"observations":self.observations.len(),"observationTtlMs":OBSERVATION_TTL.as_millis(),"pages":self.held.iter().map(|(page,held)|json!({"page":page,"state":held.snapshot()})).collect::<Vec<_>>()})
     }
 }
+
+/// Normalize key names before the host checks its layout.
+#[must_use]
+pub fn key_name(key: &str) -> String {
+    let mut modifiers = Vec::new();
+    let mut rest = key;
+    while let Some((prefix, after)) = rest.split_once(['-', '+']) {
+        let modifier = match prefix.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Control",
+            "alt" => "Alt",
+            "shift" => "Shift",
+            "meta" | "cmd" => "Meta",
+            "controlormeta" => "ControlOrMeta",
+            _ => break,
+        };
+        if after.is_empty() {
+            break;
+        }
+        modifiers.push(modifier);
+        rest = after;
+    }
+    let name = match rest.to_ascii_lowercase().as_str() {
+        "esc" | "escape" => "Escape",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        "space" => "Space",
+        "enter" => "Enter",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        _ => rest,
+    };
+    modifiers.push(name);
+    modifiers.join("+")
+}

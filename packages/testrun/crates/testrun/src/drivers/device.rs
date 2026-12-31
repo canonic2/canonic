@@ -1,7 +1,8 @@
 //! Map the shared device operations to the local manager.
 use crate::error::Error;
-use canonic_driver_kit::capability::{Capabilities, Profile, Request, Scope};
-use canonic_driver_kit::device::{Action, Backend, Connection, Refusal, Replacement, Screen};
+use crate::goal::run::device_session::{Backend, Capabilities};
+use canonic_driver_kit::capability::{Profile, Request, Scope};
+use canonic_driver_kit::device::{Action, Connection, Refusal, Replacement, Screen};
 use serde_json::{Value, json};
 type Result<T, E = Refusal> = std::result::Result<T, E>;
 

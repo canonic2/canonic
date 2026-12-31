@@ -1,0 +1,40 @@
+[package]
+name = "canonic-driver-kit-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Host process execution, private artifacts, leases, TLS, local IPC and schemas for Driver Kit"
+
+[dependencies]
+canonic-driver-kit-core = { workspace = true, features = ["mcp"] }
+canonic-driver-kit-device.workspace = true
+canonic-mcp-kit.workspace = true
+canonic-supervisor-kit.workspace = true
+base64.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+ureq.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+sha1.workspace = true
+tempfile.workspace = true
+
+[features]
+test-support = []
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+dirs.workspace = true
+windows-sys.workspace = true
+
+[lints]
+workspace = true

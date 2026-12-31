@@ -1,8 +1,8 @@
 //! Installed CONNECT routing and credential ownership against unchanged APIRequest.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_proxy.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_proxy.rs"]
 pub(super) mod tunnel;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 struct Case {

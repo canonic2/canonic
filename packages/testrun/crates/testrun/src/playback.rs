@@ -1,69 +1,17 @@
-//! Mobile playback capability: validation, per-controller native owners and bounded results.
+//! Mobile playback coordination over Driver Kit's Android, iOS and media playback drivers.
 use crate::error::{Error, Result};
+pub(crate) use canonic_driver_kit_media::playback::{
+    mutation, operation, probe, schema, stamp, validate, validate_platform,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-mod android;
+use canonic_driver_kit_android::playback as android;
 #[cfg(target_os = "macos")]
-mod ios;
-pub(crate) mod probe;
-pub(crate) mod schema;
+use canonic_driver_kit_ios::playback as ios;
 #[cfg(test)]
 mod tests;
-
-#[must_use]
-pub(crate) fn operation(name: &str) -> bool {
-    matches!(
-        name,
-        "media_status" | "media_send" | "volume_get" | "volume_set" | "audio_probe"
-    )
-}
-
-#[must_use]
-pub(crate) fn mutation(name: &str) -> bool {
-    matches!(name, "media_send" | "volume_set" | "audio_probe")
-}
-
-/// What the selected target's platform supports. Android capture reroutes
-/// output, so it needs the caller's explicit consent.
-pub(crate) fn validate_platform(name: &str, args: &Value, android: bool) -> Result<()> {
-    let unavailable = |message: &str| Err(Error::new("CAPABILITY_UNAVAILABLE", message));
-    match name {
-        "media_status" | "volume_get" | "volume_set" if !android => {
-            unavailable("Media state and volume are available on Android only")
-        }
-        "media_send" if android && args["destination"]["kind"] == "system_player" => {
-            unavailable("Android media commands need a media_session destination from media_status")
-        }
-        "media_send" if !android && args["destination"]["kind"] != "system_player" => {
-            unavailable("iOS media commands go to the system_player destination")
-        }
-        "media_send" if !android && args.get("observeForMs").is_some() => {
-            unavailable("iOS media commands cannot observe their effect")
-        }
-        "media_send"
-            if android
-                && args["command"]
-                    .as_str()
-                    .is_some_and(|c| c.starts_with("volume_")) =>
-        {
-            unavailable("Android volume buttons are sent with volume_set adjust")
-        }
-        "audio_probe" if android && args["acceptRouteChange"] != true => Err(Error::invalid(
-            "Android audio capture changes output routing; supply acceptRouteChange: true",
-        )),
-        _ => Ok(()),
-    }
-}
-pub(crate) fn validate(name: &str, args: &Value) -> Result<()> {
-    let definition = schema::tools()
-        .into_iter()
-        .find(|v| v["name"] == name)
-        .ok_or_else(|| Error::invalid("Media operation is not registered"))?;
-    crate::schema::validate(&definition["inputSchema"], args)?;
-    canonic_driver_kit::capability::validate_playback(name, args)
-}
 
 #[derive(Default)]
 pub(crate) struct Owners {
@@ -207,17 +155,29 @@ impl Owners {
                 .clone();
             let args = args.clone();
             job.run(async move {
-                if context.deadline.saturating_duration_since(tokio::time::Instant::now())<std::time::Duration::from_millis(args["durationMs"].as_u64().unwrap_or(2000)+13000) {
+                if context
+                    .deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    < std::time::Duration::from_millis(
+                        args["durationMs"].as_u64().unwrap_or(2000) + 13000,
+                    )
+                {
                     return Err(probe::failed("insufficient_capture_budget"));
                 }
                 let observed_start = probe::utc();
-                let capture=helper.probe(&args,context.deadline-std::time::Duration::from_secs(10)).await;
-                let mut result=match capture {
-                    Err(error) if error.code=="MEDIA_HELPER_FAILED"=>{
-                        let cleanup=helper.close().await;
-                        return Err(probe::failed("helper_capture_or_cleanup").details(json!({"cause":error,"cleanup":cleanup.as_ref().err(),"cleanupVerified":cleanup.is_ok()})));
-                    },
-                    result=>result?,
+                let capture = helper
+                    .probe(&args, context.deadline - std::time::Duration::from_secs(10))
+                    .await;
+                let mut result = match capture {
+                    Err(error) if error.code == "MEDIA_HELPER_FAILED" => {
+                        let cleanup = helper.close().await;
+                        return Err(probe::failed("helper_capture_or_cleanup").details(json!({
+                            "cause": error,
+                            "cleanup": cleanup.as_ref().err(),
+                            "cleanupVerified": cleanup.is_ok()
+                        })));
+                    }
+                    result => result?,
                 };
                 // Audio bytes must never enter errors, journals or automatic tool attachments.
                 let encoded = result.as_object_mut().and_then(|v| v.remove("pcmBase64"));
@@ -233,7 +193,13 @@ impl Owners {
                     || result["frameCount"] != frames
                     || result["cleanupVerified"] != true
                 {
-                    return Err(probe::failed("invalid_measurement_response").details(json!({"phase":"invalid_measurement_response","cleanupVerified":result["cleanupVerified"]==true,"partial":probe::diagnostics(&result)})));
+                    return Err(
+                        probe::failed("invalid_measurement_response").details(json!({
+                            "phase": "invalid_measurement_response",
+                            "cleanupVerified": result["cleanupVerified"] == true,
+                            "partial": probe::diagnostics(&result)
+                        })),
+                    );
                 }
                 if (args["retainClip"] == true) != encoded.is_some() {
                     return Err(probe::failed("clip_consent_or_missing_samples"));
@@ -269,15 +235,4 @@ impl Owners {
             }
         }
     }
-}
-
-pub(crate) fn stamp(value: &mut Value, target: &crate::targets::Target) {
-    value["targetId"] = json!(target.identity.target_id);
-    value["generation"] = json!(target.identity.generation);
-    value["observedAt"] = json!(
-        time::OffsetDateTime::now_utc()
-            .format(&time::format_description::well_known::Rfc3339)
-            .unwrap_or_default()
-    );
-    value["audibility"] = json!("unverified");
 }

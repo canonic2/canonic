@@ -13,6 +13,7 @@ on:
       - '.github/scripts/*release_notes.py'
       - 'LICENSE'
       - 'packages/driver-kit/**'
+      - 'packages/agent-kit/**'
       - 'packages/mcp-kit/**'
       - 'packages/supervisor-kit/**'
   workflow_dispatch:
@@ -37,4 +38,6 @@ jobs:
     with:
       package: driver-kit
       library: true
-      tests: all()
+      workspace: true
+      lint-workspace: true
+      tests: test(browser::profiles::windows::tests::) + test(terminal::tests::) + package(canonic-driver-kit)

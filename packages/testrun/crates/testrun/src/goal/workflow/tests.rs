@@ -648,7 +648,7 @@ async fn snapshot_acceptance_keeps_same_stem_goals_independent() {
 
 #[test]
 fn ui_workflows_dispatch_structured_actions_to_the_selected_surface() {
-    use canonic_driver_kit::command::{Command, Surface};
+    use crate::goal::run::workflow::command::{Command, Surface};
     use canonic_workflow_kit::{Action, Completion, Driver, Event, Workflow};
     for (source, surface, expected) in [
         (

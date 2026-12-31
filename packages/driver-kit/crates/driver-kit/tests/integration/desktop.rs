@@ -1,10 +1,9 @@
 use canonic_driver_kit::{
-    command::Selector,
     desktop::{
         Action, Assurance, Backend, Control, Mode, Plan, Session, Snapshot, State, Strategy,
         native::{Native, Platform},
     },
-    element::Element,
+    element::{Element, Selector},
     error::{Error, Result},
 };
 use serde_json::{Value, json};

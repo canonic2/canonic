@@ -7,9 +7,9 @@ trap 'rm -rf "$build"' EXIT
 xcrun clang -fobjc-arc -fblocks -Wall -Wextra -Wno-unused-parameter \
   -I "$root/tests/fixtures/concrete-tap" -I "$root/../../runner/ios" \
   -framework Foundation -framework CoreGraphics \
-  "$root/../../runner/ios/ConcreteTap.m" "$root/../../runner/ios/RunnerIssueCase.m" \
-  "$root/../../runner/ios/FocusedInput.m" \
-  "$root/../../runner/ios/RunnerQuiescence.m" \
+  "$root/../../../driver-kit/crates/driver-kit-ios/runner/ios/ConcreteTap.m" "$root/../../../driver-kit/crates/driver-kit-ios/runner/ios/RunnerIssueCase.m" \
+  "$root/../../../driver-kit/crates/driver-kit-ios/runner/ios/FocusedInput.m" \
+  "$root/../../../driver-kit/crates/driver-kit-ios/runner/ios/RunnerQuiescence.m" \
   "$root/tests/fixtures/concrete-tap/main.m" \
   -o "$build/concrete-tap-tests"
 "$build/concrete-tap-tests"

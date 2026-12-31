@@ -1,0 +1,36 @@
+[package]
+name = "canonic-driver-kit-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Private media framing, image capture/settling, audio probes and feed/viewer transport for Driver Kit"
+
+[dependencies]
+axum.workspace = true
+canonic-driver-kit-core.workspace = true
+canonic-driver-kit-device.workspace = true
+canonic-driver-kit-host.workspace = true
+futures-util.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+uuid.workspace = true
+
+[dev-dependencies]
+canonic-supervisor-kit.workspace = true
+tempfile.workspace = true
+tokio-tungstenite.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+canonic-supervisor-kit.workspace = true
+
+[lints]
+workspace = true

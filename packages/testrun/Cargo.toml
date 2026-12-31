@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/testrun", "crates/testrun-foundation", "crates/testrun-diagnostics", "crates/testrun-host", "crates/testrun-android", "crates/testrun-simulator", "crates/testrun-browser", "crates/testrun-browser-wire", "crates/testrun-media", "crates/testrun-control", "crates/testrun-build", "crates/testrun-native", "crates/testrun-http", "xtask"]
+members = ["crates/testrun", "crates/testrun-diagnostics", "xtask"]
 default-members = ["crates/testrun"]
 resolver = "3"
 

@@ -1,7 +1,7 @@
 //! Installed dedicated-worker credentials and context headers; shared workers
 //! keep the pinned Chromium boundary.
 use super::*;
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_defaults.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_defaults.rs"]
 mod wire;
 
 /// One long-lived blob worker per page answers each posted URL with its status.

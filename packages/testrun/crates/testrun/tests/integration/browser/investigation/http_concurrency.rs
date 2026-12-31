@@ -1,7 +1,7 @@
 //! Independent pinned HTTP concurrency and installed ownership checkpoints.
 use super::*;
 
-#[path = "../../../../../testrun-http/tests/fixtures/browser_http_concurrency.rs"]
+#[path = "../../../../../../../driver-kit/crates/driver-kit-http/tests/fixtures/browser_http_concurrency.rs"]
 mod wire;
 
 async fn submit(

@@ -52,11 +52,11 @@ impl MetadataSite {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
         use tokio_rustls::{TlsAcceptor, rustls};
         let cert = CertificateDer::from_pem_slice(include_bytes!(
-            "../../../../../testrun-http/src/browser/http/fixtures/server.pem"
+            "../../../../../../../driver-kit/crates/driver-kit-http/src/browser/http/fixtures/server.pem"
         ))
         .unwrap();
         let key = PrivateKeyDer::from_pem_slice(include_bytes!(
-            "../../../../../testrun-http/src/browser/http/fixtures/server-key.pem"
+            "../../../../../../../driver-kit/crates/driver-kit-http/src/browser/http/fixtures/server-key.pem"
         ))
         .unwrap();
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(

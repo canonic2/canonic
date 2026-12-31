@@ -1,28 +1,20 @@
 # Testrun development
 
 The package root is a virtual Cargo workspace. `crates/testrun/` owns CLI/MCP
-and catalog composition, manager workflows, discovery, collection and product
-integration tests. Default Cargo commands select this product; `xtask/` owns
-developer and release tasks. Internal crates have `publish = false`.
-The product and its internal crates inherit the version in the root
-`[workspace.package]`; update that version and `Cargo.lock` together for a bump.
-The lockfile, toolchain, Cargo configuration, profiles and shared lints stay
-at the root, alongside docs, native bridges, runner/helper assets, probes,
-skills and release resources. Build scripts use explicit paths to these assets.
+and catalog composition, goal/suite execution (`goal/run/{browser_session,device_session}.rs`),
+manager workflows, discovery, collection and product integration tests. Default
+Cargo commands select this product; `crates/testrun-diagnostics/` owns offline
+diagnostic analysis; `xtask/` owns developer and release tasks. Internal crates
+have `publish = false`. The product and `testrun-diagnostics` inherit the
+version in the root `[workspace.package]`; update that version and `Cargo.lock`
+together for a bump. Concrete platform drivers (browsers, HTTP, Android, iOS
+Simulator and physical devices, desktop, isolated CLI/PTY/MCP programs,
+media/capture/control and bundled native/helper/runner assets) live in
+[`packages/driver-kit/`](../driver-kit/DEVELOPMENT.md).
 
 | Crate under `crates/` | Owns |
 | --- | --- |
-| `testrun-foundation` | Driver Kit error, UI and reference re-exports, target data, shared verb schemas, paging, private artifacts, leases and TLS configuration |
-| `testrun-host` | Bounded processes, durable records, outcome archives and private local IPC |
-| `testrun-control` | Input authority and viewer channels; product supplies mobile action validation |
-| `testrun-media` | Media packets, grants and feed/viewer transport; mobile feeds retain source guards in product adapters |
-| `testrun-build` | Build input fingerprints and successful artifact caching |
-| `testrun-native` | Native compilation/linkage and full-track video verification |
-| `testrun-android` | Android transport, input, hierarchy, capture, apps, connectivity and helper generation |
-| `testrun-simulator` | Simulator capture/input sources, incarnation checks and native workers; product retains discovery/boot policy |
-| `testrun-browser-wire` | Pinned protocol schemas, object tables, Playwright/CDP connections and resource indexing |
-| `testrun-http` | Host HTTP contexts, requests, cookie/TLS/proxy transports, response evidence and shared request data |
-| `testrun-browser` | Engine preparation, sessions, routing, browser storage and diagnostics; converts browser state into plain HTTP options |
+| `testrun` | CLI, MCP server and catalog, YAML/Markdown goal and suite execution, QA sessions, manager daemon, host/device setup, diagnostics collection and product integration tests |
 | `testrun-diagnostics` | Bounded offline decoders, analysis models, query and comparison; product retains collection, worker launch and symbolication |
 
 ## Workflow hosts and goal fixtures
@@ -30,12 +22,13 @@ skills and release resources. Build scripts use explicit paths to these assets.
 [Workflow Kit](../workflow-kit/README.md) compiles [YAML goals](docs/workflows.md)
 and schedules actions. `crates/testrun/src/goal/workflow.rs` binds inputs,
 scripts and accounts before execution. `goal/run/workflow.rs` coordinates the
-isolated host and evidence. `drivers.rs` supplies browser and device backends
-to [Driver Kit](../driver-kit/README.md). Browser `contract::RuntimeOptions`
+isolated host and evidence, and `goal/run/{browser_session,device_session}.rs`
+own named page/app goal-session dispatch. `drivers.rs` supplies browser and
+device backends backed by [Driver Kit](../driver-kit/README.md). Browser `contract::RuntimeOptions`
 binds the browser request model to native options. The runtime submits typed
 requests to the owning session. `drivers/device.rs` maps device actions to
 the manager and retains platform setup, control paths and artifact handling.
-Managed input and goal steps share the kit's validation and selection rules. [Connection Kit](../connection-kit/README.md)
+Managed input and goal steps share Driver Kit's validation and selection rules. [Connection Kit](../connection-kit/README.md)
 supplies in-memory account bindings for HTTP and MCP. The Testrun dependency
 disables native credential stores.
 
@@ -50,14 +43,16 @@ Reusable fixture applications and their executable goals live in
 `fixtures/shared/diagnostics/`. Each app has its own `goals/` and `testrun.yml`.
 Framework preparation copies those goals into the generated project.
 
-Each capability's unit tests and protocol fixtures live with it. Select the owner with
-`cargo test --locked -p canonic-testrun-http --lib <filter>` for HTTP,
-`-p canonic-testrun-browser` for sessions, `-p canonic-testrun-browser-wire`
-for wire protocols, or `-p canonic-testrun-diagnostics` for offline analysis. Product integration
+Platform driver unit tests and protocol fixtures live in `packages/driver-kit/`.
+Run them from `packages/driver-kit/` with `cargo nextest run --locked -p canonic-driver-kit-http`,
+`-p canonic-driver-kit-browser`, `-p canonic-driver-kit-browser-wire`,
+`-p canonic-driver-kit-android`, `-p canonic-driver-kit-ios`, or
+`-p canonic-driver-kit-program`. Run offline diagnostic analysis unit tests here
+with `cargo test --locked -p canonic-testrun-diagnostics`. Product integration
 tests use the re-exported capability interfaces. Internal crates never depend
-on the product. Native sources and helper assets remain at the package root;
-their owning crate's build script compiles them. Runtime source identity walks
-local crate dependencies as well as product assets.
+on the product. Native sources, helper assets and the iOS runner live inside
+their owning `driver-kit-*` crates. Runtime source identity walks local crate
+dependencies as well as product assets.
 
 Run Cargo from this package, where rustup selects the pinned toolchain. A
 focused run is `cargo test --locked --lib <filter> -- --test-threads=4`; replace

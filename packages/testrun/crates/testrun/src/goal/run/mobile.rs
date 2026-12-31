@@ -8,7 +8,7 @@ use super::browser::{Screenshot, seconds};
 use super::{Runner, Step0, expand};
 use crate::goal::element::Element;
 use canonic_driver_kit::device::{Action, Refusal, describe, describe_matches, nodes};
-pub(super) type Devices = canonic_driver_kit::device::Devices<crate::drivers::Device>;
+pub(super) type Devices = super::device_session::Devices<crate::drivers::Device>;
 use crate::goal::page::{Direction, State, mobile_key};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
