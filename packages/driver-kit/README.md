@@ -8,30 +8,38 @@ products and automation apps can compose them directly.
 
 ## Add the library
 
-Use Rust 1.102 or newer. Add the umbrella crate or the individual component
-crates you need to your `Cargo.toml`.
+Use Rust 1.102 or newer. For a first example, add the umbrella crate and
+`serde_json` to your application's `Cargo.toml`. The default features include
+device and desktop support. You can compile selectors without a live target.
 
 ```toml
 [dependencies]
-canonic-driver-kit = { version = "0.4.0", features = ["browser", "program"] }
+canonic-driver-kit = "0.4.0"
+serde_json = "1"
 ```
 
-Select an element once and compile it for web or mobile accessibility trees:
+In `src/main.rs`, compile one selector for web and mobile accessibility trees.
 
 ```rust
 use canonic_driver_kit::element::Selector;
 use serde_json::json;
 
-fn button() -> Result<(), String> {
+fn main() -> Result<(), String> {
     let selector: Selector =
         serde_json::from_value(json!({"role":"button","name":"Save"}))
             .map_err(|e| e.to_string())?;
     let element = selector.element()?;
-    let _browser = element.locator();
-    let _device = element.mobile()?;
+    let browser = element.locator().selector()?;
+    let mobile = element.mobile()?;
+    println!("{browser}");
+    println!("{}", mobile.target[0]);
     Ok(())
 }
 ```
+
+Running the example prints the browser locator and a mobile query for the
+Save button. Enable `browser` to run a browser engine or `program` to drive
+a command, terminal or MCP server. Your application authorizes each target.
 
 ## Choose a component
 
@@ -52,7 +60,6 @@ bundled. Depend on a component directly or select a platform feature on
 | `canonic-driver-kit-browser` | Browser engine selection, connection ownership and public session API |
 | `canonic-driver-kit-selectors` | Elements, locators, selectors and browser references |
 | `canonic-driver-kit-browser-contracts` | Typed browser requests, pages and input |
-| `canonic-driver-kit-device-tools` | Mobile tool schemas, validation and UI pagination |
 | `canonic-driver-kit-browser-regexp` | ECMAScript matching for HTTP and browser routes |
 | `canonic-driver-kit-browser-media` | Native browser capture and encoding bridges |
 | `canonic-driver-kit-browser-preparation` | Pinned downloads, verification and cached browser bundles |
@@ -72,7 +79,13 @@ bundled. Depend on a component directly or select a platform feature on
 - [Host guide](docs/README.md) explains the driver crates and platform prerequisites.
 - [Desktop sessions](docs/desktop.md) covers supported launch modes, helpers and interaction limits.
 - [Actions and selectors](docs/actions.md) lists selector and request shapes.
-- [Development](DEVELOPMENT.md) lists build and test commands.
+
+## Development
+
+See [Development](DEVELOPMENT.md) for the crate layout, focused checks and
+a [Rust selector example](crates/driver-kit/examples/selection.rs) for this checkout.
+
+## License
 
 See the [license](LICENSE), [third-party files](crates/driver-kit-selectors/third-party/playwright/)
 and [changelog](CHANGELOG.md).

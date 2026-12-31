@@ -11,5 +11,6 @@ use canonic_driver_kit_native as _;
 pub mod android;
 pub mod network;
 pub mod playback;
+pub use android::{Android, Device};
 
 pub const ANDROID_HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/classes.dex"));

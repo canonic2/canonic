@@ -62,20 +62,41 @@ pub fn windows_arm64_bundle_host() -> bool {
 }
 
 pub fn root() -> Result<PathBuf> {
-    if let Some(root) = std::env::var_os("TESTRUN_BROWSER_ROOT") {
-        let root = PathBuf::from(root);
+    let settings = canonic_driver_kit_host::environment::settings();
+    // Standalone acceptance fixtures have no application startup to configure the driver.
+    #[cfg(any(
+        feature = "acceptance-browser-lifecycle",
+        feature = "acceptance-browser-public"
+    ))]
+    let fixture = std::env::var_os("TESTRUN_BROWSER_ROOT").map(PathBuf::from);
+    #[cfg(not(any(
+        feature = "acceptance-browser-lifecycle",
+        feature = "acceptance-browser-public"
+    )))]
+    let fixture = None;
+    cache_root(settings, fixture)
+}
+
+fn cache_root(
+    settings: &canonic_driver_kit_host::environment::Settings,
+    fixture: Option<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(root) = settings.browser_root.as_ref().or(fixture.as_ref()) {
         if !root.is_absolute() {
-            return Err(Error::invalid("TESTRUN_BROWSER_ROOT must be absolute"));
+            return Err(Error::invalid("Browser root must be absolute"));
         }
-        return Ok(root);
+        return Ok(root.clone());
     }
     let host = Host::current().unwrap_or(Host::Macos15X64);
-    let root = if cfg!(windows) {
-        dirs::data_local_dir().map(|path| path.join("Testrun/browser-bundles"))
-    } else {
-        std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join(".local/share/testrun/browser-bundles"))
-    };
+    let root = settings.browser_cache.clone().or_else(|| {
+        if cfg!(windows) {
+            dirs::data_local_dir().map(|path| path.join("CanonicDriverKit/browser-bundles"))
+        } else {
+            std::env::var_os("HOME").map(|home| {
+                PathBuf::from(home).join(".local/share/canonic-driver-kit/browser-bundles")
+            })
+        }
+    });
     root.map(|root| root.join(format!("v1-{}", host.bundle_label())))
         .ok_or_else(|| Error::new("HOST_IO", "Cannot locate the private browser cache"))
 }
@@ -357,4 +378,12 @@ pub async fn prepare_in(
         bundle.select_platform(platform);
     }
     Ok(bundle)
+}
+
+#[test]
+fn acceptance_cache_is_explicit_and_never_falls_back_for_a_relative_path() {
+    let settings = canonic_driver_kit_host::environment::Settings::default();
+    let cache = std::env::temp_dir().join("owned-browser-fixture");
+    assert_eq!(cache_root(&settings, Some(cache.clone())).unwrap(), cache);
+    assert!(cache_root(&settings, Some("relative".into())).is_err());
 }

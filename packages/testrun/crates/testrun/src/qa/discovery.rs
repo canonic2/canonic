@@ -86,7 +86,7 @@ impl Reader {
                 }
                 let target = super::arguments::field(&args, "targetId")?;
                 if target.starts_with("android:") {
-                    crate::android::Android::default().doctor(target).await
+                    crate::android::doctor(&crate::android::Android::default(), target).await
                 } else if target.starts_with("simulator:") {
                     let found = self.0.refresh("simulator").await?.into_iter()
                         .find(|t| t.identity.target_id == target)
@@ -172,7 +172,7 @@ impl Server {
         if list.probe {
             targets = attach_readiness(targets, probe_deadline, |target| async move {
                 if target.starts_with("android:") {
-                    crate::android::Android::default().doctor(&target).await
+                    crate::android::doctor(&crate::android::Android::default(), &target).await
                 } else {
                     crate::device_setup::doctor(&target).await
                 }

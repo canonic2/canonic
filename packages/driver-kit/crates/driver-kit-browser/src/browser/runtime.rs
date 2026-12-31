@@ -17,9 +17,48 @@ use std::{
 use tokio::time::Instant;
 use uuid::Uuid;
 
+mod operation;
 mod status_record;
+pub use operation::{Receipt, Response};
 
-pub use super::api::launch_options_error;
+pub fn launch_options_error(code: &'static str) -> Error {
+    let message = match code {
+        "MEDIA_FIXTURES_UNSUPPORTED" => "mediaFixtures require engine chrome",
+        "MEDIA_FIXTURE_PATH_INVALID" => "Media fixtures require a bounded host file path",
+        "BACKEND_UNAVAILABLE" => "Unsupported browser engine",
+        "BROWSER_CHANNEL_UNSUPPORTED" => "Installed Chrome and Edge channels require engine chrome",
+        "PROFILE_SELECTION_INVALID" => {
+            "Use a retained profile name or absolute borrowed directory path"
+        }
+        "DISPOSABLE_PROFILE_UNSUPPORTED" => {
+            "The disposable regular profile requires the managed Chrome for Testing build"
+        }
+        "PROFILE_MEDIA_FIXTURES_UNSUPPORTED" => "Media fixtures require an isolated launch",
+        "PROFILE_INITIAL_STORAGE_UNSUPPORTED" => {
+            "Use an explicit storage_apply after connecting to the regular profile context"
+        }
+        "PROFILE_CONTEXT_NETWORK_UNSUPPORTED" => {
+            "A Chrome profile supports launch proxy defaults; context proxy and client certificates require an isolated context"
+        }
+        "ATTACHMENT_LAUNCH_OPTIONS_UNSUPPORTED" => {
+            "Attachment selects a running browser; use only attachment and new-context options"
+        }
+        "ATTACHMENT_ADOPTED_CONTEXT_OPTIONS_UNSUPPORTED" => {
+            "Creation options require an isolated context created by this connection"
+        }
+        "ATTACHMENT_CONTEXT_HOST_RESOURCES_UNSUPPORTED" => {
+            "Attached contexts cannot use a host download directory or Chrome's host client-certificate tunnel"
+        }
+        "ATTACHMENT_ENDPOINT_INVALID" => {
+            "Use a loopback ws or an authenticated wss endpoint without credentials, queries or fragments"
+        }
+        "ATTACHMENT_ADOPTION_UNSUPPORTED" => {
+            "Only Chrome CDP can adopt an existing isolated context"
+        }
+        _ => "Unsupported browser launch options",
+    };
+    Error::new(code, message)
+}
 
 /// The target ID of browser connection `connection`.
 pub use canonic_driver_kit_host::browser_target::{TARGET_PREFIX, connection, target};
@@ -74,65 +113,13 @@ struct Cancel {
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|error| Error::invalid(error.to_string()))
 }
+/// Identifies lifecycle refusals for hosts that supply their own recovery advice.
+pub const LIFECYCLE_REFUSAL: &str = "Browser operation refused";
+
 fn lifecycle(error: super::session::Error) -> Error {
-    let message = match error.code {
-        "invalid_cursor" => "invalid_cursor: restart without a cursor",
-        "CAPABILITY_UNAVAILABLE" => {
-            "Read browser_doctor for this engine's operation scope and use a supported request"
-        }
-        "PRIVATE_STATE_REQUIRED" => {
-            "Use an absolute private regular state JSON file in a private directory owned by this user"
-        }
-        "STORAGE_BOUNDS" => "Use a storage-state file of at most 1 MiB",
-        "STORAGE_CAPACITY" => "Forget an owned storage snapshot before registering another",
-        "STORAGE_MERGE_UNSUPPORTED" => {
-            "Firefox and WebKit only replace storage; use mode replace, or merge on Chrome"
-        }
-        "STORAGE_FORMAT_UNSUPPORTED" => {
-            "Register a testrun-chrome-storage-v1 or Playwright storage-state file"
-        }
-        "STORAGE_BACKEND_MISMATCH" => {
-            "Register a snapshot that Chrome exported, or a Playwright storage-state file"
-        }
-        "STORAGE_TYPE_NOT_INCLUDED" => {
-            "Declare every storage type the snapshot's origins carry in its included section"
-        }
-        "CACHE_STORAGE_UNSUPPORTED" => "Cache Storage is available on Chrome only",
-        "BODY_RETENTION_UNSUPPORTED" => {
-            "This browser can't retain response bodies across navigation; start without retainResponseBodies and read each body before navigating"
-        }
-        "CACHE_STORAGE_PAGE_REQUIRED" => {
-            "Open a page in the context with page_create, then read its Cache Storage"
-        }
-        "CACHE_STORAGE_ENTRY_BOUNDS" => {
-            "The cache holds more than 1000 entries; read one entry by url instead"
-        }
-        "WEB_STORAGE_READ_BOUNDS" | "CACHE_STORAGE_READ_BOUNDS" => {
-            "The stored value exceeds 1 MiB and cannot be returned"
-        }
-        "EVENT_HISTORY_EXPIRED" => {
-            "Read events_read for the retained cursor range and inspect current state before starting a new event wait; do not repeat the triggering action automatically"
-        }
-        "EVENT_CURSOR_AHEAD" => "Use a cursor returned by events_read for this browser connection",
-        "CONTROL_NOT_OWNED" | "STALE_CONTROL_LEASE" | "CONTROL_HANDOFF_PENDING" => {
-            "Read control_status and explicitly acquire the current controlVersion before new input"
-        }
-        "SESSION_UNCERTAIN" => {
-            "Close owned pages with uncertain input before retrying control handoff"
-        }
-        _ => "Browser lifecycle request refused; inspect browser_status",
-    };
-    let mut result = Error::new(error.code, message);
+    let mut result = Error::new(error.code, LIFECYCLE_REFUSAL);
     if let Some(partial) = error.partial {
-        let next = if matches!(
-            error.code,
-            "SESSION_UNCERTAIN" | "CONTROL_HANDOFF_FAILED" | "STALE_CONTROL_LEASE"
-        ) {
-            "control_status"
-        } else {
-            "browser_status"
-        };
-        result = result.details(json!({"partial":partial,"nextAction":next}));
+        result = result.details(json!({"partial":partial}));
     }
     result
 }
@@ -237,7 +224,7 @@ impl Owners {
             .map_err(|_| Error::invalid("Expected browser operation UUID"))?;
         let request: Request = serde_json::from_value(request.clone())
             .map_err(|_| Error::invalid("Expected the original typed browser request"))?;
-        let entry = self.resolve(pool, &json!({}), Some(connection))?.unwrap();
+        let entry = self.entry(pool, connection)?;
         let session = entry
             .state
             .lock()
@@ -320,7 +307,7 @@ impl Owners {
         if is_status && status_history(&args, target.is_some())? {
             let connection =
                 target.ok_or_else(|| Error::invalid("Browser history requires targetId"))?;
-            let entry = self.resolve(id, &args, Some(connection))?.unwrap();
+            let entry = self.entry(id, connection)?;
             let session = entry
                 .state
                 .lock()
@@ -336,7 +323,7 @@ impl Owners {
             let page = session.operation_page(&args)?;
             return Ok(
                 json!({"targetId":self::target(connection),"operations":page.items,
-                "nextCursor":page.next_cursor,"testrunVersion":env!("CARGO_PKG_VERSION")}),
+                "nextCursor":page.next_cursor}),
             );
         }
         let waiting = is_status && waits(&args);
@@ -414,6 +401,16 @@ impl Owners {
         })
     }
 
+    fn entry(&self, pool: &str, connection: Uuid) -> Result<Arc<Entry>> {
+        self.resolve(pool, &Value::Null, Some(connection))?
+            .ok_or_else(|| Error::new("NOT_CONNECTED", "Browser is not connected"))
+    }
+
+    fn session_for(&self, pool: &str, connection: Uuid) -> Result<Session> {
+        let entry = self.entry(pool, connection)?;
+        Self::active_session(&entry)
+    }
+
     /// Submit an already typed request through the same owned session and
     /// admission checks as the external API.
     pub fn submit(
@@ -423,10 +420,7 @@ impl Owners {
         request: Request,
         timeout: Duration,
     ) -> Result<Uuid> {
-        let entry = self
-            .resolve(id, &Value::Null, Some(connection))?
-            .ok_or_else(|| Error::new("NOT_CONNECTED", "Browser is not connected"))?;
-        let session = Self::active_session(&entry)?;
+        let session = self.session_for(id, connection)?;
         let timeout_ms = u64::try_from(timeout.as_millis().max(1))
             .map_err(|_| Error::invalid("Invalid timeout"))?;
         session
@@ -442,9 +436,8 @@ impl Owners {
         let find = |connection: Uuid| held.and_then(|entries| entries.get(&connection).cloned());
         if let Some(connection) = target {
             return find(connection).map(Some).ok_or_else(|| {
-                Error::new("NOT_CONNECTED", "That browser is not connected").details(
-                    json!({"targetId":self::target(connection),"nextAction":"browser_connect"}),
-                )
+                Error::new("NOT_CONNECTED", "That browser is not connected")
+                    .details(json!({"targetId":self::target(connection)}))
             });
         }
         // A context, page or other reference names its connection.
@@ -477,8 +470,7 @@ impl Owners {
             [] => Err(Error::new(
                 "NOT_CONNECTED",
                 "No browser is connected; connect one first",
-            )
-            .details(json!({"nextAction":"browser_connect"}))),
+            )),
             _ if names_nothing => Ok(None),
             many => Err(Error::new(
                 "TARGET_REQUIRED",
@@ -819,9 +811,7 @@ fn status_page<T>(
         }
     }
     let page = builder.finish(rows.peek().is_some());
-    Ok(
-        json!({"browsers":page.items,"nextCursor":page.next_cursor,"testrunVersion":env!("CARGO_PKG_VERSION")}),
-    )
+    Ok(json!({"browsers":page.items,"nextCursor":page.next_cursor}))
 }
 
 /// Whether a browser status asks for operation history, after refusing
@@ -887,7 +877,7 @@ impl Entry {
         let deadline = Instant::now() + Duration::from_millis(status.wait_ms);
         if let Some(operation_id) = status.operation_id {
             let preparing = operation_id == self.state.lock().expect("Browser startup").operation;
-            let mut result = json!({"targetId":self::target(self.connection),"testrunVersion":env!("CARGO_PKG_VERSION")});
+            let mut result = json!({"targetId":self::target(self.connection)});
             result["operation"] = if preparing {
                 self.wait_preparation(deadline).await
             } else {
@@ -1082,15 +1072,8 @@ impl Entry {
             Some(limit) => session.compact_status(limit),
             None => session.status(),
         });
-        let mut snapshot = json!({"targetId":target(self.connection),"preparationOperationId":state.operation,"stage":if state.session.is_some(){"launched"}else{&state.stage},"failure":state.failure,"closing":state.closing,"startupOperationId":state.session.as_ref().map(Session::startup),"browser":browser,"testrunVersion":env!("CARGO_PKG_VERSION")});
+        let mut snapshot = json!({"targetId":target(self.connection),"preparationOperationId":state.operation,"stage":if state.session.is_some(){"launched"}else{&state.stage},"failure":state.failure,"closing":state.closing,"startupOperationId":state.session.as_ref().map(Session::startup),"browser":browser});
         snapshot["preparationOperation"] = state.operation();
-        // A failed start stays listed so its cause can be read; disconnect it
-        // before connecting again, or two browsers stay connected.
-        if (state.failure.is_some() && state.session.is_none())
-            || snapshot["browser"]["phase"] == "lost"
-        {
-            snapshot["nextAction"] = json!("browser_disconnect");
-        }
         snapshot
     }
 }
@@ -1131,52 +1114,6 @@ pub fn referenced(request: &Value) -> Option<Uuid> {
         serde_json::from_value::<super::contract::Reference>(request[field].clone()).ok()
     })
     .map(|reference| reference.connection_id)
-}
-
-/// Serve list/doctor in the client process without creating session references.
-pub fn inspect(name: &str, args: Value) -> Result<Value> {
-    match name {
-        "browser_list" => {
-            let include_details = args["includeDetails"] == true;
-            let engines = [
-                ("chrome", super::contract::Engine::Chrome),
-                ("firefox", super::contract::Engine::Firefox),
-                ("webkit", super::contract::Engine::Webkit),
-            ];
-            let page = crate::pagination::collect(
-                "browser_list",
-                &include_details,
-                &args,
-                engines
-                    .into_iter()
-                    .map(|(id, engine)| (id.as_bytes().to_vec(), engine)),
-                |engine| super::preparation::doctor(engine, include_details),
-                "browser_doctor",
-            )?;
-            Ok(json!({"browsers":page.items,"nextCursor":page.next_cursor}))
-        }
-        "browser_doctor" => {
-            let input: super::surface::EngineInput = parse(args)?;
-            super::preparation::doctor(input.engine, input.include_details)
-        }
-        _ => Err(Error::invalid("Unknown browser inspection")),
-    }
-}
-
-/// Reuse the owning contracts without opening a browser. Linux media capability
-/// inspection also probes the optional system GStreamer registry and plugins.
-pub fn diagnostic_capabilities() -> Value {
-    let host = super::preparation::unix_bundle_host() || super::preparation::windows_bundle_host();
-    let engines = [super::contract::Engine::Chrome,super::contract::Engine::Firefox,super::contract::Engine::Webkit].map(|engine|
-        json!({"engine":engine,"nativeContract":super::preparation::host_capabilities(engine)}));
-    json!({"registration":"implemented","availability":"unknown","hostSupported":host,
-        "readiness":"Use browser_doctor for dependency readiness; no browser is started by this catalog",
-        "engines":engines,
-        "workflow":{"capture":"browser_send returns operation.id; act also exposes actionId; browser_status exposes retained state and settlement",
-            "retain":"diagnostics_start source.kind:browser_operation with exact targetId, operationId and original request",
-            "analyze":"diagnostics_analyze/query for retained operation/event witnesses; heap_query/performance_query remain native owners",
-            "artifacts":"Native files/models remain browser-owned; explicit imports use their own format/size limits"},
-        "gaps":["renderer PID/birth mapping unregistered","no automatic subscription, profile, debugger attach or pause","no archive or heap decoder inferred from an operation receipt"]})
 }
 
 pub async fn offline(directory: PathBuf, owner_present: bool, args: &Value) -> Result<Value> {
@@ -1286,23 +1223,15 @@ pub fn compact_manager_status(args: &Value, mut result: Value) -> Result<Value> 
             let (row, operation) =
                 status_record::find_operation(rows, args["targetId"].as_str(), id)
                     .ok_or_else(|| lifecycle("UNKNOWN_OPERATION".into()))?;
-            return Ok(
-                json!({"targetId":row["targetId"],"testrunVersion":result["testrunVersion"],
-                "operation":operation,"browser":status_record::selection(&row["browser"])}),
-            );
+            return Ok(json!({"targetId":row["targetId"],
+                "operation":operation,"browser":status_record::selection(&row["browser"])}));
         }
         result["browser"] = status_record::selection(&result["browser"]);
         if let Some(fields) = result.as_object_mut() {
             fields.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "targetId"
-                        | "testrunVersion"
-                        | "operation"
-                        | "browser"
-                        | "live"
-                        | "state"
-                        | "message"
+                    "targetId" | "operation" | "browser" | "live" | "state" | "message"
                 )
             });
         }
@@ -1413,34 +1342,6 @@ mod tests {
     }
 
     #[test]
-    fn compact_discovery_browser_catalog_preserves_readiness_and_pages_the_selected_view() {
-        let reply = inspect("browser_list", json!({})).unwrap();
-        assert_eq!(reply["browsers"].as_array().unwrap().len(), 3);
-        assert!(reply.to_string().len() < 8192);
-        for row in reply["browsers"].as_array().unwrap() {
-            assert!(row.get("capabilities").is_none());
-            let details = inspect(
-                "browser_doctor",
-                json!({"engine":row["engine"],"includeDetails":true}),
-            )
-            .unwrap();
-            assert!(details["capabilities"].is_object());
-            let default = inspect("browser_doctor", json!({"engine":row["engine"]})).unwrap();
-            assert_eq!(&default, row);
-            for field in ["hostSupported", "state", "missing", "downloadBytes"] {
-                assert_eq!(default[field], details[field]);
-            }
-        }
-        let first = inspect("browser_list", json!({"limit":1})).unwrap();
-        let error = inspect(
-            "browser_list",
-            json!({"includeDetails":true,"cursor":first["nextCursor"]}),
-        )
-        .unwrap_err();
-        assert_eq!(error.code, "invalid_cursor");
-    }
-
-    #[test]
     fn browser_status_compacts_legacy_manager_replies() {
         let connection = Uuid::new_v4();
         let target = target(connection);
@@ -1454,7 +1355,7 @@ mod tests {
             |_| json!({"id":Uuid::new_v4(),"settled":true,"result":"unrelated".repeat(1024)}),
         ));
         let legacy = json!({
-            "targetId":target,"testrunVersion":"0.19.0",
+            "targetId":target,
             "browser":{"connectionId":connection,"phase":"ready","selectedPage":selected_page,
                 "operations":operations,"resources":[{"kind":"page"}]}
         });
@@ -1466,7 +1367,7 @@ mod tests {
             compact_manager_status(&json!({"operationId":selected}), exact).unwrap(),
             poll
         );
-        let fresh = json!({"targetId":target,"testrunVersion":"0.19.0","operation":operation,
+        let fresh = json!({"targetId":target,"operation":operation,
             "browser":{"connectionId":connection,"phase":"ready","selectedPage":selected_page}});
         assert_eq!(
             compact_manager_status(&json!({"operationId":uppercase}), fresh).unwrap(),
@@ -1474,7 +1375,7 @@ mod tests {
         );
         let other_target = self::target(Uuid::new_v4());
         let other = json!({"targetId":other_target,"browser":{"operations":[{"id":selected,"result":"other browser"}]}});
-        let list = json!({"testrunVersion":"0.19.0","browsers":[other,legacy]});
+        let list = json!({"browsers":[other,legacy]});
         assert_eq!(
             compact_manager_status(&json!({"targetId":target,"operationId":uppercase}), list)
                 .unwrap(),
@@ -1784,7 +1685,7 @@ mod tests {
         owners.close(&id).await.unwrap();
     }
     #[test]
-    fn a_failed_start_stays_listed_and_points_to_disconnect() {
+    fn a_failed_start_stays_listed_with_its_cause() {
         let entry = |failure: Option<&str>| Entry {
             connection: Uuid::new_v4(),
             state: Mutex::new(Starting {
@@ -1806,8 +1707,7 @@ mod tests {
         };
         let failed = entry(Some("BUNDLE_CORRUPT")).snapshot();
         assert_eq!(failed["failure"], "BUNDLE_CORRUPT");
-        assert_eq!(failed["nextAction"], "browser_disconnect");
-        assert!(entry(None).snapshot().get("nextAction").is_none());
+        assert!(entry(None).snapshot()["failure"].is_null());
     }
 
     #[tokio::test]

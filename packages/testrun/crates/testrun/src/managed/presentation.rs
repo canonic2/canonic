@@ -38,6 +38,15 @@ const DIRECT: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn error(mut error: Error) -> Error {
+    if error.code == "RUNNER_SETUP_REQUIRED" {
+        error.details = Some(json!({"nextAction":"connect","connect":{"setup":true}}));
+    }
+    if error.code == "DEVELOPER_SUPPORT_REQUIRED"
+        && let Some(details) = &mut error.details
+        && details["displayService"] == "absent"
+    {
+        details["nextAction"] = json!("doctor");
+    }
     if error.code.starts_with("SIGNING_") {
         error.details = error.details.take().map(clean);
         return error;

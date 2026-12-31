@@ -30,8 +30,7 @@ pub struct Device {
 impl Default for Android {
     fn default() -> Self {
         Self {
-            adb: std::env::var_os("TESTRUN_ADB")
-                .map_or_else(|| PathBuf::from("adb"), PathBuf::from),
+            adb: canonic_driver_kit_host::environment::settings().adb.clone(),
         }
     }
 }

@@ -5,7 +5,6 @@ pub use canonic_driver_kit_host::{artifacts, error, hex, lease, pagination, sche
 pub use canonic_driver_kit_media::media;
 pub use canonic_driver_kit_native as native;
 pub mod browser;
-mod catalog;
 
 #[cfg(any(test, feature = "http-fixtures"))]
 #[path = "../tests/fixtures/browser_http.rs"]

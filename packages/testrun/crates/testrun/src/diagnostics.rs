@@ -11,6 +11,8 @@ mod inspector;
 mod model;
 pub(crate) mod native_trace;
 mod observability;
+mod operation;
+pub use operation::Diagnostic;
 mod paging;
 mod privacy;
 mod projection;
@@ -40,7 +42,7 @@ pub(crate) use surface::{definition, tools};
 use tokio::sync::watch;
 
 pub(crate) fn handles(name: &str) -> bool {
-    canonic_driver_kit::capability::Diagnostic::named(name).is_some()
+    Diagnostic::named(name).is_some()
 }
 pub(crate) fn inspects(name: &str) -> bool {
     matches!(

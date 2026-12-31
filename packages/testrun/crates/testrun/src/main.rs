@@ -7,6 +7,10 @@ fn main() -> ExitCode {
     if let Some(status) = testrun::guard_exec_entry() {
         return status;
     }
+    if let Err(error) = testrun::drivers::configure_drivers() {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
     let input = match testrun::cli::parse() {
         Ok(input) => input,
         Err(status) => return status,

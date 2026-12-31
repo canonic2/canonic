@@ -192,6 +192,27 @@ async fn browser_viewers_require_frame_acks_and_skip_replaced_frames() {
     assert!(!media.broker.parent().unwrap().exists());
 }
 #[test]
+fn malformed_packets_do_not_advance_the_decoder() {
+    let metadata = json!({"seq":"1","codec":"h264"});
+    assert!(encode_packet(&metadata, b"frame", 3, true).is_err());
+    let mut frame = Frame {
+        packet: Vec::new(),
+        metadata,
+        configuration: None,
+        received: std::time::Instant::now(),
+    };
+    let mut decoder = Decoder::default();
+    assert!(!decoder.accept(&frame));
+    frame.packet = encode_packet(&frame.metadata, b"config", 2, true).unwrap();
+    assert!(!decoder.accept(&frame));
+    frame.packet = encode(&frame.metadata, b"frame").unwrap();
+    let last = frame.packet.pop().unwrap();
+    assert!(!decoder.accept(&frame));
+    frame.packet.push(last);
+    assert!(decoder.accept(&frame));
+}
+
+#[test]
 fn h264_consumers_resume_only_at_decodable_keyframes() {
     let make = |seq: &str, keyframe| Frame {
         packet: encode_packet(&json!({}), b"frame", 1, keyframe).unwrap(),

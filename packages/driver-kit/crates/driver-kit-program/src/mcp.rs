@@ -1,12 +1,12 @@
 //! `mcp` targets: an MCP client over stdio (newline-delimited JSON-RPC) or
 //! Streamable HTTP.
 //!
-//! Testrun negotiates the protocol (the `initialize` handshake for dated
+//! The client negotiates the protocol (the `initialize` handshake for dated
 //! versions up to 2025-11-25, per-request `_meta` for 2026-07-28 and later),
 //! records every message in both directions, answers server requests
 //! (`ping`, `roots/list`, elicitation from queued answers) and classifies
 //! each failure as `transport`, `auth`, `protocol`, `tool`, `schema` or
-//! `timeout`. Results are observations, never Testrun errors, so a goal or
+//! `timeout`. Results are observations, never client errors, so a goal or
 //! agent can assert on a failing server.
 
 use super::{Exit, Shared, transcript::Source};
@@ -24,9 +24,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 pub const LEGACY_PROTOCOL: &str = "2025-11-25";
 /// The first version with per-request negotiation.
 pub const MODERN_PROTOCOL: &str = "2026-07-28";
-/// Versions Testrun speaks.
+/// Versions the client speaks.
 pub const PROTOCOLS: [&str; 3] = ["2025-06-18", LEGACY_PROTOCOL, MODERN_PROTOCOL];
-/// Largest message Testrun accepts from a server.
+/// Largest message the client accepts from a server.
 const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 /// Server messages kept for `wait`.
 const MAX_MESSAGES: usize = 1000;
@@ -534,7 +534,7 @@ impl Inner {
                         }
                     }
                     _ => Some(Err(
-                        json!({"code":-32601,"message":format!("Testrun does not support {method}")}),
+                        json!({"code":-32601,"message":format!("The client does not support {method}")}),
                     )),
                 };
                 match reply {
@@ -724,7 +724,8 @@ fn client_capabilities() -> Value {
 }
 
 fn client_info() -> Value {
-    json!({"name":"testrun","version":env!("CARGO_PKG_VERSION")})
+    let host = canonic_driver_kit_host::environment::settings();
+    json!({"name":host.client_name,"version":host.client_version})
 }
 
 /// The observation of one exchange.

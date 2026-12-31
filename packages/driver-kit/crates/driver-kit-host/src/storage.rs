@@ -130,19 +130,19 @@ pub fn versioned<T: DeserializeOwned>(
     }
     let damaged = || {
         Error::new("STATE_IO", format!("The {record} is damaged"))
-            .details(serde_json::json!({"path":path,"recovery":"Inspect or remove the file; Testrun leaves it unchanged"}))
+            .details(serde_json::json!({"path":path,"recovery":"Inspect or remove the file; the file is unchanged"}))
     };
     let header: Header = serde_json::from_slice(bytes).map_err(|_| damaged())?;
     if header.version != supported {
         let recovery = if header.version > supported {
-            "Upgrade Testrun, or use the newer Testrun that wrote it; this file is unchanged"
+            "Use the version that wrote this record; this file is unchanged"
         } else {
-            "No released Testrun wrote this version; inspect or remove the file, which is unchanged"
+            "Unsupported record format; inspect or remove the file, which is unchanged"
         };
         return Err(Error::new(
             "STATE_FORMAT",
             format!(
-                "The {record} has format version {}; this Testrun reads version {supported}",
+                "The {record} has format version {}; this reader supports version {supported}",
                 header.version
             ),
         )

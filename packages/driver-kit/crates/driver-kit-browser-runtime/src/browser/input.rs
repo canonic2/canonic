@@ -87,3 +87,49 @@ pub fn status_schema(reference: &Value) -> Value {
         }}}}}
     }})
 }
+
+/// Decode a viewer's input using the same bounds as native page input.
+/// Only the viewer wire format uses `action` for the input discriminator.
+pub fn viewer_request(
+    page: super::contract::Reference,
+    input: &Value,
+) -> crate::error::Result<super::contract::Request> {
+    let invalid = || crate::error::Error::invalid("Invalid browser input");
+    let mut request = json!({"operation":"page_input","page":page,"actions":input["actions"]});
+    if !input["observation"].is_null() {
+        request["observation"] = input["observation"].clone();
+    }
+    for action in request["actions"].as_array_mut().ok_or_else(invalid)? {
+        let fields = action.as_object_mut().ok_or_else(invalid)?;
+        let kind = fields.remove("action").ok_or_else(invalid)?;
+        if fields.insert("kind".into(), kind).is_some() {
+            return Err(invalid());
+        }
+    }
+    static SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        let reference = super::contract::schemas()["request"]["$defs"]["browserReference"].clone();
+        schemas(&reference).remove(0)
+    });
+    crate::schema::validate(&SCHEMA, &request)?;
+    serde_json::from_value(request).map_err(|_| invalid())
+}
+
+#[test]
+fn viewer_input_uses_native_limits_and_rejects_conflicting_tags() {
+    let page = super::contract::Reference {
+        connection_id: uuid::Uuid::new_v4(),
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+    };
+    let mut input = json!({"actions":[{"action":"key_press","key":"A"}]});
+    assert!(viewer_request(page, &input).is_ok());
+    input["actions"][0]["kind"] = json!("mouse_up");
+    assert!(viewer_request(page, &input).is_err());
+    assert!(
+        viewer_request(
+            page,
+            &json!({"actions":[{"action":"delay","durationMs":30001}]})
+        )
+        .is_err()
+    );
+}

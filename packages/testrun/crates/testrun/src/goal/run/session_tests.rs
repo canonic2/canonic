@@ -127,7 +127,7 @@ fn page(connection_id: Uuid, id: u128) -> Page {
 
 impl browser::Backend for Transport {
     type Platform = canonic_driver_kit_core::browser::Portable;
-    type Receipt = Request;
+    type Receipt = (Uuid, Request);
     type Output = ();
     type Artifact = String;
     type Engine = ();
@@ -151,24 +151,23 @@ impl browser::Backend for Transport {
     fn submit(
         &self,
         _: &str,
-        _: Uuid,
+        connection: Uuid,
         request: Request,
         _: Duration,
-    ) -> impl Future<Output = Outcome<Request>> + Send {
+    ) -> impl Future<Output = Outcome<Self::Receipt>> + Send {
         ready(
             self.note("submit")
-                .map(|()| request)
+                .map(|()| (connection, request))
                 .map_err(|e| Refusal::new(e.code)),
         )
     }
     fn poll(
         &self,
         _: &str,
-        connection: Uuid,
-        receipt: &Request,
+        receipt: &Self::Receipt,
         _: Duration,
     ) -> impl Future<Output = Outcome<Option<Response<Self>>>> + Send {
-        ready(self.reply(connection, receipt))
+        ready(self.reply(receipt.0, &receipt.1))
     }
     fn dialogs(&self, _: &str, owner: Page) -> impl Future<Output = Outcome<Vec<Dialog>>> + Send {
         let dialogs = if self.scenario == Some("dialog") {
@@ -224,6 +223,9 @@ impl device_session::Backend for Transport {
     fn install(&self, _: &str, _: &str, _: &Path) -> impl Future<Output = DeviceResult<()>> + Send {
         ready(self.record("app_install"))
     }
+}
+
+impl device::Backend for Transport {
     fn screenshot(&self, _: &str) -> impl Future<Output = DeviceResult<Vec<u8>>> + Send {
         std::future::poll_fn(|_| unreachable!("unexpected screenshot"))
     }
@@ -685,7 +687,7 @@ fn advanced_device_requests_are_validated_without_a_platform() {
         assert!(request.validate().is_err());
     }
     assert!(
-        Request::<()>::RecordingStart {
+        Request::RecordingStart {
             max_duration_ms: Some(1500)
         }
         .validate()
@@ -708,12 +710,11 @@ impl browser::Management for Transport {
 }
 
 impl device_session::Capabilities for Transport {
-    type Options = ();
     type Output = String;
     fn execute(
         &self,
         target: &str,
-        _: canonic_driver_kit::capability::Request<()>,
+        _: canonic_driver_kit::capability::Request,
     ) -> impl Future<Output = DeviceResult<String>> + Send {
         ready(self.record("execute").map(|()| target.into()))
     }

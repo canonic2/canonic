@@ -232,7 +232,7 @@ impl ConnectionOwner {
                     Error::new(
                         "DEVELOPER_SUPPORT_REQUIRED",
                         "Compatible developer support must expose the CoreDevice display service",
-                    ).details(json!({"osVersion":version,"displayService":"absent","nextAction":"doctor","requiredService":"com.apple.coredevice.displayservice"}))
+                    ).details(json!({"osVersion":version,"displayService":"absent","requiredService":"com.apple.coredevice.displayservice"}))
                 })?
                 .port;
             let stream = tunnel

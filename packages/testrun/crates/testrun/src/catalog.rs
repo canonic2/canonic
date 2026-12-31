@@ -3,7 +3,8 @@
 //! [`tools`] is the published MCP catalog. [`internal_tools`] defines the
 //! session-level operations the task controller, CLI and batches run on an
 //! explicit run, goal and session; they are not published.
-use canonic_driver_kit_device_tools::catalog::managed;
+pub(crate) mod device;
+use device::managed;
 pub(crate) use managed::action_fields;
 use serde_json::{Value, json};
 
@@ -143,7 +144,7 @@ fn build() -> Vec<Value> {
     }
     result.extend(crate::playback::schema::tools());
     result.extend(crate::network::schema::tools());
-    canonic_driver_kit_device_tools::catalog::held_targets(&mut result);
+    device::held_targets(&mut result);
     result.extend(crate::browser::surface::tools());
     result.extend(crate::builds::surface::tools());
     result.extend(crate::project::schema::tools());
@@ -436,8 +437,8 @@ fn ui_scope() -> Value {
     )
 }
 
-pub(crate) use canonic_driver_kit_device_tools::catalog::{DELAY_MAX_MS, element, readiness};
-use canonic_driver_kit_device_tools::catalog::{element_query, key_schema, schema, string, tool};
+pub(crate) use device::{DELAY_MAX_MS, element, readiness};
+use device::{element_query, key_schema, schema, string, tool};
 
 fn declare_pages(tools: &mut [Value]) {
     for tool in tools {

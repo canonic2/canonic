@@ -262,8 +262,7 @@ impl Client {
             && args.get("channel").is_none()
         {
             let engine = &args["engine"];
-            let report =
-                crate::browser::runtime::inspect("browser_doctor", json!({"engine":engine}))?;
+            let report = crate::browser::inspect("browser_doctor", json!({"engine":engine}))?;
             if let Some(bytes) = report["downloadBytes"].as_u64().filter(|n| *n > 0) {
                 return Err(Error::new("BROWSER_DOWNLOAD_REQUIRED",
                     format!("{} needs a {} MB runtime download.", engine.as_str().unwrap_or("Browser"), bytes.div_ceil(1_000_000)))
@@ -553,9 +552,7 @@ impl Client {
                 }
                 self.offline(name, args).await
             }
-            Ok(status) if name == "browser_status" => {
-                crate::browser::runtime::compact_manager_status(&args, status)
-            }
+            Ok(status) if name == "browser_status" => super::browser_output::compact(&args, status),
             Ok(status) if name == "status" => Ok(super::history::compact_status(&args, status)),
             result => result,
         }
@@ -564,14 +561,13 @@ impl Client {
     /// Status read from durable records while no manager runs.
     async fn offline(&self, name: &str, args: Value) -> Result<Value> {
         if matches!(name, "browser_status" | "browser_control_status") {
-            let mut value = crate::browser::runtime::offline(
+            return crate::browser::runtime::offline(
                 super::selection::pool_directory(&self.root, identity::POOL)?,
                 false,
                 &args,
             )
-            .await?;
-            super::browsers::stamp_testrun_version(&mut value);
-            return Ok(value);
+            .await
+            .map_err(super::browser_output::refusal);
         }
         if name != "status" {
             return Err(Error::new(

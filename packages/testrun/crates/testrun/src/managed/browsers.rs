@@ -5,15 +5,18 @@ use super::*;
 
 impl Caller {
     pub(super) async fn browser_call(&mut self, name: &str, args: Value) -> Result<Value> {
-        let mut value = self.browser_call_raw(name, args).await?;
-        stamp_testrun_version(&mut value);
+        let mut value = self
+            .browser_call_raw(name, args)
+            .await
+            .map_err(super::browser_output::refusal)?;
+        super::browser_output::present(name, &mut value);
         Ok(value)
     }
 
     async fn browser_call_raw(&mut self, name: &str, mut args: Value) -> Result<Value> {
         crate::browser::surface::validate(name, &args)?;
         if matches!(name, "browser_list" | "browser_doctor") {
-            return crate::browser::runtime::inspect(name, args);
+            return crate::browser::inspect(name, args);
         }
         let target = args
             .as_object_mut()
@@ -73,20 +76,6 @@ impl Caller {
             return result;
         }
         service.with_browser_record(id, &directory, result)
-    }
-}
-
-pub(super) fn stamp_testrun_version(value: &mut Value) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    if object.contains_key("testrunVersion") {
-        object.insert("testrunVersion".into(), json!(env!("CARGO_PKG_VERSION")));
-    }
-    if let Some(browsers) = object.get_mut("browsers").and_then(Value::as_array_mut) {
-        for browser in browsers {
-            stamp_testrun_version(browser);
-        }
     }
 }
 
@@ -160,6 +149,14 @@ impl service::Service {
         id: &str,
         record: &std::path::Path,
     ) -> Result<Vec<Value>> {
+        let mut rows = self.raw_browser_snapshots(id, record)?;
+        for row in &mut rows {
+            super::browser_output::snapshot(row);
+        }
+        Ok(rows)
+    }
+
+    fn raw_browser_snapshots(&self, id: &str, record: &std::path::Path) -> Result<Vec<Value>> {
         #[cfg(target_os = "macos")]
         if let Some(resources) = &self.retained_resources {
             let args = json!({"includeDetails":true});
@@ -178,7 +175,10 @@ impl service::Service {
         if let Some(resources) = &self.retained_resources {
             let target = crate::browser::runtime::target(connection);
             let result = match resources.route(&target) {
-                Some(route) => route.call("browser_disconnect", Value::Null).await?,
+                Some(route) => route
+                    .call("browser_disconnect", Value::Null)
+                    .await
+                    .map_err(super::browser_output::refusal)?,
                 None => json!({"closed":true}),
             };
             if result["closed"] == true {
@@ -186,7 +186,10 @@ impl service::Service {
             }
             return Ok(result);
         }
-        self.browsers.close_connection(id, connection).await
+        self.browsers
+            .close_connection(id, connection)
+            .await
+            .map_err(super::browser_output::refusal)
     }
 
     pub(super) fn browser_evidence(
@@ -200,14 +203,18 @@ impl service::Service {
         if let Some(resources) = &self.retained_resources {
             let route = resources
                 .route(target)
-                .ok_or_else(|| Error::new("NOT_CONNECTED", "That browser is not connected"))?;
-            return route.call_now(
-                "browser_evidence",
-                json!({"operationId":operation,"request":request}),
-            );
+                .ok_or_else(|| Error::new("NOT_CONNECTED", "That browser is not connected"))
+                .map_err(super::browser_output::refusal)?;
+            return route
+                .call_now(
+                    "browser_evidence",
+                    json!({"operationId":operation,"request":request}),
+                )
+                .map_err(super::browser_output::refusal);
         }
         self.browsers
             .diagnostic_operation(id, target, operation, request)
+            .map_err(super::browser_output::refusal)
     }
 }
 

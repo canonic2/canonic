@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 /// An element is either a current query or a snapshot-qualified element id.
 #[derive(Debug, Deserialize, serde::Serialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Target {
     Query {
         query: Query,
@@ -19,42 +19,39 @@ pub enum Target {
     },
 }
 /// # Errors
-/// Requires exactly one of `point` and `element`.
+/// Requires exactly one valid normalized point or element.
 pub fn validate_pointer(args: &Value) -> Result<()> {
     if args.get("point").is_some() == args.get("element").is_some() {
         return Err(Error::invalid("Supply exactly one of point or element"));
     }
     if let Some(target) = args.get("element") {
         parse_target(target)?;
+    } else {
+        super::Point::parse(&args["point"])?;
     }
     Ok(())
 }
 /// # Errors
 /// Rejects malformed queries, incomplete references and mixed target forms.
 pub fn parse_target(value: &Value) -> Result<Target> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| Error::invalid("element must be an object"))?;
-    let fields = if object.contains_key("query") {
-        &["query"][..]
-    } else {
-        &["snapshotId", "elementId"][..]
-    };
-    if object.keys().any(|key| !fields.contains(&key.as_str())) {
-        return Err(Error::invalid("Supply query, or snapshotId and elementId"));
-    }
-    let target: Target =
-        serde_json::from_value(value.clone()).map_err(|_| Error::invalid("Invalid element"))?;
+    let target = Target::deserialize(value)
+        .map_err(|_| Error::invalid("Supply query, or snapshotId and elementId"))?;
     target.validate()?;
     Ok(target)
 }
 
 impl Target {
     /// # Errors
-    /// Reject invalid query matchers before looking up an element.
+    /// Reject invalid query matchers and blank reference identifiers.
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Query { query } => query.validate(),
+            Self::Reference {
+                snapshot_id,
+                element_ref,
+            } if snapshot_id.trim().is_empty() || element_ref.trim().is_empty() => {
+                Err(Error::invalid("A reference needs snapshotId and elementId"))
+            }
             Self::Reference { .. } => Ok(()),
         }
     }
@@ -80,14 +77,24 @@ pub fn unique(query: &Query, snapshot: &Value) -> Result<Value> {
         .details(json!({"choices":matches,"quality":snapshot["quality"],"coverage":snapshot["coverage"],"truncated":snapshot["truncated"],"queryTruncated":truncated})))
 }
 
-fn node<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
-    if root["elementId"] == reference {
-        return Some(root);
+// The named tree is the identity proof, including labels in sibling rows.
+fn node<'a>(root: &'a Value, reference: &str) -> Result<Option<&'a Value>> {
+    if reference.trim().is_empty() {
+        return Err(stale("unproven", "Missing element identity"));
     }
-    root["children"]
-        .as_array()?
-        .iter()
-        .find_map(|child| node(child, reference))
+    let mut found = None;
+    for entry in super::walk(root) {
+        if entry["identifierTruncated"] == true
+            || entry["labelTruncated"] == true
+            || (entry["secure"] != true && entry["valueTruncated"] == true)
+        {
+            return Err(stale("unproven", "Element identity was cut short"));
+        }
+        if entry["elementId"] == reference && found.replace(entry).is_some() {
+            return Err(stale("unproven", "Duplicate element identity"));
+        }
+    }
+    Ok(found)
 }
 
 /// Whether two values are equal, leaving out the `ignored` fields of objects.
@@ -103,12 +110,12 @@ fn equal_except(one: &Value, other: &Value, ignored: &[&str]) -> bool {
 
 /// Whether anything in the subtree names it to a person or a test.
 fn named(node: &Value) -> bool {
-    ["identifier", "label", "value"]
-        .iter()
-        .any(|field| node[field].as_str().is_some_and(|text| !text.is_empty()))
-        || node["children"]
-            .as_array()
-            .is_some_and(|children| children.iter().any(named))
+    ["identifier", "label", "value"].iter().any(|field| {
+        (*field != "value" || node["secure"] != true)
+            && node[field].as_str().is_some_and(|text| !text.is_empty())
+    }) || node["children"]
+        .as_array()
+        .is_some_and(|children| children.iter().any(named))
 }
 
 /// Walk two trees together and return the `fresh` node in the place of
@@ -149,7 +156,7 @@ fn counterpart<'a>(
 /// Rejects a missing, moved or changed element, a different foreground app
 /// or insufficient evidence to confirm the reference.
 pub fn revalidate(old: &Value, fresh: &Value, reference: &str) -> Result<Value> {
-    let previous = node(&old["root"], reference).ok_or_else(|| {
+    let previous = node(&old["root"], reference)?.ok_or_else(|| {
         Error::new(
             "ELEMENT_NOT_FOUND",
             "Reference was not present in its snapshot",
@@ -158,22 +165,22 @@ pub fn revalidate(old: &Value, fresh: &Value, reference: &str) -> Result<Value> 
     if old["pid"] != fresh["pid"] || old["foregroundApp"] != fresh["foregroundApp"] {
         return Err(stale("app", "Another app or process is in front"));
     }
+    if old["truncated"] == true || fresh["truncated"] == true {
+        return Err(stale("unproven", "The accessibility tree was cut short"));
+    }
     let current = if old["root"] == fresh["root"] {
         previous
     } else {
-        relocate(old, fresh, previous)?
+        let relocated = relocate(old, fresh, previous)?;
+        let id = relocated["elementId"].as_str().unwrap_or_default();
+        node(&fresh["root"], id)?.ok_or_else(|| stale("unproven", "Missing element identity"))?
     };
-    let mut current = current.clone();
-    current
-        .as_object_mut()
-        .ok_or_else(|| Error::new("PLATFORM_PROTOCOL", "UI node is not an object"))?
-        .remove("children");
-    Ok(current)
+    super::summary(current)
 }
 
 fn relocate<'a>(old: &'a Value, fresh: &'a Value, previous: &Value) -> Result<&'a Value> {
     let id = previous["elementId"].as_str().unwrap_or_default();
-    if old["truncated"] == true || fresh["truncated"] == true || !named(previous) {
+    if !named(previous) {
         return Err(stale(
             "unproven",
             "The screen changed, and nothing shows this is still the same element",
@@ -182,7 +189,7 @@ fn relocate<'a>(old: &'a Value, fresh: &'a Value, previous: &Value) -> Result<&'
     match counterpart(&old["root"], &fresh["root"], id) {
         Ok(Some(current)) if current["frame"] == previous["frame"] => Ok(current),
         Ok(_) => Err(stale("moved", "The element moved")),
-        Err(_) if fresh["quality"] == "complete" && node(&fresh["root"], id).is_none() => {
+        Err(_) if fresh["quality"] == "complete" && node(&fresh["root"], id)?.is_none() => {
             Err(Error::new(
                 "ELEMENT_NOT_FOUND",
                 "The element is no longer on screen; read the screen again",
@@ -268,7 +275,7 @@ impl Condition {
             Self::Exists { query } | Self::Gone { query } => query.validate(),
             Self::Value { query, value } => {
                 query.validate()?;
-                value.matches("").map(|_| ())
+                value.validate()
             }
             Self::State { query, state, .. } => {
                 query.validate()?;
@@ -422,6 +429,27 @@ mod tests {
     }
 
     #[test]
+    fn references_require_a_single_complete_identity_and_fresh_evidence() {
+        let mixed = json!({"query":{"role":"button"},"snapshotId":"s","elementId":"one"});
+        assert!(serde_json::from_value::<Target>(mixed.clone()).is_err());
+        assert!(parse_target(&mixed).is_err());
+        assert!(parse_target(&json!({"snapshotId":"s","elementId":" "})).is_err());
+        let mut tree = snapshot();
+        let field = &mut tree["root"]["children"][0];
+        field["secure"] = json!(true);
+        field["value"] = json!("private");
+        field["center"] = json!({"x":0.5,"y":0.5});
+        let result = revalidate(&tree, &tree, "one").unwrap();
+        assert_eq!(result, unique(&query(), &tree).unwrap());
+        assert!(result.get("value").is_none());
+        assert!(result.get("center").is_none());
+        let mut partial = tree.clone();
+        partial["truncated"] = json!(true);
+        assert_eq!(reason(&tree, &partial, "one"), "unproven");
+        assert_eq!(reason(&partial, &tree, "one"), "unproven");
+    }
+
+    #[test]
     fn reference_requires_an_unchanged_element_and_process() {
         let old = snapshot();
         assert_eq!(revalidate(&old, &old, "one").unwrap()["label"], "Home");
@@ -470,6 +498,18 @@ mod tests {
         assert_eq!(error.code, "STALE_ELEMENT", "{error}");
         error.details.unwrap()["reason"].clone()
     }
+    #[test]
+    fn reference_requires_unique_ids_and_unclipped_row_evidence() {
+        let old = rows(3, &["Acme", "Example"]);
+        let mut duplicate = old.clone();
+        duplicate["root"]["children"][2]["children"][1]["elementId"] = json!("delete-0");
+        assert_eq!(reason(&duplicate, &duplicate, "delete-0"), "unproven");
+        assert_eq!(reason(&old, &duplicate, "delete-0"), "unproven");
+        let mut clipped = old;
+        clipped["root"]["children"][1]["children"][0]["labelTruncated"] = json!(true);
+        assert_eq!(reason(&clipped, &clipped, "delete-0"), "unproven");
+    }
+
     #[test]
     fn a_reference_survives_unnamed_animation_with_its_fresh_id() {
         let mut old = rows(3, &["Alice", "Bob"]);

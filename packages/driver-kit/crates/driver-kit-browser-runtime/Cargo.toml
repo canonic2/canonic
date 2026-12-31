@@ -17,7 +17,6 @@ canonic-driver-kit-browser-media.workspace = true
 canonic-driver-kit-browser-network.workspace = true
 canonic-driver-kit-browser-preparation.workspace = true
 canonic-driver-kit-browser-wire.workspace = true
-canonic-driver-kit-device.workspace = true
 canonic-driver-kit-control.workspace = true
 canonic-driver-kit-core.workspace = true
 canonic-driver-kit-host.workspace = true
@@ -50,7 +49,6 @@ webpki-roots.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
-canonic-driver-kit-device-tools.workspace = true
 canonic-driver-kit-browser-wire = { workspace = true, features = ["test-support"] }
 canonic-driver-kit-control = { workspace = true, features = ["test-support"] }
 canonic-driver-kit-http = { workspace = true, features = ["test-support"] }

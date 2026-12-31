@@ -536,7 +536,6 @@ dependencies = [
  "canonic-driver-kit-browser-cdp",
  "canonic-driver-kit-browser-playwright",
  "canonic-driver-kit-browser-runtime",
- "canonic-driver-kit-device-tools",
  "canonic-driver-kit-host",
  "canonic-mcp-kit",
  "futures-util",
@@ -698,7 +697,6 @@ dependencies = [
  "canonic-driver-kit-browser-wire",
  "canonic-driver-kit-control",
  "canonic-driver-kit-core",
- "canonic-driver-kit-device",
  "canonic-driver-kit-host",
  "canonic-driver-kit-http",
  "canonic-driver-kit-media",
@@ -809,18 +807,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canonic-driver-kit-device-tools"
-version = "0.4.0"
-dependencies = [
- "canonic-driver-kit-core",
- "canonic-driver-kit-device",
- "canonic-driver-kit-host",
- "canonic-mcp-kit",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "canonic-driver-kit-host"
 version = "0.4.0"
 dependencies = [
@@ -899,7 +885,6 @@ version = "0.4.0"
 dependencies = [
  "axum",
  "canonic-driver-kit-core",
- "canonic-driver-kit-device",
  "canonic-driver-kit-host",
  "canonic-supervisor-kit",
  "futures-util",
@@ -1008,7 +993,6 @@ dependencies = [
  "canonic-driver-kit-control",
  "canonic-driver-kit-core",
  "canonic-driver-kit-device",
- "canonic-driver-kit-device-tools",
  "canonic-driver-kit-host",
  "canonic-driver-kit-ios",
  "canonic-driver-kit-media",

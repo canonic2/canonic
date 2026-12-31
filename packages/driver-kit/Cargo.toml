@@ -8,7 +8,6 @@ members = [
     "crates/driver-kit-device",
     "crates/driver-kit-desktop",
     "crates/driver-kit-host",
-    "crates/driver-kit-device-tools",
     "crates/driver-kit-native",
     "crates/driver-kit-media",
     "crates/driver-kit-control",
@@ -45,7 +44,6 @@ canonic-driver-kit-core = { path = "crates/driver-kit-core", version = "=0.4.0",
 canonic-driver-kit-device = { path = "crates/driver-kit-device", version = "=0.4.0" }
 canonic-driver-kit-desktop = { path = "crates/driver-kit-desktop", version = "=0.4.0" }
 canonic-driver-kit-host = { path = "crates/driver-kit-host", version = "=0.4.0" }
-canonic-driver-kit-device-tools = { path = "crates/driver-kit-device-tools", version = "=0.4.0" }
 canonic-driver-kit-native = { path = "crates/driver-kit-native", version = "=0.4.0" }
 canonic-driver-kit-media = { path = "crates/driver-kit-media", version = "=0.4.0" }
 canonic-driver-kit-control = { path = "crates/driver-kit-control", version = "=0.4.0" }

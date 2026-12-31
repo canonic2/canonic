@@ -22,7 +22,7 @@ impl Server {
         }
         if matches!(name, "browser_list" | "browser_doctor") {
             let outcomes = crate::batch::parallel_map(items, |item_args| async move {
-                crate::browser::runtime::inspect(name, item_args)
+                crate::browser::inspect(name, item_args)
             })
             .await;
             return Ok(crate::batch::envelope(outcomes));
@@ -74,7 +74,7 @@ impl Server {
             return self.managed.call(name, args).await;
         }
         if matches!(name, "browser_list" | "browser_doctor") {
-            return crate::browser::runtime::inspect(name, args);
+            return crate::browser::inspect(name, args);
         }
         if crate::browser::surface::handles(name) {
             return self.managed.call(name, args).await;

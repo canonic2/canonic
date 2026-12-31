@@ -1,5 +1,6 @@
 //! Shared multi-item validation, bounded async parallel execution, schema helpers
 //! and batch envelopes for Testrun CLI and MCP commands.
+pub(crate) mod mobile;
 use crate::error::{Error, Result};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Write as _, future::Future, sync::Arc};

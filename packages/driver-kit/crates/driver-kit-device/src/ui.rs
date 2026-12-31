@@ -2,7 +2,9 @@
 use canonic_driver_kit_core::error::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
+mod query;
 pub mod semantic;
+pub use query::{PreparedQuery, Query, TextMatch};
 
 /// Shared role vocabulary; unknown native roles remain available for exact queries.
 #[must_use]
@@ -68,13 +70,19 @@ pub struct Point {
 /// Rejects gestures longer than 10 seconds.
 pub fn validate_gesture_duration(duration: u64) -> Result<()> {
     if duration > 10_000 {
-        return Err(Error::invalid(
-            "durationMs must be an integer between 0 and 10000 ms",
-        ));
+        return Err(Error::invalid(format!(
+            "durationMs must be between 0 and 10000; received {duration}"
+        )));
     }
     Ok(())
 }
 impl Point {
+    pub(crate) fn parse(value: &Value) -> Result<[f64; 2]> {
+        Self::deserialize(value)
+            .map_err(|_| Error::invalid("Invalid normalized point"))?
+            .validate()
+    }
+
     /// # Errors
     /// Rejects nonfinite coordinates and values outside the unit square.
     pub fn validate(&self) -> Result<[f64; 2]> {
@@ -109,180 +117,24 @@ impl Display {
         Ok(())
     }
 }
-#[derive(Clone, Debug, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Query {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub identifier: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<TextMatch>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub value: Option<TextMatch>,
-}
-#[derive(Clone, Debug, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TextMatch {
-    pub text: String,
-    pub mode: String,
-    #[serde(default)]
-    pub case_sensitive: bool,
-}
-impl TextMatch {
-    fn matches(&self, value: &str) -> Result<bool> {
-        if self.text.len() > 8192 {
-            return Err(Error::invalid("Query text exceeds 8192 bytes"));
-        }
-        let (needle, haystack) = if self.case_sensitive {
-            (self.text.clone(), value.to_owned())
-        } else {
-            (self.text.to_lowercase(), value.to_lowercase())
-        };
-        match self.mode.as_str() {
-            "exact" => Ok(haystack == needle),
-            "substring" => Ok(haystack.contains(&needle)),
-            "regex" => {
-                if self.text.len() > 256 {
-                    return Err(Error::invalid("Regex patterns have a 256-byte limit"));
-                }
-                let regex = regex::RegexBuilder::new(&self.text)
-                    .case_insensitive(!self.case_sensitive)
-                    .size_limit(262_144)
-                    .dfa_size_limit(1_048_576)
-                    .build()
-                    .map_err(|_| Error::invalid("Invalid or oversized regex pattern"))?;
-                Ok(regex.is_match(value))
-            }
-            _ => Err(Error::invalid(
-                "Supported text modes are exact, substring and regex",
-            )),
-        }
-    }
-    /// Matches text that may be only the start of a longer value. `None`
-    /// means the missing end decides: a substring found in the kept start
-    /// matches, and an exact match fails once the needle fits in that start.
-    ///
-    /// # Errors
-    /// Rejects unsupported text modes and invalid or oversized patterns.
-    pub fn matches_observed(&self, value: &str, truncated: bool) -> Result<Option<bool>> {
-        let matched = self.matches(value)?;
-        if !truncated {
-            return Ok(Some(matched));
-        }
-        Ok(match self.mode.as_str() {
-            "substring" if matched => Some(true),
-            "exact" if self.text.chars().count() <= value.chars().count() => Some(false),
-            _ => None,
-        })
-    }
-}
-impl Query {
-    /// # Errors
-    /// Returns an error if a label or value matcher is invalid.
-    pub fn matches_node(&self, node: &Value) -> Result<bool> {
-        Ok(self.observed(node)? == Some(true))
-    }
 
-    /// None means a truncated property could change this decision.
-    pub(crate) fn observed(&self, node: &Value) -> Result<Option<bool>> {
-        let text = |field: &str| node[field].as_str().unwrap_or_default();
-        let identifier = self.identifier.as_ref().map_or(Some(true), |id| {
-            let prefix = text("identifier");
-            if node["identifierTruncated"] == true {
-                (!id.starts_with(prefix) || id == prefix).then_some(false)
-            } else {
-                Some(prefix == id)
-            }
-        });
-        let structural = self.role.as_ref().is_none_or(|role| {
-            canonical_role(text("role")) == canonical_role(role)
-                || text("nativeRole") == role
-                || text("nativeRole").strip_prefix("AX") == Some(role)
-                || text("role").strip_prefix("AX") == Some(role)
-        });
-        let label = self.label.as_ref().map_or(Ok(Some(true)), |matcher| {
-            matcher.matches_observed(text("label"), node["labelTruncated"] == true)
-        })?;
-        let value = self.value.as_ref().map_or(Ok(Some(true)), |matcher| {
-            if node["secure"] == true {
-                Ok(Some(false))
-            } else {
-                matcher.matches_observed(text("value"), node["valueTruncated"] == true)
-            }
-        })?;
-        Ok(
-            if !structural
-                || identifier == Some(false)
-                || label == Some(false)
-                || value == Some(false)
-            {
-                Some(false)
-            } else {
-                identifier.and(label).and(value)
-            },
-        )
-    }
-    /// Rejects an empty query and invalid text matchers before any observation.
-    ///
-    /// # Errors
-    /// Returns an error for an empty query or an invalid text matcher.
-    pub fn validate(&self) -> Result<()> {
-        if self.identifier.is_none()
-            && self.role.is_none()
-            && self.label.is_none()
-            && self.value.is_none()
-        {
-            return Err(Error::invalid("Provide at least one element criterion"));
+/// Visit a tree in document order without copying its nodes.
+pub(crate) fn walk(root: &Value) -> impl Iterator<Item = &Value> {
+    let mut stack = vec![root];
+    std::iter::from_fn(move || {
+        let node = stack.pop()?;
+        if let Some(children) = node["children"].as_array() {
+            stack.extend(children.iter().rev());
         }
-        for matcher in [&self.label, &self.value].into_iter().flatten() {
-            matcher.matches("")?;
-        }
-        Ok(())
-    }
-    /// # Errors
-    /// Rejects invalid queries and limits outside `1..=200`.
-    pub fn find(&self, root: &Value, limit: usize) -> Result<Value> {
-        let (matches, truncated) = self.find_matches(root, limit)?;
-        Ok(json!({"matches":matches,"truncated":truncated}))
-    }
-
-    pub(crate) fn find_matches(&self, root: &Value, limit: usize) -> Result<(Vec<Value>, bool)> {
-        self.validate()?;
-        if !(1..=200).contains(&limit) {
-            return Err(Error::invalid("Provide a query criterion and limit 1..200"));
-        }
-        let mut nodes = vec![root];
-        let mut matches = Vec::new();
-        let mut truncated = false;
-        let mut summary_bytes = 0;
-        while let Some(node) = nodes.pop() {
-            let observed = self.observed(node)?;
-            truncated |= observed.is_none();
-            if observed == Some(true) {
-                if matches.len() == limit {
-                    truncated = true;
-                    break;
-                }
-                let result = summary(node)?;
-                let size = serde_json::to_vec(&result)
-                    .map_err(|_| Error::new("INTERNAL", "Cannot encode query summary"))?
-                    .len();
-                if summary_bytes + size > 60000 {
-                    truncated = true;
-                    break;
-                }
-                summary_bytes += size;
-                matches.push(result);
-            }
-            if let Some(children) = node.get("children").and_then(Value::as_array) {
-                nodes.extend(children.iter().rev());
-            }
-        }
-        Ok((matches, truncated))
-    }
+        Some(node)
+    })
 }
-pub(crate) fn summary(node: &Value) -> Result<Value> {
+
+/// Project one node without descendants, cached coordinates or protected values.
+///
+/// # Errors
+/// Rejects non-object nodes from the platform.
+pub fn summary(node: &Value) -> Result<Value> {
     Ok(Value::Object(
         node.as_object()
             .ok_or_else(|| Error::new("PLATFORM_PROTOCOL", "UI node is not an object"))?
@@ -301,30 +153,35 @@ pub(crate) fn summary(node: &Value) -> Result<Value> {
 /// numbers, gets no point rather than a guess.
 pub fn add_centers(matches: &mut Value, display: &Value) {
     if let Some(nodes) = matches.as_array_mut() {
-        add_node_centers(nodes, display);
+        add_node_centers(nodes, extent(display));
     }
 }
 
-pub(crate) fn add_node_centers(nodes: &mut [Value], display: &Value) {
+pub(crate) fn add_node_centers(nodes: &mut [Value], display: Option<[f64; 4]>) {
     for element in nodes {
-        if let Some(point) = node_center(element, display) {
+        if let Some(point) = display.and_then(|area| node_center(element, area)) {
             element["center"] = json!({"x":point.x,"y":point.y});
+        } else if let Some(fields) = element.as_object_mut() {
+            fields.remove("center");
         }
     }
 }
 
-pub(crate) fn node_center(element: &Value, display: &Value) -> Option<Point> {
+/// Display origin and size in the same units as accessibility frames.
+pub(crate) fn extent(display: &Value) -> Option<[f64; 4]> {
     let width = display["width"].as_f64()?;
     let height = display["height"].as_f64()?;
-    if width <= 0.0 || height <= 0.0 {
-        return None;
-    }
+    let origin = |axis: &str| display.get(axis).map_or(Some(0.0), Value::as_f64);
+    (width > 0.0 && height > 0.0).then_some([origin("x")?, origin("y")?, width, height])
+}
+
+pub(crate) fn node_center(element: &Value, [x, y, width, height]: [f64; 4]) -> Option<Point> {
     let frame = &element["frame"];
     let w = frame["width"].as_f64()?;
     let h = frame["height"].as_f64()?;
     let point = Point {
-        x: (frame["x"].as_f64()? + w / 2.0 - display["x"].as_f64().unwrap_or(0.0)) / width,
-        y: (frame["y"].as_f64()? + h / 2.0 - display["y"].as_f64().unwrap_or(0.0)) / height,
+        x: (frame["x"].as_f64()? + w / 2.0 - x) / width,
+        y: (frame["y"].as_f64()? + h / 2.0 - y) / height,
     };
     (w > 0.0 && h > 0.0 && point.validate().is_ok()).then_some(point)
 }
@@ -503,25 +360,7 @@ mod tests {
         }
     }
     #[test]
-    fn queries_preserve_ambiguity_and_geometry_rejects_stale_input() {
-        let query: Query =
-            serde_json::from_value(json!({"label":{"text":"acme","mode":"substring"}})).unwrap();
-        let result = query
-            .find(
-                &json!({"children":[{"label":"Acme one"},{"label":"ACME two"}]}),
-                20,
-            )
-            .unwrap();
-        assert_eq!(result["matches"].as_array().unwrap().len(), 2);
-        assert_eq!(
-            query
-                .find(
-                    &json!({"children":[{"label":"Acme one"},{"label":"Acme two"}]}),
-                    1
-                )
-                .unwrap()["truncated"],
-            true
-        );
+    fn geometry_rejects_stale_input() {
         let display = Display {
             display_id: "main".into(),
             geometry_version: "100x200".into(),

@@ -4,6 +4,9 @@ use serde_json::Value;
 
 pub(super) const HEADER: usize = 24;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
+const DATA: u8 = 1;
+const CONFIGURATION: u8 = 2;
+
 pub fn h264_configuration(access_unit: &[u8]) -> Result<Vec<u8>> {
     let starts: Vec<_> = access_unit
         .windows(4)
@@ -57,6 +60,15 @@ impl Decoder {
         self.dropped
     }
     pub(super) fn accept(&mut self, frame: &Frame) -> bool {
+        let Some(header) = frame.packet.first_chunk::<HEADER>() else {
+            return false;
+        };
+        if header[6] != DATA
+            || !lengths(header)
+                .is_ok_and(|(meta, payload)| frame.packet.len() == HEADER + meta + payload)
+        {
+            return false;
+        }
         let Some(seq) = frame.metadata["seq"]
             .as_str()
             .and_then(|s| s.parse::<u64>().ok())
@@ -79,7 +91,7 @@ impl Decoder {
         }
         self.last = Some(seq);
         if dependent && self.waiting_for_keyframe {
-            if frame.packet[7] & 1 == 0 {
+            if header[7] & 1 == 0 {
                 return false;
             }
             self.waiting_for_keyframe = false;
@@ -89,7 +101,7 @@ impl Decoder {
 }
 
 pub fn encode(metadata: &Value, payload: &[u8]) -> Result<Vec<u8>> {
-    encode_packet(metadata, payload, 1, true)
+    encode_packet(metadata, payload, DATA, true)
 }
 pub fn encode_packet(
     metadata: &Value,
@@ -97,6 +109,9 @@ pub fn encode_packet(
     kind: u8,
     keyframe: bool,
 ) -> Result<Vec<u8>> {
+    if !matches!(kind, DATA | CONFIGURATION) {
+        return Err(Error::invalid("Invalid media packet kind"));
+    }
     let meta = serde_json::to_vec(metadata)
         .map_err(|_| Error::new("INTERNAL", "Cannot encode frame metadata"))?;
     if meta.len() > 4096 || payload.len() > MAX_PAYLOAD {
@@ -121,7 +136,7 @@ pub fn encode_packet(
 pub fn lengths(header: &[u8; HEADER]) -> Result<(usize, usize)> {
     if &header[..4] != b"SBVF"
         || header[4..6] != 1u16.to_be_bytes()
-        || !matches!(header[6], 1 | 2)
+        || !matches!(header[6], DATA | CONFIGURATION)
         || header[7] & !1 != 0
         || header[8..10] != 24u16.to_be_bytes()
         || header[10..12] != [0, 0]

@@ -25,11 +25,11 @@ pub struct Avd {
     pub tag: Option<String>,
 }
 
-/// The emulator executable: `TESTRUN_EMULATOR`, else `emulator/emulator` under
+/// The configured emulator executable, else `emulator/emulator` under
 /// `ANDROID_HOME`, else under `ANDROID_SDK_ROOT`. `PATH` is never searched.
 pub fn executable() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("TESTRUN_EMULATOR").filter(|path| !path.is_empty()) {
-        return Ok(PathBuf::from(path));
+    if let Some(path) = &canonic_driver_kit_host::environment::settings().emulator {
+        return Ok(path.clone());
     }
     ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
         .iter()
@@ -40,7 +40,7 @@ pub fn executable() -> Result<PathBuf> {
         .ok_or_else(|| {
             Error::new(
                 "PREREQUISITE_MISSING",
-                "Android Emulator was not found; set ANDROID_HOME to the SDK or TESTRUN_EMULATOR to the emulator executable",
+                "Android Emulator was not found; set ANDROID_HOME to the SDK or configure the emulator executable",
             )
         })
 }

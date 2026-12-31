@@ -1,42 +1,34 @@
 //! Match a prepared mobile selector against successive observations.
 use super::{Refusal, Screen, invalid};
-use crate::ui::{Point, Query};
+use crate::ui::{Point, PreparedQuery, Query};
 use canonic_driver_kit_core::element::{MobileElement, State};
+use serde::Deserialize;
 use serde_json::Value;
 
 /// Every element in the tree, depth first.
 #[must_use]
 pub fn nodes(root: &Value) -> Vec<&Value> {
-    let mut stack = vec![root];
-    let mut all = Vec::new();
-    while let Some(node) = stack.pop() {
-        all.push(node);
-        if let Some(children) = node["children"].as_array() {
-            stack.extend(children.iter().rev());
-        }
-    }
-    all
+    crate::ui::walk(root).collect()
 }
 
-fn queries(values: &[Value]) -> Result<Vec<Query>, Refusal> {
+fn queries(values: &[Value]) -> Result<Vec<PreparedQuery>, Refusal> {
     if values.is_empty() {
         return Err(Refusal::new("INVALID_ARGUMENT", "missing mobile query"));
     }
     values
         .iter()
         .map(|value| {
-            let query: Query = serde_json::from_value(value.clone())
+            let query = Query::deserialize(value)
                 .map_err(|_| Refusal::new("INVALID_ARGUMENT", "invalid mobile query"))?;
-            query.validate().map_err(invalid)?;
-            Ok(query)
+            query.prepare().map_err(invalid)
         })
         .collect()
 }
 
-fn matches_any(queries: &[Query], node: &Value) -> Result<bool, Refusal> {
+fn matches_any(queries: &[PreparedQuery], node: &Value) -> Result<bool, Refusal> {
     let mut unknown = false;
     for query in queries {
-        match query.observed(node).map_err(invalid)? {
+        match query.observed(node) {
             Some(true) => return Ok(true),
             Some(false) => {}
             None => unknown = true,
@@ -61,7 +53,7 @@ fn inconclusive() -> Refusal {
 
 fn innermost<'a>(
     node: &'a Value,
-    wanted: &[Query],
+    wanted: &[PreparedQuery],
     eligible: &impl Fn(&Value) -> bool,
     found: &mut Vec<&'a Value>,
 ) -> Result<(), Refusal> {
@@ -102,8 +94,8 @@ pub fn find(screen: &Screen, element: &MobileElement) -> Result<Vec<Value>, Refu
 }
 
 pub struct Prepared {
-    target: Vec<Query>,
-    containers: Vec<Vec<Query>>,
+    target: Vec<PreparedQuery>,
+    containers: Vec<Vec<PreparedQuery>>,
     nth: Option<u32>,
 }
 
@@ -135,21 +127,17 @@ impl Prepared {
                 "the accessibility tree was cut short. Wait for a complete view or narrow the scope",
             ));
         }
-        if !screen.root.is_object()
-            || ["width", "height"]
-                .iter()
-                .any(|k| screen.display[*k].as_f64().is_none_or(|v| v <= 0.0))
-        {
+        if !screen.root.is_object() {
             return Err(inconclusive());
         }
+        let display = crate::ui::extent(&screen.display).ok_or_else(inconclusive)?;
         let all = if self.containers.is_empty() {
             Vec::new()
         } else {
             nodes(&screen.root)
         };
         let visible = |node: &Value| {
-            node["states"]["hidden"] != true
-                && crate::ui::node_center(node, &screen.display).is_some()
+            node["states"]["hidden"] != true && crate::ui::node_center(node, display).is_some()
         };
         // Evaluate text only within the selected container, outermost first.
         let mut holders: Option<Vec<&Value>> = None;
@@ -175,19 +163,19 @@ impl Prepared {
                     .is_none_or(|outer| outer.iter().any(|holder| inside(node, holder)))
         };
         innermost(&screen.root, &self.target, &eligible, &mut found)?;
-        let mut shown: Vec<Value> = found
-            .into_iter()
-            .map(|node| crate::ui::summary(node).map_err(invalid))
-            .collect::<Result<_, _>>()?;
-        crate::ui::add_node_centers(&mut shown, &screen.display);
-        Ok(match self.nth {
+        let selected = match self.nth {
             Some(nth) => nth
                 .checked_sub(1)
-                .and_then(|index| shown.into_iter().nth(index as usize))
-                .into_iter()
-                .collect(),
-            None => shown,
-        })
+                .and_then(|index| found.get(index as usize))
+                .map_or(&[][..], std::slice::from_ref),
+            None => &found[..],
+        };
+        let mut shown: Vec<Value> = selected
+            .iter()
+            .map(|node| crate::ui::summary(node).map_err(invalid))
+            .collect::<Result<_, _>>()?;
+        crate::ui::add_node_centers(&mut shown, Some(display));
+        Ok(shown)
     }
 }
 
@@ -196,7 +184,14 @@ impl Prepared {
 pub fn checked(node: &Value) -> bool {
     node["states"]["checked"] == true
         || (node["states"]["selected"] == true && node["role"] == "switch")
-        || matches!(node["value"].as_str(), Some("1" | "true" | "on" | "On"))
+        || matches!(switch_value(node), Some("1" | "true" | "on" | "On"))
+}
+
+fn switch_value(node: &Value) -> Option<&str> {
+    if node["secure"] == true || node["valueTruncated"] == true {
+        return None;
+    }
+    node["value"].as_str()
 }
 
 #[must_use]
@@ -250,7 +245,7 @@ pub fn satisfies(state: &State, selection: &[Value], complete: bool) -> Result<b
             let known = states["checked"].is_boolean()
                 || (node["role"] == "switch" && states["selected"].is_boolean())
                 || matches!(
-                    node["value"].as_str(),
+                    switch_value(node),
                     Some("1" | "0" | "true" | "false" | "on" | "off" | "On" | "Off")
                 );
             if !known {
@@ -304,6 +299,9 @@ pub fn center(node: &Value) -> Result<Point, Refusal> {
 /// Refuses a field without a usable identifier or label, an invalid query,
 /// or a match that cannot be shown to be unique.
 pub fn edit_query(screen: &Screen, node: &Value) -> Result<Query, Refusal> {
+    if screen.truncated {
+        return Err(inconclusive());
+    }
     let identifier = node["identifier"]
         .as_str()
         .filter(|s| !s.is_empty() && node["identifierTruncated"] != true)
@@ -332,7 +330,7 @@ pub fn edit_query(screen: &Screen, node: &Value) -> Result<Query, Refusal> {
         label: None,
         value: None,
     };
-    if query.identifier.is_some() {
+    if query.identifier.is_some() && label.is_some() {
         let (found, cut) = query.find_matches(&screen.root, 2).map_err(invalid)?;
         if !cut && found.len() == 1 {
             return Ok(query);

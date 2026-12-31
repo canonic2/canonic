@@ -28,7 +28,18 @@ device backends backed by [Driver Kit](../driver-kit/README.md). Browser `contra
 binds the browser request model to native options. The runtime submits typed
 requests to the owning session. `drivers/device.rs` maps device actions to
 the manager and retains platform setup, control paths and artifact handling.
-Managed input and goal steps share Driver Kit's validation and selection rules. [Connection Kit](../connection-kit/README.md)
+Managed input and goal steps share Driver Kit's validation and selection rules.
+
+Keep user-facing decisions here. `browser/api.rs` and `browser/surface.rs`
+translate and check browser commands. `catalog/device.rs`, `batch/mobile.rs`,
+`pagination/ui.rs` and `playback/schema.rs` define device tools, batch pacing
+and response pages. `drivers/config.rs` maps the process environment to Driver
+Kit settings at startup. `managed/browser_output.rs` supplies recovery commands
+and the Testrun version. The recording registry owns IDs and publishes files
+after the driver reports completion. Diagnostics choose which operations to
+retain and analyze. Reuse these adapters for manual and scheduled execution.
+
+[Connection Kit](../connection-kit/README.md)
 supplies in-memory account bindings for HTTP and MCP. The Testrun dependency
 disables native credential stores.
 

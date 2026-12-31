@@ -6,7 +6,7 @@ pub(crate) fn steps(args: &Value) -> Result<Value> {
     let definitions = crate::catalog::internal_tools();
     let actions = args["actions"]
         .as_array()
-        .filter(|a| !a.is_empty() && a.len() <= canonic_driver_kit::batch::MAX_STEPS)
+        .filter(|a| !a.is_empty() && a.len() <= crate::batch::mobile::MAX_STEPS)
         .ok_or_else(|| Error::invalid("Supply 1..8 actions"))?;
     let mut steps = Vec::new();
     for (index, action) in actions.iter().enumerate() {
@@ -28,7 +28,7 @@ fn step(index: usize, action: &Value, definitions: &[Value]) -> Result<Value> {
     let operation = action["action"]
         .as_str()
         .ok_or_else(|| Error::invalid("Choose an action"))?;
-    let input = canonic_driver_kit::batch::prepare(index, action).map_err(|error| {
+    let input = crate::batch::mobile::prepare(index, action).map_err(|error| {
         if crate::catalog::action_fields(operation).is_some() { return error; }
         if crate::browser::api::browser_action(operation) {
             return Error::invalid(format!(

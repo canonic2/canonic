@@ -1,5 +1,6 @@
 //! Exclusive logical input leases; device ownership and media lifetimes remain independent.
 use crate::error::{Error, Result};
+use canonic_driver_kit_device::capability::validate_viewer_id;
 use serde_json::{Value, json};
 use std::{
     sync::Mutex,
@@ -101,6 +102,9 @@ impl Authority {
         }
         if state.credential != *expected {
             return Err(stale());
+        }
+        if let Some(Owner::Viewer(id)) = &desired {
+            validate_viewer_id(id)?;
         }
         if state
             .pending
@@ -261,16 +265,8 @@ pub fn owner(args: &Value) -> Result<Owner> {
     match args["owner"].as_str() {
         Some("agent") if args.get("viewerId").is_none() => Ok(Owner::Agent),
         Some("viewer") => {
-            let id = args["viewerId"]
-                .as_str()
-                .filter(|id| {
-                    !id.is_empty()
-                        && id.len() <= 128
-                        && id
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                })
-                .ok_or_else(|| Error::invalid("viewerId must be a bounded opaque host identity"))?;
+            let id = args["viewerId"].as_str().unwrap_or_default();
+            validate_viewer_id(id)?;
             Ok(Owner::Viewer(id.into()))
         }
         _ => Err(Error::invalid(

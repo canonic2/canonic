@@ -1182,6 +1182,16 @@ fn read_limit() -> usize {
 }
 
 impl<P: Platform> Request<P> {
+    /// Run the platform's preflight checks before queuing this request.
+    /// The portable profile checks page operations and batch bounds. The
+    /// engine still checks support, authorization and live references.
+    ///
+    /// # Errors
+    /// Returns the platform's rejection code for invalid input.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        P::preflight(self)
+    }
+
     /// Apply the same limits to every batch before the host queues it.
     /// # Errors
     /// Reject empty, oversized or nested batches and any unsupported step.

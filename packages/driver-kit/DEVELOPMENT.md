@@ -4,6 +4,28 @@ Run Cargo here in `packages/driver-kit/`. Use rustup with the toolchain
 pinned in `rust-toolchain.toml`, rustfmt, Clippy and cargo-nextest. Keep
 `Cargo.lock` current and use the package's `.cargo/config.toml`.
 
+## Runtime boundary
+
+A caller can operate a target without loading a workflow or publishing tools.
+Keep native setup, target identity, observation, matching, input safety,
+timeouts, cancellation and evidence capture here. A host chooses which target
+and app to use, when to act, which evidence to keep and how to explain a
+failure. It supplies client identity, executables and cache roots with
+`host::environment::configure` before the first driver starts.
+
+- Borrow an authorized backend with `DeviceSession::new`. Direct callers and
+  workflow steps share `wait_for`, `tap`, `fill`, `read` and `screenshot`.
+  [The integration test](crates/driver-kit/tests/integration/session.rs)
+  exercises the session without a product or device.
+- Use `browser::Owners::start` once. Pass the returned receipt to `poll` or
+  `cancel` on the same pool. An uncertain result never authorizes a replay.
+- Use `media::Recording` to own capture through finalization. A short wait
+  can return pending. Keep the same handle for the next poll.
+
+Tool catalogs, CLI aliases, batch defaults, page presentation, recovery
+commands and workflow scheduling belong to the calling application. Native
+protocol identifiers and persisted format tags stay with their codecs.
+
 ## Source layout
 
 The virtual workspace keeps its lockfile and common settings at the root.
@@ -19,7 +41,6 @@ Each member lives in `crates/` and inherits the version and release policy.
   beside the selectors.
 - `driver-kit-selectors` owns elements, locators, selectors and browser references.
 - `driver-kit-browser-contracts` owns typed browser requests, pages and input.
-- `driver-kit-device-tools` owns mobile tool schemas, validation and UI pagination.
 - `driver-kit-browser-regexp` owns ECMAScript matching for HTTP and browser routes.
 - `driver-kit-browser-media` owns native browser capture and encoding bridges.
 - `driver-kit-browser-preparation` owns pinned downloads, verification and cached browser bundles.
@@ -56,6 +77,11 @@ Each member lives in `crates/` and inherits the version and release policy.
   client target drivers, terminal frame rendering and process isolation.
 
 ## Focused checks
+
+Run `cargo run --locked -p canonic-driver-kit --example selection` for a
+standalone example of the Rust selector API. It prints a browser locator
+ending in `visible=true >> nth=1` and the second button's mobile center
+`(0.8, 0.5)`. It uses an in-memory observation and opens no targets.
 
 Choose commands for the behavior under development.
 

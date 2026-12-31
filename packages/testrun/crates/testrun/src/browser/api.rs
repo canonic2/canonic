@@ -4,44 +4,8 @@ use serde_json::{Value, json};
 mod certificate_paths;
 mod tags;
 
-pub fn launch_options_error(code: &'static str) -> Error {
-    let message = match code {
-        "MEDIA_FIXTURES_UNSUPPORTED" => "mediaFixtures require engine chrome",
-        "MEDIA_FIXTURE_PATH_INVALID" => "Media fixtures require a bounded host file path",
-        "BACKEND_UNAVAILABLE" => "Unsupported browser engine",
-        "BROWSER_CHANNEL_UNSUPPORTED" => "Installed Chrome and Edge channels require engine chrome",
-        "PROFILE_SELECTION_INVALID" => {
-            "Use a retained profile name or absolute borrowed directory path"
-        }
-        "DISPOSABLE_PROFILE_UNSUPPORTED" => {
-            "The disposable regular profile requires the Testrun-managed Chrome for Testing build"
-        }
-        "PROFILE_MEDIA_FIXTURES_UNSUPPORTED" => "Media fixtures require an isolated launch",
-        "PROFILE_INITIAL_STORAGE_UNSUPPORTED" => {
-            "Use an explicit storage_apply after connecting to the regular profile context"
-        }
-        "PROFILE_CONTEXT_NETWORK_UNSUPPORTED" => {
-            "A Chrome profile supports launch proxy defaults; context proxy and client certificates require an isolated context"
-        }
-        "ATTACHMENT_LAUNCH_OPTIONS_UNSUPPORTED" => {
-            "Attachment selects a running browser; use only attachment and new-context options"
-        }
-        "ATTACHMENT_ADOPTED_CONTEXT_OPTIONS_UNSUPPORTED" => {
-            "Creation options require an isolated context created by this connection"
-        }
-        "ATTACHMENT_CONTEXT_HOST_RESOURCES_UNSUPPORTED" => {
-            "Attached contexts cannot use a host download directory or Chrome's host client-certificate tunnel"
-        }
-        "ATTACHMENT_ENDPOINT_INVALID" => {
-            "Use a loopback ws or an authenticated wss endpoint without credentials, queries or fragments"
-        }
-        "ATTACHMENT_ADOPTION_UNSUPPORTED" => {
-            "Only Chrome CDP can adopt an existing isolated context"
-        }
-        _ => "Unsupported browser launch options",
-    };
-    Error::new(code, message)
-}
+pub use super::runtime::launch_options_error;
+pub use crate::catalog::device::validate_mobile;
 
 /// Pinned `recordHar.path` is written relative to the caller. The archive
 /// export refuses `..`, so relative paths resolve lexically like trace exports.
@@ -476,7 +440,7 @@ fn add_references(schema: &mut Value, definitions: &Value) {
 /// Dispatch selects a platform branch using the explicit target. Union schemas
 /// describe both branches; runtime validation enforces that selection too.
 pub fn extend(tools: &mut Vec<Value>) {
-    for definition in crate::catalog::tools() {
+    for definition in crate::browser::catalog::tools() {
         let name = &definition["name"];
         if name == "cancel" {
             tools.push(definition.clone());
@@ -707,8 +671,8 @@ pub fn requires_workflows(args: &Value) -> bool {
 /// A shared tool's browser argument schema, with its definitions, prepared
 /// once per process.
 pub fn browser_arguments(name: &str) -> Result<Value> {
-    let definition =
-        crate::catalog::tool_named(name).ok_or_else(|| Error::invalid("Unknown shared tool"))?;
+    let definition = crate::browser::catalog::tool_named(name)
+        .ok_or_else(|| Error::invalid("Unknown shared tool"))?;
     Ok(definition["inputSchema"].clone())
 }
 
@@ -743,7 +707,7 @@ fn known_actions(args: &Value) -> Result<()> {
             continue;
         };
         if !browser_action(name) {
-            let kind = if canonic_driver_kit_device::batch::action_fields(name).is_some() {
+            let kind = if crate::catalog::action_fields(name).is_some() {
                 "a mobile action"
             } else {
                 "not a browser action"
