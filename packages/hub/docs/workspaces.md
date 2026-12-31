@@ -1080,8 +1080,8 @@ whenever it opens the project's state and when a workspace changes, so
 existing workspaces are listed on the next ordinary run and a deleted or
 loosened list is restored. Hub never reads its own state back from it.
 
-Project state uses format 22 and reads formats 8 through 21. The next state-changing
-command converts earlier state to format 22 under the writer lock, moving each
+Project state uses format 25 and reads formats 8 through 24. The next state-changing
+command converts earlier state to format 25 under the writer lock, moving each
 workspace's older finished work to `history/<workspace>.jsonl` in the state
 folder; inspection
 uses an in-memory view without changing files and reports
@@ -1330,7 +1330,7 @@ when the journal is compacted.
 Hub automatically recognizes a historical JSON key-order defect in state from
 before format 16 when every original checksum still verifies. Inspection reads
 it without writing anything. Before another write, the state owner converts
-the recovered state to format 22 in a new record set through an atomic switch,
+the recovered state to format 25 in a new record set through an atomic switch,
 keeping the original files, and the requested write then continues. Altered
 values, incomplete journals and unverifiable state still refuse mutation; no
 files need manual editing.

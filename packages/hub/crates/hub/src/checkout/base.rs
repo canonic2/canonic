@@ -59,7 +59,7 @@ impl Selection {
                 !base.reference.is_empty()
                     && base.reference.len() <= 4096
                     && !base.reference.chars().any(char::is_control)
-                    && base.commit.len() == 40
+                    && matches!(base.commit.len(), 40 | 64)
                     && base.commit.bytes().all(|b| b.is_ascii_hexdigit())
                     && matches!(base.freshness.as_str(), "local" | "cached" | "fetched")
                     && if let Some(git) = &arguments.git {

@@ -251,8 +251,12 @@ fn resolve_with(
         let branch = pull_branch(&metadata, &repository, number, branch);
         let oid = metadata["head"]["sha"]
             .as_str()
-            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| invalid("PR response lacks its head commit"))?;
+        if !git::base::is_commit_id(&git, entry, oid)? {
+            return Err(invalid(
+                "PR head commit does not match this repository's object format",
+            ));
+        }
         if !uses_gate {
             git::branch_exists(&git, entry, &branch)?;
         }
@@ -549,6 +553,34 @@ mod tests {
             assert!(!selected.existing);
             assert_eq!(selected.revision.as_deref(), Some(f.commit.as_str()));
         }
+    }
+
+    #[test]
+    fn workspace_reference_refuses_a_pr_head_in_another_object_format() {
+        use crate::test_support::{Fixture, git};
+        let f = Fixture::with_object_format("sha256");
+        git(
+            &f.source,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        let select = |sha: &str| {
+            resolve_with(
+                &f.source,
+                "https://github.com/acme/app/pull/66",
+                false,
+                true,
+                &|_, _, _, _| {
+                    Ok(serde_json::json!({
+                        "title": "Fix", "head": {"ref": "fix", "sha": sha}
+                    }))
+                },
+            )
+        };
+        // Git alone would accept this prefix as an abbreviated commit.
+        let error = select(&f.commit[..40]).unwrap_err();
+        assert!(error.message.contains("object format"), "{error}");
+        let selected = select(&f.commit).unwrap().unwrap();
+        assert_eq!(selected.revision.as_deref(), Some(f.commit.as_str()));
     }
 
     #[test]

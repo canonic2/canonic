@@ -85,6 +85,14 @@ pub(crate) fn resolve_checked(
                 return remote_base(&git, root, remote, branch, no_fetch, "explicit", deadline);
             }
         }
+        if matches!(revision.len(), 40 | 64)
+            && revision.bytes().all(|b| b.is_ascii_hexdigit())
+            && !is_commit_id(&git, root, revision)?
+        {
+            return Err(invalid(
+                "selected commit ID does not match this repository's object format",
+            ));
+        }
         return Ok(Resolved {
             reference: revision.into(),
             commit: pin(&git, root, revision)?,
@@ -189,6 +197,19 @@ pub(crate) fn pin(git: &Git, root: &Path, reference: &str) -> Result<String> {
     )
 }
 
+/// Whether `id` is a full commit ID in this repository's object format. Git
+/// would read a SHA-1 ID in a SHA-256 repository as an abbreviation.
+pub(crate) fn is_commit_id(git: &Git, root: &Path, id: &str) -> Result<bool> {
+    let digits = match git
+        .text(root, &["rev-parse", "--show-object-format"])?
+        .as_str()
+    {
+        "sha256" => 64,
+        _ => 40,
+    };
+    Ok(id.len() == digits && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn remote_base(
     git: &Git,
     root: &Path,
@@ -234,7 +255,8 @@ fn remote_base(
                     &reference,
                 ],
             )?
-            .unwrap_or_else(|| "0".repeat(40))
+            // Git reads an empty old value as "the ref must not exist yet".
+            .unwrap_or_default()
         } else {
             String::new()
         };
@@ -247,12 +269,14 @@ fn remote_base(
             .lines()
             .find_map(|line| {
                 let (oid, name) = line.split_once('\t')?;
-                (name == branch_ref
-                    && oid.len() == 40
-                    && oid.bytes().all(|b| b.is_ascii_hexdigit()))
-                .then_some(oid)
+                (name == branch_ref).then_some(oid)
             })
-            .ok_or_else(|| invalid("selected remote branch does not advertise a SHA-1 commit"))?;
+            .ok_or_else(|| invalid("remote does not advertise the selected branch"))?;
+        if !is_commit_id(git, root, oid)? {
+            return Err(invalid(
+                "selected remote uses a different object format than this repository",
+            ));
+        }
         // Fetch the observed object itself. Reading a shared tracking ref or
         // FETCH_HEAD afterwards could select another concurrent fetch's commit.
         // No private ref is left behind if the client is interrupted.
@@ -387,8 +411,69 @@ mod tests {
         update_tracking(&git_api, &f.source, reference, &f.commit, &f.commit).unwrap();
         assert_eq!(git(&f.source, &["rev-parse", reference]), newer);
         // So does one that created the ref after it was read as absent.
-        update_tracking(&git_api, &f.source, reference, &f.commit, &"0".repeat(40)).unwrap();
+        update_tracking(&git_api, &f.source, reference, &f.commit, "").unwrap();
         assert_eq!(git(&f.source, &["rev-parse", reference]), newer);
+    }
+
+    #[test]
+    fn sha256_repositories_fetch_their_base_and_refuse_a_sha1_remote() {
+        let f = Fixture::with_object_format("sha256");
+        let remote = remote(&f);
+        let other = f.path("other");
+        git(
+            &f.source,
+            &["clone", remote.to_str().unwrap(), other.to_str().unwrap()],
+        );
+        std::fs::write(other.join("tracked"), "published elsewhere").unwrap();
+        git(&other, &["commit", "-am", "published elsewhere"]);
+        git(&other, &["push", "origin", "main"]);
+        let published = git(&other, &["rev-parse", "HEAD"]);
+        let git_api = Git::installed().unwrap();
+        assert!(git_api.object_missing(&f.source, &published).unwrap());
+
+        let selected = resolve(&f.source, &Base::default(), None, false).unwrap();
+        assert_eq!(selected.commit.len(), 64);
+        assert_eq!(selected.commit, published);
+        assert_eq!(selected.freshness, "fetched");
+        assert_eq!(
+            git(&f.source, &["show", &format!("{published}:tracked")]),
+            "published elsewhere"
+        );
+        assert_eq!(
+            git(&f.source, &["rev-parse", "refs/remotes/origin/main"]),
+            published
+        );
+
+        let other = Fixture::new();
+        git(
+            &f.source,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                other.source.to_str().unwrap(),
+            ],
+        );
+        let error = resolve(&f.source, &Base::default(), None, false).unwrap_err();
+        assert_eq!(error.code, "git_base");
+        assert!(error.message.contains("object format"), "{error}");
+        assert_eq!(
+            git(&f.source, &["rev-parse", "refs/remotes/origin/main"]),
+            published
+        );
+    }
+
+    #[test]
+    fn explicit_commit_ids_of_another_object_format_are_refused() {
+        let f = Fixture::with_object_format("sha256");
+        let select = |revision: &str| resolve(&f.source, &Base::default(), Some(revision), false);
+        // Git alone would accept the first 40 digits as an abbreviation.
+        let error = select(&f.commit[..40]).unwrap_err();
+        assert_eq!(error.code, "git_base");
+        assert!(error.message.contains("object format"), "{error}");
+        for revision in [f.commit.as_str(), &f.commit[..12], "HEAD"] {
+            assert_eq!(select(revision).unwrap().commit, f.commit);
+        }
     }
 
     #[test]

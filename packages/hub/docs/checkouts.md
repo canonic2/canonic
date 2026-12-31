@@ -492,12 +492,13 @@ deletable managed checkout.
 
 Hub requires Git 2.31 or newer and checks that the installed Git supports the
 options it uses. Managed checkouts are verified on macOS. Source repositories
-must have a committed revision and use ordinary SHA-1 repositories or their linked
-worktrees. Bare, unborn, shallow, partial/promisor, sparse-configured and non-SHA-1
-repositories refuse. So do repositories with submodules, and repositories that use
-filters such as Git LFS, whether local configuration defines the filter or a committed
-`.gitattributes` selects one. Other `.gitattributes` settings, such as line endings
-or `linguist-generated`, work. These checks happen before creating the destination.
+must have a committed revision and be ordinary SHA-1 or SHA-256 repositories or their
+linked worktrees. A remote must use the same object format as the repository. Bare,
+unborn, shallow, partial/promisor and sparse-configured repositories refuse. So do
+repositories with submodules, and repositories that use filters such as Git LFS,
+whether local configuration defines the filter or a committed `.gitattributes`
+selects one. Other `.gitattributes` settings, such as line endings or
+`linguist-generated`, work. These checks happen before creating the destination.
 
 To work on a repository Hub refuses without using your own checkout, add a
 worktree yourself and attach it:

@@ -411,9 +411,8 @@ fn validate_source(intent: &Intent) -> Result<()> {
         &intent.source.path,
         &["rev-parse", "--is-shallow-repository"],
     )? != "false"
-        || git.text(&intent.source.path, &["rev-parse", "--show-object-format"])? != "sha1"
     {
-        return Err(unsupported("a shallow or non-SHA-1 repository"));
+        return Err(unsupported("a shallow repository"));
     }
     let config = git.text(&intent.source.path, &["config", "--local", "--list"])?;
     let effective = git.text(&intent.source.path, &["config", "--list"])?;
