@@ -3075,7 +3075,7 @@ fn shell_syntax_checks_read_source_and_respect_project_exclusions() {
         ".codex/hooks.json",
     ];
     fs::write(root.path().join("acme.sh"), "echo ok\n").unwrap();
-    for agent in ["codex", "claude"] {
+    for agent in ["claude", POSIX_AGENT] {
         let source = format!("'{}' -n acme.sh", root.path().join("tools/bash").display());
         let reply = call(root.path(), agent, &source);
         assert_eq!(
@@ -3093,6 +3093,9 @@ fn shell_syntax_checks_read_source_and_respect_project_exclusions() {
             assert_permitted(&call(root.path(), agent, source), agent);
         }
     }
+    if cfg!(windows) {
+        assert_unsupported_shell(&call(root.path(), "codex", "bash -n acme.sh"));
+    }
     deny_fixture_reads(
         root.path(),
         &[
@@ -3102,7 +3105,7 @@ fn shell_syntax_checks_read_source_and_respect_project_exclusions() {
             "noexec",
         ],
     );
-    for agent in ["codex", "claude"] {
+    for agent in ["claude", POSIX_AGENT] {
         // Option value `noexec` is not a file target, so excluding a path named `noexec` must not block the check.
         assert_permitted(&call(root.path(), agent, "bash -o noexec acme.sh"), agent);
         for path in excluded_files {

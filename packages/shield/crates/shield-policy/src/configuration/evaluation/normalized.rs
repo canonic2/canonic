@@ -825,7 +825,7 @@ fn reason(
         C::Partial if operation.interpreter_needs_review() => (
             3,
             "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(),
-            vec!["For recurring trusted commands, use the pack's execution setting if available or review a bounded rule with trust_execution. For a one-off, request one-time approval.".into()],
+            vec!["For recurring trusted commands, use the pack's execution setting if available or review a bounded rule with trust_execution (or trust_inline_code for directly supplied inline programs). For a one-off, request one-time approval.".into()],
         ),
         // Guidance for a later command cannot explain why its folder is unknown.
         C::Partial if operation.request().is_some_and(|request| request.executable == "cd") => {
@@ -1037,6 +1037,10 @@ fn trusted_form(gap: TrustGap) -> (&'static str, &'static str) {
             "a command whose words use no expansion except file wildcards",
             "Write the expanded words out in full.",
         ),
+        TrustGap::Wildcard => (
+            "a command whose words are directly supplied literals without wildcards",
+            "Write the literal arguments out without wildcards, or request one-time approval.",
+        ),
     }
 }
 /// Names what kept a launch from execution trust or from the environment and
@@ -1088,12 +1092,15 @@ fn trust_gap_reason(
     {
         return Some(reason);
     }
+    let trusts_inline = evaluation.allows_trusted_inline_code();
     let trusts = evaluation.allows_trusted_execution();
     let reviews = evaluation.allows_agent_review();
-    if !operation.interpreter_needs_review() || (!trusts && !reviews) {
+    if !operation.interpreter_needs_review() || (!trusts_inline && !trusts && !reviews) {
         return None;
     }
-    let (subject_clause, feature) = if reviews && !trusts {
+    let (subject_clause, feature) = if trusts_inline {
+        ("trusts directly supplied inline code", "inline-code trust")
+    } else if reviews && !trusts {
         ("requires agent pre-evaluation", "agent pre-evaluation")
     } else {
         ("trusts the code it runs", "execution trust")
@@ -1107,10 +1114,10 @@ fn trust_gap_reason(
             .find(|matched| matched.applied && matched.decision == Decision::Allow)?;
         format!("matches rule `{}`, which {subject_clause}", rule.rule_id)
     };
-    if let Some(variable) = gaps.shell_startup_env {
+    if let Some(variable) = gaps.startup_env {
         return Some((
             3,
-            format!("{subject}, but `{variable}` is set, so the shell may run other code first"),
+            format!("{subject}, but `{variable}` is set, so the program may load other code first"),
             vec![format!(
                 "Unset `{variable}` before running this command, or request one-time approval."
             )],

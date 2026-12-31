@@ -6,8 +6,37 @@ mod downloaded_code;
 mod file_evidence;
 mod git_fast_import_pipeline;
 mod shell_words;
+mod trust_inline_code;
 mod trusted_execution;
 mod trusted_launch;
+
+/// The evaluation of a shell request and the message its agent would read.
+pub(super) fn explain(
+    evaluator: &Evaluator,
+    cwd: &str,
+    dialect: &str,
+    source: &str,
+    environment: Option<&BTreeMap<String, String>>,
+) -> (Value, String) {
+    use crate::policy::resolution::normalized::{Context, Input};
+    let context = Context {
+        cwd: cwd.into(),
+        environment: environment.cloned(),
+        working_files: None,
+    };
+    let input = Input::Shell {
+        source: source.into(),
+        dialect: dialect.into(),
+        dialect_version: None,
+        original_input: json!({"command":source}),
+    };
+    let now = crate::evidence::now();
+    let value = evaluator
+        .evaluate_normalized(&input, &context, cwd, None, &now, &|| Ok(()))
+        .unwrap();
+    let detail = crate::agent_message::detail(&value["explanation"]).unwrap_or_default();
+    (value, detail)
+}
 
 #[cfg(unix)]
 #[test]

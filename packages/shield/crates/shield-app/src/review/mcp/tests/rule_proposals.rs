@@ -1493,3 +1493,81 @@ fn development_pack_proposals_complete_without_activating_policy() {
     );
     transport.close().1.unwrap();
 }
+
+#[test]
+fn policy_propose_verifies_trust_inline_code_rules_and_refuses_plain_inline_rules() {
+    let bundle = Bundle::capture("schema_version: 2\npacks: []\n", &[], None).unwrap();
+    let (root, context, connection) = fixture_with(&bundle);
+    let cwd = root.path().to_str().unwrap();
+    let shell_check = |source: &str, expected: &str| {
+        json!({
+            "input":{"kind":"shell","source":source,"dialect":"bash","original_input":{"command":source}},
+            "context":{"cwd":cwd,"environment":{}},
+            "expected":expected
+        })
+    };
+    let mut rule = json!({
+        "id":"inline-python-code",
+        "decision":"allow",
+        "reason":"Allow direct inline Python checks.",
+        "conditions":{
+            "domain":"argv",
+            "executable":"python3",
+            "cwd":{"within":{"root":"write"}},
+            "arguments":{
+                "kind":"options",
+                "prefix":[],
+                "flags":[],
+                "values":["-c"],
+                "require_all":["-c"],
+                "operands":false,
+                "short_attached":false,
+                "short_clusters":false
+            }
+        }
+    });
+    let checks = json!([
+        shell_check("python3 -c 'print(1)'", "allow"),
+        shell_check("python3 -c 'print(2)'", "allow"),
+        shell_check(r#"python3 -c "$(echo 1)""#, "ask"),
+    ]);
+    // Without trust_inline_code, shell checks refuse the proposal because inline code still asks.
+    let plain = invoke(
+        &context,
+        &connection,
+        "policy_propose",
+        json!({"change":{"kind":"rule_add","rule":rule},"command_checks":checks}),
+    );
+    assert_eq!(plain["error"]["code"], "invalid_input", "{plain}");
+    assert!(
+        plain["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("command check 1 expected Allow, but the proposed policy returns Ask"),
+        "expected command check Ask refusal in {plain}"
+    );
+
+    // With trust_inline_code: true, proposal prepares and confirmation states the inline-code risk plainly.
+    rule["trust_inline_code"] = json!(true);
+    let proposed = invoke(
+        &context,
+        &connection,
+        "policy_propose",
+        json!({"change":{"kind":"rule_add","rule":rule},"command_checks":checks}),
+    );
+    assert!(proposed["error"].is_null(), "{proposed}");
+    assert_eq!(proposed["data"]["status"], "pending");
+    let store = Store::open(root.path()).unwrap();
+    let mut state = store.read().unwrap();
+    let proposal = state
+        .proposals
+        .iter_mut()
+        .find(|p| p.id == proposed["data"]["proposal_id"])
+        .unwrap();
+    store.hydrate_proposal(proposal).unwrap();
+    let summary = super::super::confirmation::summary(proposal, &proposal.apply_arguments());
+    assert!(
+        summary.contains("inline program supplied by the caller"),
+        "{summary}"
+    );
+}

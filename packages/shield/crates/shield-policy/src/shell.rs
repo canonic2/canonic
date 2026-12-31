@@ -849,7 +849,7 @@ impl Analysis<'_> {
                 .max(assignment_decision));
         }
         state.stdin = stdin;
-        let (direct_list_command, form_gap) = self.trust_form(span, words, redirections);
+        let trust_form = self.trust_form(span, words, redirections);
         Ok(self
             .command(
                 span,
@@ -857,8 +857,7 @@ impl Analysis<'_> {
                 state,
                 depth,
                 CommandContext {
-                    direct_list_command,
-                    form_gap,
+                    trust_form,
                     ..Default::default()
                 },
             )?
@@ -866,14 +865,16 @@ impl Analysis<'_> {
     }
 
     /// Whether a command without assignments may use execution trust as a
-    /// direct list member or pipeline stage, and otherwise why its form is
-    /// outside execution trust.
+    /// direct list member or pipeline stage, whether all of its words are
+    /// directly supplied literals (for inline-code trust), and otherwise why
+    /// its form is outside each trust mode.
     fn trust_form(
         &self,
         span: structure::Span,
         words: &[structure::Word],
         redirections: &[structure::Redirection],
-    ) -> (bool, Option<TrustGap>) {
+    ) -> TrustForm {
+        let all_literal = words.iter().all(|word| word.literal.is_some());
         let expanded = !literal_or_wildcards(words);
         // Piped input reaches a trusted stage as data for the code its rule
         // trusts; a rule must not trust a command that reads code from it.
@@ -881,7 +882,7 @@ impl Analysis<'_> {
             && self.source_unit == 0
             && redirections.is_empty()
             && !expanded;
-        let form_gap = if !redirections.is_empty() {
+        let execution_gap = if !redirections.is_empty() {
             Some(TrustGap::Redirected)
         } else if direct_list_command || self.root_argv == Some(RootArgv::StandaloneLiteral(span)) {
             None
@@ -897,7 +898,14 @@ impl Analysis<'_> {
         } else {
             Some(TrustGap::Form)
         };
-        (direct_list_command, form_gap)
+        let inline_gap = execution_gap.or_else(|| (!all_literal).then_some(TrustGap::Wildcard));
+        let direct_inline = inline_gap.is_none() && self.source_unit == 0;
+        TrustForm {
+            direct_list_command,
+            direct_inline,
+            execution_gap,
+            inline_gap,
+        }
     }
 
     /// Literal assignments to a command evaluated on its own are decided by
@@ -1491,9 +1499,12 @@ impl Analysis<'_> {
                     external: context.external,
                     env_wrapper,
                     assignments,
-                    list_execution_candidate: context.direct_list_command && wrapper.is_none(),
                     // A wrapper's own review explains its launch.
-                    form_gap: context.form_gap.filter(|_| wrapper.is_none()),
+                    trust_form: if wrapper.is_none() {
+                        context.trust_form
+                    } else {
+                        TrustForm::default()
+                    },
                 },
             )?
             .max(expansions))
@@ -1739,8 +1750,8 @@ impl Analysis<'_> {
             .and_then(|run| self.shell_startup_env(&words[0], run.no_rcs));
         let interpreter = bindings::script_interpreter(executable_name) || shell_run.is_some();
         let direct_command = self.root_argv == Some(RootArgv::StandaloneLiteral(span))
-            || launch.list_execution_candidate;
-        launch.list_execution_candidate &= opaque && interpreter;
+            || launch.trust_form.direct_list_command;
+        launch.trust_form.direct_list_command &= opaque && interpreter;
         let environment_known = !state.environment_unknown;
         let effects = crate::effects::classify(&request);
         // Cwd determines contextual rule eligibility. Submitted constructs and
@@ -1777,33 +1788,59 @@ impl Analysis<'_> {
             && !state.environment_unknown
             && node::allowed(&request, &evaluation, self.evaluator.codex_prefixes());
         let trusted_execution = (self.root_argv == Some(RootArgv::StandaloneLiteral(span))
-            || launch.list_execution_candidate)
+            || launch.trust_form.direct_list_command)
             && !unknown_context
             && environment_known
             && shell_startup_env.is_none()
             && policy_request.is_none()
             && interpreter
             && evaluation.evaluation().allows_trusted_execution();
+        let allows_inline = evaluation.evaluation().allows_trusted_inline_code();
+        let inline_invocation = bindings::inline_code_invocation(&words[0], &arg_refs);
+        let inline_startup_env = (allows_inline && inline_invocation)
+            .then(|| self.inline_startup_env(&words[0]))
+            .flatten();
+        let trusted_inline_code = launch.trust_form.direct_inline
+            && !unknown_context
+            && environment_known
+            && inline_startup_env.is_none()
+            && policy_request.is_none()
+            && opaque
+            && inline_invocation
+            && allows_inline;
         let agent_review = direct_command
             && !unknown_context
             && environment_known
             && shell_startup_env.is_none()
             && policy_request.is_none()
             && !trusted_execution
+            && !trusted_inline_code
             && !trusted_node
             && evaluation.evaluation().allows_agent_review();
         let needs_review = (opaque
             && !trusted_node
             && !trusted_execution
+            && !trusted_inline_code
             && !launch.trusted_download
             && launch.env_wrapper.is_none())
             || agent_review;
-        let interpreter_needs_review =
-            needs_review && evaluation.decision == Decision::Allow && interpreter && !agent_review;
+        // `allows_inline && inline_invocation` is checked alongside `interpreter`
+        // because shells running `-c` are opaque without matching `shell_script_file`.
+        let interpreter_needs_review = needs_review
+            && evaluation.decision == Decision::Allow
+            && (interpreter || (allows_inline && inline_invocation))
+            && !agent_review;
+        let form_gap = if allows_inline && inline_invocation {
+            launch.trust_form.inline_gap
+        } else {
+            launch.trust_form.execution_gap
+        };
         let gaps = Gaps {
-            trust: launch.form_gap.filter(|_| !unknown_context),
+            trust: form_gap.filter(|_| !unknown_context),
             environment: self.environment_gap(state),
-            shell_startup_env: shell_startup_env.filter(|_| !unknown_context),
+            startup_env: inline_startup_env
+                .or(shell_startup_env)
+                .filter(|_| !unknown_context),
             files_unknown: state.filesystem_unknown,
             links_changed: state.links_changed,
             links_cause: state.links_cause.clone(),
@@ -1812,7 +1849,16 @@ impl Analysis<'_> {
                 && state.writes.known().is_some(),
             file_change: state.file_change_cause.clone(),
         };
-        let indirect = self.tool_nested(effects.as_ref(), span, state, depth, Some(&evaluation))?;
+        let outer_inline_literal =
+            launch.trust_form.direct_inline && !unknown_context && environment_known;
+        let indirect = self.tool_nested(
+            effects.as_ref(),
+            span,
+            state,
+            depth,
+            Some(&evaluation),
+            outer_inline_literal.then_some(words),
+        )?;
         budget::measure(
             &evaluation,
             budget::MAX_EVIDENCE_BYTES.saturating_sub(self.evidence_bytes),
@@ -2031,6 +2077,36 @@ impl Analysis<'_> {
             "zsh" if !no_rcs => &["ZDOTDIR"],
             _ => return None,
         };
+        self.first_nonempty_env(variables)
+    }
+
+    /// The first observed nonempty startup/preload variable that can load extra
+    /// code into an inline-code interpreter launch.
+    fn inline_startup_env(&self, executable: &str) -> Option<&'static str> {
+        let name = executable.rsplit('/').next().unwrap_or_default();
+        let variables: &[&'static str] = match name {
+            "sh" | "bash" | "zsh" => return self.shell_startup_env(executable, false),
+            "node" | "nodejs" => &["NODE_OPTIONS", "NODE_PATH"],
+            "bun" => &["BUN_OPTIONS", "NODE_OPTIONS"],
+            "deno" => &["NODE_OPTIONS"],
+            _ if name.starts_with("python") || name.starts_with("pypy") => {
+                &["PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONINSPECT"]
+            }
+            _ if name.starts_with("ruby") => &["RUBYOPT", "RUBYLIB"],
+            _ if name.starts_with("perl") => &["PERL5OPT", "PERL5LIB", "PERLLIB"],
+            _ if name.starts_with("lua") => &[
+                "LUA_INIT",
+                "LUA_INIT_5_1",
+                "LUA_INIT_5_2",
+                "LUA_INIT_5_3",
+                "LUA_INIT_5_4",
+            ],
+            _ => return None,
+        };
+        self.first_nonempty_env(variables)
+    }
+
+    fn first_nonempty_env(&self, variables: &[&'static str]) -> Option<&'static str> {
         let same = |observed: &str, target: &str| {
             if cfg!(windows) {
                 observed.eq_ignore_ascii_case(target)
@@ -2597,6 +2673,7 @@ impl Analysis<'_> {
         state: &State,
         depth: usize,
         outer_evaluation: Option<&CandidateEvaluation>,
+        outer_inline_words: Option<&[String]>,
     ) -> Result<Decision, Error> {
         (self.checkpoint)()?;
         if depth > 32 {
@@ -2661,13 +2738,21 @@ impl Analysis<'_> {
                     decision = decision.max(result?);
                 }
             } else {
+                let inline_literal = container_program
+                    && !indirect_program
+                    && outer_inline_words.is_some_and(|words| {
+                        !container_launcher_overrides_context(words, nested.argument_index)
+                    });
                 decision = decision.max(self.foreign_argv(
                     nested,
                     span,
                     &launch,
                     depth,
-                    (container_program || image_command) && !indirect_program,
-                    trusted,
+                    ForeignLaunch {
+                        direct_container: (container_program || image_command) && !indirect_program,
+                        trusted,
+                        inline_literal,
+                    },
                 )?);
             }
         }
@@ -2680,8 +2765,7 @@ impl Analysis<'_> {
         span: structure::Span,
         launch: &State,
         depth: usize,
-        direct_container: bool,
-        trusted: bool,
+        foreign_launch: ForeignLaunch,
     ) -> Result<Decision, Error> {
         let Some((executable, arguments)) = nested.argv.split_first() else {
             return Ok(Decision::Allow);
@@ -2691,17 +2775,35 @@ impl Analysis<'_> {
             arguments: arguments.to_vec(),
             ..self.context.clone()
         };
-        let direct_container = direct_container && !opaque_executable(executable);
+        let arg_refs: Vec<_> = arguments.iter().map(String::as_str).collect();
+        let opaque = opaque_executable(executable);
+        let direct_container = foreign_launch.direct_container && !opaque;
+        let mut used_inline_cwd = false;
         let (mut evaluation, policy_request) = if direct_container {
             self.launched_evaluation(&request)?
         } else {
-            (
-                self.evaluator
-                    .evaluate_foreign_argv(&request, self.checkpoint)?,
-                None,
-            )
+            let mut foreign = self
+                .evaluator
+                .evaluate_foreign_argv(&request, self.checkpoint)?;
+            if !foreign_launch.trusted
+                && foreign_launch.inline_literal
+                && opaque
+                && bindings::inline_code_invocation(executable, &arg_refs)
+                && foreign.decision != Decision::Deny
+            {
+                let inline = self
+                    .evaluator
+                    .evaluate_container_inline_argv(&request, self.checkpoint)?;
+                if inline.decision == Decision::Allow
+                    && inline.evaluation().allows_trusted_inline_code()
+                {
+                    foreign = inline;
+                    used_inline_cwd = true;
+                }
+            }
+            (foreign, None)
         };
-        if trusted && evaluation.unmatched_fallback() {
+        if foreign_launch.trusted && evaluation.unmatched_fallback() {
             evaluation.allow_checked_fallback(TRUSTED_LAUNCH, TRUSTED_LAUNCH);
         }
         budget::measure(
@@ -2711,7 +2813,7 @@ impl Analysis<'_> {
         )?;
         let effects = crate::effects::classify(&request).map(Rc::new);
         let decision = evaluation.decision;
-        let trusted_allow = trusted && decision == Decision::Allow;
+        let trusted_allow = foreign_launch.trusted && decision == Decision::Allow;
         self.record(
             Operation::new(
                 Coverage::Partial,
@@ -2723,10 +2825,12 @@ impl Analysis<'_> {
                         effects: effects.clone(),
                         evaluation_model: if trusted_allow {
                             TRUSTED_LAUNCH
+                        } else if used_inline_cwd {
+                            "trusted-inline-code"
                         } else {
                             "cwd-independent-restriction-bound"
                         },
-                        context: ReportFacts::cwd(false)
+                        context: ReportFacts::cwd(used_inline_cwd)
                             .environment(false)
                             .namespace(nested.namespace),
                         policy_request: policy_request.map(Box::new),
@@ -2771,7 +2875,7 @@ impl Analysis<'_> {
         launch: &State,
         depth: usize,
     ) -> Result<Decision, Error> {
-        let indirect = self.tool_nested(effects, span, launch, depth + 1, None)?;
+        let indirect = self.tool_nested(effects, span, launch, depth + 1, None, None)?;
         if nested.namespace == "container"
             && let Some(offset) = wrappers::literal_launcher_offset(&nested.argv)
         {
@@ -2787,8 +2891,10 @@ impl Analysis<'_> {
                 span,
                 launch,
                 depth + 1,
-                true,
-                false,
+                ForeignLaunch {
+                    direct_container: true,
+                    ..Default::default()
+                },
             )?));
         }
         let script = self.shell_script(
@@ -3162,14 +3268,31 @@ struct StdinScript<'a> {
     kind: &'static str,
 }
 
+#[derive(Clone, Copy, Default)]
+struct TrustForm {
+    direct_list_command: bool,
+    /// All words are directly supplied literals (no wildcards or expansions)
+    /// in a standalone command, `;`/`&&` list, or `|` pipeline without redirections.
+    direct_inline: bool,
+    /// Why this command's form is outside execution trust, when it is.
+    execution_gap: Option<TrustGap>,
+    /// Why this command's form is outside inline-code trust, when it is.
+    inline_gap: Option<TrustGap>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ForeignLaunch {
+    direct_container: bool,
+    trusted: bool,
+    inline_literal: bool,
+}
+
 #[derive(Default)]
 struct CommandContext<'a, 'b> {
     bypass_functions: bool,
     /// Another program launches this command, so it names no shell builtin.
     external: bool,
-    direct_list_command: bool,
-    /// Why this command's form is outside execution trust, when it is.
-    form_gap: Option<TrustGap>,
+    trust_form: TrustForm,
     operand_state: Option<&'a State>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
 }
@@ -3180,8 +3303,7 @@ struct LiteralLaunch<'a, 'b> {
     /// The command runs only what a trusted download printed.
     trusted_download: bool,
     external: bool,
-    list_execution_candidate: bool,
-    form_gap: Option<TrustGap>,
+    trust_form: TrustForm,
     /// The reason an env launcher yields to this command, when it does.
     env_wrapper: Option<&'static str>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
@@ -3206,6 +3328,25 @@ fn command_stdin(
         crate::location::StdinSource::Pipe
     };
     (piped, stdin)
+}
+
+/// Whether a container launcher (`docker exec` / `docker compose exec`) sets
+/// environment variables, an env file or a working directory before the nested
+/// command at `nested_argument_index` (0-based in `request.arguments`).
+fn container_launcher_overrides_context(words: &[String], nested_argument_index: usize) -> bool {
+    let prefix = words.get(1..=nested_argument_index).unwrap_or_default();
+    prefix.iter().any(|word| {
+        if word.starts_with("--") {
+            matches!(word.as_str(), "--env" | "--env-file" | "--workdir")
+                || word.starts_with("--env=")
+                || word.starts_with("--env-file=")
+                || word.starts_with("--workdir=")
+        } else {
+            word.starts_with('-')
+                && word.len() > 1
+                && word[1..].chars().any(|flag| matches!(flag, 'e' | 'w'))
+        }
+    })
 }
 
 fn wrapper_offset(words: &[structure::Word]) -> Option<Wrapper> {

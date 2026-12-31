@@ -32,6 +32,7 @@ impl Serialize for Predicate<'_> {
             agents,
             trust_execution,
             agent_review,
+            trust_inline_code,
             matcher: _,
         } = self.0;
         if let Some(crate::policy::rules::Guidance {
@@ -59,12 +60,19 @@ impl Serialize for Predicate<'_> {
             when,
             agents,
         );
-        match (trust_execution, agent_review) {
-            (None, None) => predicate.serialize(serializer),
-            (Some(trust), None) => (predicate, trust).serialize(serializer),
-            (trust, Some(review)) => {
-                (predicate, trust, ("agent_review", review)).serialize(serializer)
+        match (trust_execution, trust_inline_code, agent_review) {
+            (None, None, None) => predicate.serialize(serializer),
+            (Some(trust), None, None) => (predicate, trust).serialize(serializer),
+            (None, Some(trust), None) => {
+                (predicate, "trust_inline_code", trust).serialize(serializer)
             }
+            (trust, inline, review) => (
+                predicate,
+                trust,
+                ("trust_inline_code", inline),
+                ("agent_review", review),
+            )
+                .serialize(serializer),
         }
     }
 }

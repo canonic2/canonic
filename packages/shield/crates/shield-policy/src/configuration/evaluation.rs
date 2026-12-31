@@ -956,6 +956,58 @@ impl Evaluator {
         Ok(evaluation)
     }
 
+    /// Evaluate a direct container command (such as `docker exec app python3 -c CODE`)
+    /// exposing ONLY the host's known working directory for `conditions.cwd`
+    /// while keeping all host-file, executable-hash and environment observations
+    /// unavailable so container invocations cannot match host files.
+    pub(crate) fn evaluate_container_inline_argv(
+        &self,
+        request: &Request,
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<CandidateEvaluation, Error> {
+        struct ContainerCwdOnly<'a>(&'a crate::location::Observer);
+        impl Resources for ContainerCwdOnly<'_> {
+            fn cwd(
+                &self,
+                predicate: &serde_json::Value,
+                patterns: &dyn policy::rules::patterns::Provider,
+            ) -> Result<Option<&'static str>, Error> {
+                self.0.cwd(predicate, patterns)
+            }
+            fn ensure_budget(&self) -> Result<(), Error> {
+                self.0.ensure_budget()
+            }
+        }
+        checkpoint()?;
+        let input = argv_input(request);
+        let context = Context {
+            cwd: request.cwd.clone(),
+            environment: None,
+            working_files: None,
+        };
+        let now = crate::evidence::policy_now();
+        let observer = crate::location::Observer::new(&input, &request.project, &request.cwd, None)
+            .with_access_paths(self.effective.access_paths())
+            .with_explicit_access(self.effective.explicit_access());
+        let cwd_only = ContainerCwdOnly(&observer);
+        let facts = policy::rules::Facts {
+            input: &input,
+            context: &context,
+            executable: None,
+            now: &now,
+            known_cwd: true,
+            known_arguments: true,
+            command_environment: None,
+            locations: Some(&cwd_only),
+            effects: None,
+        };
+        let evaluation = self
+            .plan
+            .evaluate_normalized_input(request, &facts, None, false, checkpoint)?;
+        checkpoint()?;
+        Ok(self.candidate(evaluation))
+    }
+
     /// Whether policy decides `request` the same for any value of the
     /// arguments at `unknown`, none of which names a path.
     pub(crate) fn ignores_values(

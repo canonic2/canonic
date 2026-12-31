@@ -57,6 +57,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 pub const CAPABILITIES: &[&str] = &[
     "trust-execution-v1",
     "agent-review-v1",
+    "trust-inline-code-v1",
     "trust-downloaded-code-v1",
     "argument-path-file-kind-v1",
     "executable-location-v1",
@@ -479,6 +480,8 @@ pub struct Match {
     exact_request: bool,
     /// The rule trusts the code its complete invocation runs.
     trust_execution: bool,
+    /// The rule trusts directly supplied literal inline code its invocation runs.
+    trust_inline_code: bool,
     /// The rule trusts the program its invocation launches.
     trust_launched: bool,
     /// The rule delegates execution pre-evaluation to the configured reviewer agent.
@@ -635,6 +638,12 @@ impl Evaluation {
     /// An applied rule trusts the code its invocation runs.
     pub(crate) fn allows_trusted_execution(&self) -> bool {
         self.allows_trust(|matched| matched.trust_execution)
+    }
+
+    /// An applied rule trusts directly supplied literal inline code its
+    /// invocation runs.
+    pub(crate) fn allows_trusted_inline_code(&self) -> bool {
+        self.allows_trust(|matched| matched.trust_inline_code)
     }
 
     /// An applied rule trusts the program its invocation launches, with that

@@ -226,6 +226,13 @@ pub struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) agent_review: Option<bool>,
+    /// Trust directly supplied literal inline code executed by the matched command.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) trust_inline_code: Option<bool>,
     #[serde(skip)]
     pub(super) matcher: Option<Matcher>,
 }
@@ -326,6 +333,9 @@ impl Rule {
         }
         if self.agent_review.is_some() {
             self.validate_agent_review()?;
+        }
+        if self.trust_inline_code.is_some() {
+            self.validate_inline_code_trust()?;
         }
         if let Some(agents) = &self.agents {
             agents.validate(self)?;
@@ -478,21 +488,64 @@ impl Rule {
         Ok(())
     }
 
+    /// Validate `trust_inline_code: true` on a bounded Allow argv rule.
+    fn validate_inline_code_trust(&self) -> Result<(), Error> {
+        if self.trust_execution.is_some() {
+            return Err(Error::Contract(
+                "trust_inline_code cannot be combined with trust_execution",
+            ));
+        }
+        if self.agent_review.is_some() {
+            return Err(Error::Contract(
+                "trust_inline_code cannot be combined with agent_review",
+            ));
+        }
+        self.argv_trust_scope(self.trust_inline_code, true)?;
+        validate_inline_code_arguments(&self.conditions["arguments"])
+    }
+
     /// The first requirement outside the argument grammar that keeps a rule
     /// from trusting execution.
     fn execution_trust_scope(&self) -> Result<(), Error> {
-        let gap = if self.trust_execution != Some(true) {
-            "trust_execution can only be true; omit it otherwise"
+        self.argv_trust_scope(self.trust_execution, false)
+    }
+
+    fn argv_trust_scope(&self, field: Option<bool>, inline: bool) -> Result<(), Error> {
+        macro_rules! msg {
+            ($exec:literal, $inline_msg:literal) => {
+                if inline { $inline_msg } else { $exec }
+            };
+        }
+        let gap = if field != Some(true) {
+            msg!(
+                "trust_execution can only be true; omit it otherwise",
+                "trust_inline_code can only be true; omit it otherwise"
+            )
         } else if self.conditions["domain"] != "argv" {
-            "trust_execution applies only to argv rules and web fetch rules"
+            msg!(
+                "trust_execution applies only to argv rules and web fetch rules",
+                "trust_inline_code applies only to argv rules"
+            )
         } else if self.decision != Decision::Allow {
-            "trust_execution requires decision: allow"
+            msg!(
+                "trust_execution requires decision: allow",
+                "trust_inline_code requires decision: allow"
+            )
         } else if self.fallback.is_some() {
-            "trust_execution cannot be used on a fallback rule"
+            msg!(
+                "trust_execution cannot be used on a fallback rule",
+                "trust_inline_code cannot be used on a fallback rule"
+            )
         } else if agent_outputs::literals(&self.conditions["executable"]).is_none() {
-            "trust_execution requires a literal conditions.executable: use a string, exact or one_of, not a pattern"
+            msg!(
+                "trust_execution requires a literal conditions.executable: use a string, exact or one_of, not a pattern",
+                "trust_inline_code requires a literal conditions.executable: use a string, exact or one_of, not a pattern"
+            )
         } else if !in_writable_scope(&self.conditions["cwd"]) {
-            "trust_execution requires conditions.cwd to be exact or within the project or write root"
+            msg!(
+                "trust_execution requires conditions.cwd to be exact or within the project or write root",
+                "trust_inline_code requires conditions.cwd to be exact or within the project or write root"
+            )
         } else {
             return Ok(());
         };
@@ -504,6 +557,8 @@ impl Rule {
             "agent_review can only be true; omit it otherwise"
         } else if self.trust_execution.is_some() {
             "agent_review cannot be combined with trust_execution"
+        } else if self.trust_inline_code.is_some() {
+            "agent_review cannot be combined with trust_inline_code"
         } else if self.agents.is_some() {
             "agent_review cannot be combined with agents outputs such as Codex prefixes"
         } else if self.conditions["domain"] != "argv" {
@@ -778,6 +833,9 @@ impl Rule {
         }
         if self.agent_review.is_some() {
             result.insert("agent-review-v1".into());
+        }
+        if self.trust_inline_code.is_some() {
+            result.insert("trust-inline-code-v1".into());
         }
         if let Some(agents) = &self.agents {
             result.insert("agent-outputs-v1".into());
@@ -1244,6 +1302,7 @@ impl Rule {
                     guidance: None,
                     exact_request: self.conditions["domain"] == "exact_request",
                     trust_execution: false,
+                    trust_inline_code: false,
                     trust_launched: false,
                     agent_review: false,
                     covers_command_environment: false,
@@ -1269,6 +1328,16 @@ impl Rule {
             return Ok(None);
         }
         self.matching_current(facts, patterns, source, tier)
+    }
+
+    fn targets_unverified(&self, requirements: &Value, facts: &Facts<'_>) -> bool {
+        self.decision == Decision::Allow
+            && self.conditions["domain"] == "argv"
+            && (self.conditions.get("targets").is_some() || requirements.get("targets").is_some())
+            && (!facts.known_arguments
+                || facts
+                    .locations
+                    .is_none_or(|location| !location.coverage(&[&self.conditions, requirements])))
     }
 
     fn matching_current(
@@ -1301,14 +1370,7 @@ impl Rule {
         if !facts.known_arguments && requirements.get("arguments").is_some() {
             failures.push(Failure::new("arguments", "evidence_unavailable"));
         }
-        if self.decision == Decision::Allow
-            && self.conditions["domain"] == "argv"
-            && (self.conditions.get("targets").is_some() || requirements.get("targets").is_some())
-            && (!facts.known_arguments
-                || facts
-                    .locations
-                    .is_none_or(|location| !location.coverage(&[&self.conditions, requirements])))
-        {
+        if self.targets_unverified(requirements, facts) {
             if self.requirements.is_none() {
                 return Ok(None);
             }
@@ -1342,6 +1404,8 @@ impl Rule {
         };
         let trusted = self.trust_execution == Some(true) && met && decision == Decision::Allow;
         let agent_review = self.agent_review == Some(true) && met && decision == Decision::Allow;
+        let trusted_inline =
+            self.trust_inline_code == Some(true) && met && decision == Decision::Allow;
         Ok(Some(Match {
             source: source.into(),
             rule_id: self.id.clone(),
@@ -1357,6 +1421,7 @@ impl Rule {
             guidance,
             exact_request: self.conditions["domain"] == "exact_request",
             trust_execution: trusted && !self.launches_program(),
+            trust_inline_code: trusted_inline,
             trust_launched: trusted,
             agent_review,
             covers_command_environment: met
@@ -1485,6 +1550,91 @@ impl Rule {
         };
         rank(&merged(&self.conditions, requirements))
             .max(rank(&merged(requirements, &self.conditions)))
+    }
+}
+
+fn validate_inline_code_arguments(arguments: &Value) -> Result<(), Error> {
+    let first_literal_nonempty = |tokens: &[Value]| {
+        tokens
+            .first()
+            .and_then(agent_outputs::literals)
+            .is_some_and(|names| {
+                !names.is_empty()
+                    && names
+                        .iter()
+                        .all(|name| !name.is_empty() && !matches!(name.as_str(), "-" | "--"))
+            })
+    };
+    match arguments["kind"].as_str() {
+        Some("exact") => {
+            if arguments["values"]
+                .as_array()
+                .is_some_and(|values| first_literal_nonempty(values))
+            {
+                Ok(())
+            } else {
+                Err(Error::Contract(
+                    "trust_inline_code with exact arguments requires a nonempty first token",
+                ))
+            }
+        }
+        Some("sequence") if matches!(arguments["rest"]["kind"].as_str(), Some("none" | "each")) => {
+            if arguments["prefix"]
+                .as_array()
+                .is_some_and(|tokens| first_literal_nonempty(tokens))
+            {
+                Ok(())
+            } else {
+                Err(Error::Contract(
+                    "trust_inline_code with sequence arguments requires arguments.prefix to start with a nonempty literal token such as -c or -e",
+                ))
+            }
+        }
+        Some("options")
+            if arguments["unknown_options"] != "skip" && arguments["operands"] != true =>
+        {
+            let prefix = arguments["prefix"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            if !prefix
+                .iter()
+                .all(|token| agent_outputs::literals(token).is_some())
+            {
+                return Err(Error::Contract(
+                    "trust_inline_code requires literal arguments.prefix tokens: use strings, exact or one_of, not a pattern",
+                ));
+            }
+            let value_names: BTreeSet<&str> = arguments["values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item.as_str().or_else(|| item["name"].as_str()))
+                .collect();
+            let requires_value_all = arguments["require_all"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|name| value_names.contains(name));
+            let require_any: Vec<&str> = arguments["require_any"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let requires_value_any = !require_any.is_empty()
+                && require_any.iter().all(|name| value_names.contains(name));
+            if first_literal_nonempty(prefix) || requires_value_all || requires_value_any {
+                Ok(())
+            } else {
+                Err(Error::Contract(
+                    "trust_inline_code with options arguments requires a nonempty literal prefix or a required value option in require_all or require_any (such as values: [-c], require_all: [-c])",
+                ))
+            }
+        }
+        _ => Err(Error::Contract(
+            "trust_inline_code requires bounded arguments: use kind exact, sequence with rest.kind none or each, or options with operands false or a matcher and without unknown_options: skip",
+        )),
     }
 }
 

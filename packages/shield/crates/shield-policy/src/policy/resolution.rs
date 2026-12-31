@@ -921,6 +921,7 @@ fn apply_rule(rule: &mut Rule, change: &Override) {
     if rule.decision != Decision::Allow {
         rule.trust_execution = None;
         rule.agent_review = None;
+        rule.trust_inline_code = None;
     }
 }
 

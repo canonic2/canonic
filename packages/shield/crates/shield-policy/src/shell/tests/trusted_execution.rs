@@ -20,34 +20,6 @@ fn argv_rule(id: &str, decision: &str, executable: &str, args: &[&str]) -> Value
         "domain":"argv","executable":executable,"arguments":{"kind":"exact","values":args}}})
 }
 
-/// The evaluation of a shell request and the message its agent would read.
-fn explain(
-    evaluator: &Evaluator,
-    cwd: &str,
-    dialect: &str,
-    source: &str,
-    environment: Option<&BTreeMap<String, String>>,
-) -> (Value, String) {
-    use crate::policy::resolution::normalized::{Context, Input};
-    let context = Context {
-        cwd: cwd.into(),
-        environment: environment.cloned(),
-        working_files: None,
-    };
-    let input = Input::Shell {
-        source: source.into(),
-        dialect: dialect.into(),
-        dialect_version: None,
-        original_input: json!({"command":source}),
-    };
-    let now = crate::evidence::now();
-    let value = evaluator
-        .evaluate_normalized(&input, &context, cwd, None, &now, &|| Ok(()))
-        .unwrap();
-    let detail = crate::agent_message::detail(&value["explanation"]).unwrap_or_default();
-    (value, detail)
-}
-
 fn pack(rule: &Value, enabled: bool, overrides: &Value, custom: Option<Value>) -> Evaluator {
     let mut custom_shape = rule.clone();
     custom_shape.as_object_mut().unwrap().remove("when");

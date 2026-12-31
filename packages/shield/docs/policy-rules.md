@@ -1220,6 +1220,75 @@ environment requirement only when you pass the agent's environment in
 `context.environment`; Claude Code and Codex hooks report it. For Codex access outside
 its sandbox, review a separate [prefix permission](#codex-prefix-rules).
 
+### Trust directly supplied inline code
+
+Set `trust_inline_code: true` on a bounded Allow argv rule when you want Shield
+to permit directly supplied literal inline programs such as `python3 -c CODE`
+or `node -e CODE` (for any interpreter you name, in custom rules or packs). A
+policy file using this field declares `trust-inline-code-v1`. Keep asking by
+default: omitting `trust_inline_code` leaves inline interpreter commands subject
+to approval in shell hooks.
+
+`trust_inline_code` cannot be combined with `trust_execution`, requires
+`decision: allow`, a non-fallback rule, a literal `conditions.executable`, a
+`conditions.cwd` exact or within `project` or `write`, and a bounded argument
+grammar:
+
+- `exact` with a nonempty first token;
+- `sequence` with `rest.kind` `none` or `each` and a nonempty literal first
+  `prefix` token (such as `-c`); or
+- `options` with `operands` `false` or a matcher, without `unknown_options: skip`,
+  and either a nonempty literal `prefix` or a required value option in
+  `require_all` or `require_any` (such as `values: [-c], require_all: [-c]`).
+
+```yaml
+id: inline-python-code
+decision: allow
+trust_inline_code: true
+conditions:
+  domain: argv
+  executable: python3
+  cwd: {within: {root: write}}
+  arguments:
+    kind: options
+    prefix: []
+    flags: []
+    values: [-c]
+    require_all: [-c]
+    operands: false
+    short_attached: false
+    short_clusters: false
+requirements:
+  environment: {unset_or_empty: [PYTHONPATH, PYTHONHOME, PYTHONSTARTUP, PYTHONINSPECT]}
+on_unmet: {decision: ask}
+```
+
+When approved, the review states plainly that the rule trusts any inline program
+supplied by the caller, including the files it changes and the programs it
+starts. Trust applies only to directly supplied literal inline-code invocations
+of a recognized interpreter (`python3 -c`, `node -e`/`-p`/`--eval`/`--print`,
+`bun -e`/`-p`, `deno eval`, `ruby -e`, `perl -e`/`-E`, `lua -e`) — standalone,
+in `;` or `&&` lists, in `|` pipelines, or inside an allowed container command
+such as `docker exec app python3 -c CODE` (commands inside `sh`, `bash` and
+`zsh -c` scripts still follow their own rules). File, module and standard-input
+invocations (such as `python3 script.py`, `python3 -m mod`, `python3 -`,
+`node --test FILE`, or `node --require FILE`) never receive inline-code trust.
+Code Shield cannot read directly (`python3 -c "$(…)"`, unresolved variables
+such as `"$CODE"`, wildcards, redirections, or `curl … | python3 -`) and
+startup overrides (`NODE_OPTIONS`, `NODE_PATH`, `BUN_OPTIONS`, `PYTHONSTARTUP`,
+preload flags such as `node --require FILE -e CODE`) keep asking. Shield blocks
+inline trust when it observes a nonempty startup variable; keep
+`requirements.environment` on host rules when you also want absent environment
+evidence (such as an offline preview without `context.environment`) to ask.
+
+Inside an allowed container command such as `docker exec app python3 -c CODE`,
+`conditions.cwd` checks the host folder the container command is launched from,
+while host-file predicates and host `requirements.environment` are unavailable
+(so a rule with `requirements.environment` still asks in a container; omit
+`requirements.environment` on a rule intended for containers). Container flags
+that inject environment or change the working directory (`-e`, `--env`,
+`--env-file`, `-w`, `--workdir`) keep asking.
+
 ### Trust programs a command launches
 
 Some commands run another program you name, such as

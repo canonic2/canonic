@@ -57,6 +57,42 @@ fn confirmation_names_exact_commands_before_rule_metadata() {
 }
 
 #[test]
+fn confirmation_states_plainly_when_rule_trusts_inline_code() {
+    let lines = rule_lines(
+        &json!({
+            "change":"added",
+            "rule":{
+                "id":"inline-python",
+                "decision":"allow",
+                "trust_inline_code":true,
+                "conditions":{
+                    "domain":"argv",
+                    "executable":"python3",
+                    "cwd":{"within":{"root":"write"}},
+                    "arguments":{
+                        "kind":"options",
+                        "prefix":[],
+                        "flags":[],
+                        "values":["-c"],
+                        "require_all":["-c"],
+                        "operands":false
+                    }
+                }
+            }
+        }),
+        "",
+    );
+    assert!(
+        lines.iter().any(
+            |line| line.contains("inline program supplied by the caller")
+                && line.contains("files it changes")
+                && line.contains("programs it starts")
+        ),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn confirmation_marks_exact_arguments_omitted_from_the_headline() {
     for count in [8, 10] {
         let values: Vec<_> = (0..count).map(|i| format!("arg{i}")).collect();

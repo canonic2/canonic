@@ -842,9 +842,10 @@ pub(crate) enum ArgumentRewrite {
 pub(crate) struct Gaps {
     pub(crate) trust: Option<TrustGap>,
     pub(crate) environment: Option<EnvironmentGap>,
-    /// A nonempty startup variable (`BASH_ENV`, `ENV`, `ZDOTDIR`) blocking
-    /// shell execution trust.
-    pub(crate) shell_startup_env: Option<&'static str>,
+    /// A nonempty startup/preload variable (such as `BASH_ENV`, `ENV`,
+    /// `ZDOTDIR`, `NODE_OPTIONS` or `PYTHONSTARTUP`) blocking execution or
+    /// inline-code trust.
+    pub(crate) startup_env: Option<&'static str>,
     /// Another command may change files before or while this one runs.
     pub(crate) files_unknown: bool,
     /// An earlier mutation may have linked, renamed or removed folders.
@@ -866,6 +867,8 @@ pub(crate) enum TrustGap {
     Redirected,
     /// A word has an expansion other than a file wildcard.
     Expanded,
+    /// A word has a file wildcard, which is not a directly supplied literal.
+    Wildcard,
 }
 
 /// Why no environment evidence describes a launch.

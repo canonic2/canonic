@@ -96,6 +96,7 @@ impl Serialize for PermissionRule<'_> {
             agents,
             trust_execution,
             agent_review,
+            trust_inline_code,
             matcher: _,
         } = self.0;
         if let Some(crate::policy::rules::Guidance {
@@ -121,12 +122,19 @@ impl Serialize for PermissionRule<'_> {
             when,
             agents,
         );
-        match (trust_execution, agent_review) {
-            (None, None) => permission.serialize(serializer),
-            (Some(trust), None) => (permission, trust).serialize(serializer),
-            (trust, Some(review)) => {
-                (permission, trust, ("agent_review", review)).serialize(serializer)
+        match (trust_execution, trust_inline_code, agent_review) {
+            (None, None, None) => permission.serialize(serializer),
+            (Some(trust), None, None) => (permission, trust).serialize(serializer),
+            (None, Some(trust), None) => {
+                (permission, "trust_inline_code", trust).serialize(serializer)
             }
+            (trust, inline, review) => (
+                permission,
+                trust,
+                ("trust_inline_code", inline),
+                ("agent_review", review),
+            )
+                .serialize(serializer),
         }
     }
 }
