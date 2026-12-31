@@ -20,7 +20,6 @@ struct Fixture {
     project: PathBuf,
     agent_home: PathBuf,
     session_temp: PathBuf,
-    shared_tmp: PathBuf,
     extra_write: PathBuf,
     read_only: PathBuf,
     project_cfg: PathBuf,
@@ -135,7 +134,7 @@ impl Fixture {
             ..Default::default()
         };
         let preview_scope = WorkingFiles {
-            write: vec![shared_tmp.clone()],
+            write: vec![shared_tmp],
             protected: vec![agent_home.clone()],
             ..Default::default()
         };
@@ -145,7 +144,6 @@ impl Fixture {
             project,
             agent_home,
             session_temp,
-            shared_tmp,
             extra_write,
             read_only,
             project_cfg,
@@ -559,7 +557,7 @@ fn accept_verified_session_temp_in_pack_precondition_enforces_session_boundary()
     #[cfg(unix)]
     {
         let swapped = fixture.agent_home.join("brain/session-1/swapped");
-        std::os::unix::fs::symlink(&fixture.shared_tmp, &swapped).unwrap();
+        std::os::unix::fs::symlink(&fixture.live_scope.write[0], &swapped).unwrap();
         let tampered_scope = WorkingFiles {
             session_temp: vec![fixture.session_temp.clone(), swapped.clone()],
             ..fixture.live_scope.clone()

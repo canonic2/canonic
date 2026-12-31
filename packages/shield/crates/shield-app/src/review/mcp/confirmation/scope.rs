@@ -241,6 +241,12 @@ fn details(rule: &Value) -> Vec<String> {
                 .into(),
         );
     }
+    if rule["trust_inline_code"] == true {
+        lines.push(
+            "Trust any inline program supplied by the caller to matching commands, including the files it changes and the programs it starts."
+                .into(),
+        );
+    }
     if rule["requirements"]
         .as_object()
         .is_some_and(|v| !v.is_empty())

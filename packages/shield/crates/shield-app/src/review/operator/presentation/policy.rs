@@ -422,6 +422,9 @@ pub(super) fn rule_conditions(rule: &Value) -> String {
     if rule["agent_review"] == true {
         text.push_str(" · pre-evaluated by configured reviewer agent");
     }
+    if rule["trust_inline_code"] == true {
+        text.push_str(" · trusts any inline program supplied by the caller");
+    }
     if let Some(set) = rule["command_set"].as_str() {
         let _ = write!(text, " · commands in {set}");
     }

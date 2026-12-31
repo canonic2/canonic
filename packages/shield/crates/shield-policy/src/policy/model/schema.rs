@@ -350,6 +350,7 @@ fn rule() -> Value {
     );
     rule["properties"]["trust_execution"] = json!({"const":true,"description":"On a bounded argv rule, trust the code its command runs. On a web fetch rule that names its hosts, trust code from them that is piped straight into a shell or interpreter. Grants no host access."});
     rule["properties"]["agent_review"] = json!({"const":true,"description":"On an argv Allow rule, have Shield pre-evaluate the command and any referenced script with the configured reviewer agent before allowing execution. Fails closed to Ask if no reviewer is configured or evaluation fails."});
+    rule["properties"]["trust_inline_code"] = json!({"const":true,"description":"On a bounded argv rule, trust directly supplied literal inline code passed to the matched command (such as python3 -c or node -e). Grants no host access."});
     rule["if"] = json!({"required":["historical_normalized"]});
     rule["then"] = json!({"properties":{"conditions":reference("historical_conditions")},"not":{"anyOf":[{"required":["historical_matcher"]},{"required":["requirements"]},{"required":["on_unmet"]},{"required":["guidance"]},{"required":["agents"]}]}});
     rule["else"] = json!({"properties":{"conditions":reference("conditions"),"reason":nonempty(4096),"expires_at":{"type":"string","format":"date-time"}}});

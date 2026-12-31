@@ -167,6 +167,297 @@ pub(super) fn loads_files(executable: &str, arguments: &[&str]) -> bool {
             && crate::location::shell_check_file(executable, arguments).is_none())
 }
 
+/// Whether `executable` and `arguments` supply an inline program directly via
+/// a recognized interpreter/shell inline-code flag (such as `python3 -c`,
+/// `node -e`/`-p`, `bun -e`/`-p`, `deno eval`, `ruby -e`, `perl -e`/`-E`,
+/// `lua -e`, or `sh`/`bash`/`zsh -c`), without preload/file-loading options,
+/// script files or standard input.
+pub(super) fn inline_code_invocation(executable: &str, arguments: &[&str]) -> bool {
+    let name = executable.rsplit('/').next().unwrap_or_default();
+    match name {
+        "node" | "nodejs" => node_inline_code(arguments, false),
+        "bun" => node_inline_code(arguments, true),
+        "deno" => deno_inline_code(arguments),
+        "sh" | "bash" | "zsh" => shell_inline_code(name, arguments),
+        _ if script_interpreter(name)
+            && (name.starts_with("python") || name.starts_with("pypy")) =>
+        {
+            python_inline_code(arguments)
+        }
+        _ if script_interpreter(name) && name.starts_with("ruby") => ruby_inline_code(arguments),
+        _ if script_interpreter(name) && name.starts_with("perl") => perl_inline_code(arguments),
+        _ if script_interpreter(name) && name.starts_with("lua") => lua_inline_code(arguments),
+        _ => false,
+    }
+}
+
+fn python_inline_code(arguments: &[&str]) -> bool {
+    let mut at = 0;
+    while let Some(&arg) = arguments.get(at) {
+        if !arg.starts_with('-') || arg == "-" || arg == "--" || arg.starts_with("--") {
+            return false;
+        }
+        let cluster = &arg[1..];
+        for (index, flag) in cluster.char_indices() {
+            match flag {
+                'c' => {
+                    let has_attached = index + 1 < cluster.len();
+                    return has_attached || arguments.get(at + 1).is_some();
+                }
+                'u' | 'B' | 'I' | 'S' | 'E' | 's' | 'O' | 'q' | 'v' | 'b' | 'd' | 'P' => {}
+                _ => return false,
+            }
+        }
+        at += 1;
+    }
+    false
+}
+
+fn node_inline_code(arguments: &[&str], bun: bool) -> bool {
+    let mut at = 0;
+    let mut saw_inline = false;
+    while let Some(&arg) = arguments.get(at) {
+        if arg == "--" {
+            return saw_inline;
+        }
+        if arg == "-" || !arg.starts_with('-') {
+            return saw_inline;
+        }
+        if arg.starts_with("--") {
+            if matches!(arg, "--eval" | "--print") {
+                if arguments.get(at + 1).is_none() {
+                    return false;
+                }
+                saw_inline = true;
+                at += 2;
+                continue;
+            }
+            if arg.starts_with("--eval=") || arg.starts_with("--print=") {
+                saw_inline = true;
+                at += 1;
+                continue;
+            }
+            if !bun
+                && matches!(
+                    arg,
+                    "--no-warnings"
+                        | "--no-deprecation"
+                        | "--input-type=module"
+                        | "--input-type=commonjs"
+                        | "--experimental-strip-types"
+                        | "--no-experimental-strip-types"
+                )
+            {
+                at += 1;
+                continue;
+            }
+            return false;
+        }
+        let cluster = &arg[1..];
+        if cluster.is_empty() {
+            return false;
+        }
+        let mut needs_value = false;
+        for flag in cluster.chars() {
+            match flag {
+                'e' | 'p' => {
+                    saw_inline = true;
+                    needs_value = true;
+                }
+                _ => return false,
+            }
+        }
+        if needs_value {
+            if arguments.get(at + 1).is_none() {
+                return false;
+            }
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    saw_inline
+}
+
+fn deno_inline_code(arguments: &[&str]) -> bool {
+    if arguments.first() != Some(&"eval") {
+        return false;
+    }
+    let mut at = 1;
+    let mut separated = false;
+    while let Some(&arg) = arguments.get(at) {
+        if arg == "--" {
+            at += 1;
+            separated = true;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if matches!(
+            arg,
+            "-q" | "--quiet" | "--no-check" | "--ext=ts" | "--ext=js" | "--ext=tsx" | "--ext=jsx"
+        ) {
+            at += 1;
+            continue;
+        }
+        return false;
+    }
+    arguments.get(at).is_some_and(|code| {
+        !code.is_empty()
+            && !crate::location::stdin_path(code)
+            && (separated || !code.starts_with('-'))
+    })
+}
+
+fn ruby_inline_code(arguments: &[&str]) -> bool {
+    let mut at = 0;
+    let mut saw_inline = false;
+    while let Some(&arg) = arguments.get(at) {
+        if arg == "--" || arg == "-" || !arg.starts_with('-') {
+            return saw_inline;
+        }
+        if arg.starts_with("--") {
+            return false;
+        }
+        let cluster = &arg[1..];
+        let mut consumed_next = false;
+        for (index, flag) in cluster.char_indices() {
+            match flag {
+                'e' => {
+                    saw_inline = true;
+                    let has_attached = index + 1 < cluster.len();
+                    if !has_attached {
+                        if arguments.get(at + 1).is_none() {
+                            return false;
+                        }
+                        consumed_next = true;
+                    }
+                    break;
+                }
+                'w' | 'v' | 'n' | 'p' | 'a' | 'l' | 's' => {}
+                _ => return false,
+            }
+        }
+        at += 1 + usize::from(consumed_next);
+    }
+    saw_inline
+}
+
+fn perl_inline_code(arguments: &[&str]) -> bool {
+    let mut at = 0;
+    let mut saw_inline = false;
+    while let Some(&arg) = arguments.get(at) {
+        if arg == "--" || arg == "-" || !arg.starts_with('-') {
+            return saw_inline;
+        }
+        if arg.starts_with("--") {
+            return false;
+        }
+        let cluster = &arg[1..];
+        let mut consumed_next = false;
+        for (index, flag) in cluster.char_indices() {
+            match flag {
+                'e' | 'E' => {
+                    saw_inline = true;
+                    let has_attached = index + 1 < cluster.len();
+                    if !has_attached {
+                        if arguments.get(at + 1).is_none() {
+                            return false;
+                        }
+                        consumed_next = true;
+                    }
+                    break;
+                }
+                'w' | 'W' | 'n' | 'p' | 'a' | 'l' | 's' | 'T' => {}
+                _ => return false,
+            }
+        }
+        at += 1 + usize::from(consumed_next);
+    }
+    saw_inline
+}
+
+fn lua_inline_code(arguments: &[&str]) -> bool {
+    let mut at = 0;
+    let mut saw_inline = false;
+    while let Some(&arg) = arguments.get(at) {
+        if !arg.starts_with('-') || arg == "-" || arg == "--" || arg.starts_with("--") {
+            // Lua executes any trailing script operand alongside `-e`.
+            return false;
+        }
+        if arg == "-e" {
+            if arguments.get(at + 1).is_none() {
+                return false;
+            }
+            saw_inline = true;
+            at += 2;
+        } else if arg.starts_with("-e") && arg.len() > 2 {
+            saw_inline = true;
+            at += 1;
+        } else {
+            return false;
+        }
+    }
+    saw_inline
+}
+
+fn shell_inline_code(name: &str, arguments: &[&str]) -> bool {
+    let bash = name == "bash";
+    let zsh = name == "zsh";
+    let mut at = 0;
+    let mut command = false;
+    if bash {
+        while let Some(&option) = arguments.get(at) {
+            match option {
+                "--norc" | "--noprofile" | "--posix" | "--verbose" => at += 1,
+                _ => break,
+            }
+        }
+    }
+    while let Some(&option) = arguments.get(at) {
+        if option == "--" {
+            at += 1;
+            break;
+        }
+        if option == "-" || !option.starts_with(['-', '+']) {
+            break;
+        }
+        if option.starts_with('+') {
+            return false;
+        }
+        if option.starts_with("--") {
+            if zsh && matches!(option, "--no-rcs" | "--no-globalrcs" | "--verbose") {
+                at += 1;
+                continue;
+            }
+            return false;
+        }
+        let cluster = &option[1..];
+        let mut take_option_name = false;
+        for (index, flag) in cluster.char_indices() {
+            let last = index + flag.len_utf8() == cluster.len();
+            match flag {
+                'c' => command = true,
+                'e' | 'u' | 'v' | 'x' | 'f' | 'C' => {}
+                'o' if last => take_option_name = true,
+                _ => return false,
+            }
+        }
+        if take_option_name {
+            match arguments.get(at + 1).copied() {
+                Some("errexit" | "nounset" | "verbose" | "xtrace" | "noglob" | "noclobber") => {}
+                Some("pipefail" | "posix") if bash => {}
+                _ => return false,
+            }
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    command && arguments.get(at).is_some()
+}
+
 pub(super) fn printf_mutates(words: &[String]) -> bool {
     words.first().is_some_and(|name| name == "printf")
         && (words.get(1).is_some_and(|arg| arg.starts_with("-v"))

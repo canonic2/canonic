@@ -263,6 +263,7 @@ impl Precondition {
             guidance: self.on_unmet.guidance(),
             exact_request: false,
             trust_execution: false,
+            trust_inline_code: false,
             trust_launched: false,
             agent_review: false,
             covers_command_environment: false,

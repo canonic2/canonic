@@ -1318,21 +1318,10 @@ fn inspect_recorded(
                         .map(|(key, v)| {
                             if key == "words"
                                 && let Some(words) = v.as_array()
+                                && let Some(finding) =
+                                    recorded_words_finding(words, cwd, cwd_known, guard)
                             {
-                                let literals: Option<Vec<_>> =
-                                    words.iter().map(|word| word["literal"].as_str()).collect();
-                                if let Some(words) = literals
-                                    && let Some((executable, arguments)) = words.split_first()
-                                    && let Some(finding) =
-                                        touch_paths(executable, arguments, cwd, cwd_known, guard)
-                                            .or_else(|| {
-                                                shell_syntax_check_paths(
-                                                    executable, arguments, cwd, cwd_known, guard,
-                                                )
-                                            })
-                                {
-                                    return finding;
-                                }
+                                return finding;
                             }
                             if executable_writes
                                 && key == "words"
@@ -1368,6 +1357,19 @@ fn inspect_recorded(
         Value::String(s) => inspect_path(s, cwd, guard, access),
         _ => (Protection::None, None),
     }
+}
+
+fn recorded_words_finding(
+    words: &[Value],
+    cwd: &Path,
+    cwd_known: bool,
+    guard: Guard<'_>,
+) -> Option<Finding> {
+    let literals: Option<Vec<_>> = words.iter().map(|word| word["literal"].as_str()).collect();
+    let words = literals?;
+    let (executable, arguments) = words.split_first()?;
+    touch_paths(executable, arguments, cwd, cwd_known, guard)
+        .or_else(|| shell_syntax_check_paths(executable, arguments, cwd, cwd_known, guard))
 }
 
 fn checked_environment_paths(operation: &Value, cwd: &Path, guard: Guard<'_>) -> Finding {
