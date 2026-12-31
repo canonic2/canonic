@@ -1,5 +1,27 @@
 # Shield changelog
 
+## 0.98.0
+
+### Agent review of scripts
+
+- Have a local coding agent CLI (`claude`, `codex` or `gemini`) review a script before Shield lets it run. Choose the reviewer with `shield reviewer set`, then set `agent_review: true` on a rule. The reviewer can allow, ask or deny; Shield's own protections and Deny rules run first, and a missing, slow or invalid review asks you. See [Agent pre-evaluation for scripts](docs/agent-review.md).
+
+### Policy rules
+
+- Trust literal inline programs such as `python3 -c CODE` or `node -e CODE` with `trust_inline_code: true` on a bounded Allow rule. Inline code keeps asking without it, and so does code Shield can't read directly. See [Trust directly supplied inline code](docs/policy-rules.md#trust-directly-supplied-inline-code).
+- Apply `trust_execution` to script files run with `sh`, `bash` and `zsh`. Shell trust is blocked when Shield observes a startup variable such as `BASH_ENV`. See [Trust a bounded command that executes code](docs/policy-rules.md#trust-a-bounded-command-that-executes-code).
+- Allow a local `git fast-export | git fast-import` pipeline with the `git_fast_import_pipeline` requirement, which checks the producer and the destination repository together. Other input to `git fast-import` still asks. See the [rule reference](docs/rule-reference.md#verified-local-git-fast-export--git-fast-import-pipelines).
+- Match temporary folders that Shield verifies belong to the requesting session with the `session_temp` path root, or accept them for a command option with `accept: verified_session_temp`. Antigravity's conversation `scratch/` folder supplies this root. See [Check paths in command arguments](docs/policy-rules.md#check-paths-in-command-arguments).
+
+### Agent hooks
+
+- Decide `sh -n FILE`, `bash -n FILE` and `zsh -n FILE` syntax checks through file-read policy, as Shield does for `node --check`.
+- Let agents work in Git worktrees of the project that you attached to Hub, as they can in workspaces Hub created. This needs a Hub version later than 0.97.0.
+
+### Setup
+
+- Skip background launcher maintenance while another Shield process is publishing, instead of printing `review-locked`. Explicit setup waits for the other process and can be cancelled.
+
 ## 0.97.0
 
 ### CLI and setup
