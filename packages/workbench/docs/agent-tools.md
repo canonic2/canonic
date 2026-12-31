@@ -375,12 +375,17 @@ and `image_edit` cannot show an edit in its place.
 | `pad` | `all`, `top`, `right`, `bottom`, `left`, `colour` |
 | `fit` | `ratio` such as `16:9`, `mode` `pad` or `crop`, `anchor`, `colour` |
 | `resize` | `width`, `height` (one keeps the ratio), `filter` |
-| `rotate`, `flip` | `turns` 1–3 clockwise; `axis` `horizontal` or `vertical` |
+| `rotate` | `turns` 1–3 quarter turns, or `degrees` for any angle, clockwise |
+| `straighten` | `degrees`, −45 to 45: turn and crop off the empty corners |
+| `flip` | `axis` `horizontal` or `vertical` |
 | `round` | `radius` in pixels, for rounded corners |
 | `mask` | `file`, `channel` `alpha` or `luminance` |
 | `remove_background` | `colour` (the top-left pixel's by default), `tolerance`, `softness`: for a plain background |
 | `cut_out` | `at`, `grow`, `keep`, `remove`, `softness`, `show`: [keep a photo's main subject](#cut-out-a-subject) |
 | `adjust` | `brightness`, `contrast`, `saturation`, each −1 to 1 |
+| `levels`, `curves`, `gradient_map` | [Tones and duotones](#change-tones-and-colours) |
+| `blur`, `sharpen`, `grain` | [Softness, sharpness and film grain](#blur-sharpen-and-add-grain) |
+| `blend` | [Lay another image over this one](#blend-another-image) |
 | `convert_colour` | `to` `srgb` or `display-p3` |
 
 Colours are `#rrggbb`, `#rrggbbaa` or `transparent`. An output names its
@@ -460,6 +465,78 @@ workbench image edit portrait.jpg \
 
 Finding a subject needs macOS. On Windows and Linux `cut_out` is refused; make
 the mask in another tool and use the `mask` step.
+
+### Give a photo a look
+
+Steps run in order, so one recipe can turn a snapshot into a finished photo.
+This one levels the horizon, makes a duotone and adds film grain:
+
+```sh
+workbench image edit road.jpg \
+  --steps '[
+    {"straighten": {"degrees": -1.5}},
+    {"levels": {"black": 12, "white": 240}},
+    {"gradient_map": {"colours": ["#101840", "#ffb080"]}},
+    {"grain": {"amount": 0.06, "size": 2}}
+  ]' \
+  --outputs '[{"format":"png"}]' --out road-duotone.png
+```
+
+The same steps work on a photo inside a [layered image](layered-images.md#images),
+where the original file stays as it is.
+
+`rotate` with `degrees` keeps the whole photo and leaves its new corners
+transparent. `straighten` cuts them off and keeps the photo's ratio.
+
+#### Change tones and colours
+
+Tones go from 0 (black) to 255 (white).
+
+| Step | Argument | Meaning | Default |
+| --- | --- | --- | --- |
+| `levels` | `black`, `white` | The tones that become the darkest and the lightest; `black` is below `white` | `0`, `255` |
+| | `gamma` | Above 1 lightens the midtones, below 1 darkens them; 0.1 to 10 | `1` |
+| | `output_black`, `output_white` | The tones those two become in the result. Raise the first for a faded look; swap them for a negative | `0`, `255` |
+| `curves` | `rgb`, `red`, `green`, `blue` | 2 to 16 points a smooth curve passes through, each `[before, after]`, from the darkest `before` to the lightest, such as `[[0, 0], [64, 45], [190, 215], [255, 255]]` for more contrast. A channel goes through its own curve, then through `rgb` | unchanged |
+| `gradient_map` | `colours` | 2 to 16 opaque colours for the tones from the shadows to the highlights, evenly spaced. Two make a duotone | required |
+
+#### Blur, sharpen and add grain
+
+| Step | Argument | Meaning | Default |
+| --- | --- | --- | --- |
+| `blur` | `radius` | Pixels, as in CSS `blur()`, up to 500. The photo's own edges stay solid | required |
+| `sharpen` | `amount` | Strength, 0 to 5 | `1` |
+| | `radius` | How far around each pixel it looks, 0.1 to 100 pixels. Larger values add contrast to bigger shapes | `1` |
+| | `threshold` | Leaves differences smaller than this alone, 0 to 255, so noise in skies and skin is not sharpened | `0` |
+| `grain` | `amount` | Strength, 0 to 1; `0.03` to `0.1` looks like film | required |
+| | `size` | Width of the specks, 1 to 20 pixels | `1` |
+| | `seed` | A whole number; another one gives another pattern | `0` |
+
+These are measured in the photo's pixels, so `resize` first, then sharpen and
+add grain. Grain is strongest in the midtones and leaves pure black and white
+clean. The same recipe always gives the same grain.
+
+#### Blend another image
+
+`blend` lays another image, such as a paper texture or a light leak, over the
+photo and saves both as one:
+
+```sh
+workbench image edit road.jpg \
+  --steps '[{"blend":{"file":"paper.jpg","mode":"multiply","opacity":0.4}}]' \
+  --outputs '[{"format":"jpeg"}]' --out road-paper.jpg
+```
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `file` | The image on top | required |
+| `mode` | A CSS blend mode, as for [layers](layered-images.md#layers) | `normal` |
+| `opacity` | From 0 to 1 | `1` |
+| `fit` | `cover` fills the photo and cuts what is outside, `contain` shows the whole image in its middle, `stretch` changes its ratio | `cover` |
+
+The result has 8 bits per channel, so on a 16-bit photo make other changes
+first. To place the second image yourself, or keep both editable, use a
+layered image.
 
 ## Change the canvas
 
