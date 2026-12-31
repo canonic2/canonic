@@ -78,7 +78,11 @@ mod mobile;
     )
 )]
 use canonic_driver_kit_android::network;
-pub use canonic_driver_kit_host::pagination;
+pub mod pagination {
+    //! Product pages, including device observations.
+    pub use canonic_driver_kit_device_tools::observation as ui;
+    pub use canonic_driver_kit_host::pagination::*;
+}
 // Product adapters also call the shared native bridge.
 use canonic_driver_kit_ios::native;
 use canonic_driver_kit_native as _;

@@ -36,20 +36,31 @@ fn button() -> Result<(), String> {
 ## Choose a component
 
 Every component is a separately publishable crate with its native assets
-bundled. Depend on the exact crate you need, or enable its feature on
+bundled. Depend on a component directly or select a platform feature on
 `canonic-driver-kit`.
 
 | Crate | Use |
 | --- | --- |
-| `canonic-driver-kit-core` | Selectors, locators, browser request types, errors, keys and target identities |
+| `canonic-driver-kit-core` | Errors, keys, grants, target identities and compatibility exports |
 | `canonic-driver-kit-build` | Build input fingerprinting and artifact caching for native helpers |
 | `canonic-driver-kit-host` | Bounded process execution, private artifacts, leases, TLS, local IPC and schemas |
-| `canonic-driver-kit-native` | Native OS FFI bridges (media capture, simulator bridge, ECMAScript regexp) |
+| `canonic-driver-kit-native` | Device media bridge and video track verification |
 | `canonic-driver-kit-media` | Media framing, image capture/settling, audio probes and feed/viewer transport |
 | `canonic-driver-kit-control` | Exclusive viewer input authority and same-user viewer channels |
 | `canonic-driver-kit-browser-wire` | Pinned browser wire schemas, connections and concurrent transport lanes |
 | `canonic-driver-kit-http` | HTTP contexts, cookies, proxy/TLS/SOCKS transport and response evidence |
-| `canonic-driver-kit-browser` | Native Rust Chrome CDP and Playwright Firefox/WebKit browser engines |
+| `canonic-driver-kit-browser` | Browser engine selection, connection ownership and public session API |
+| `canonic-driver-kit-selectors` | Elements, locators, selectors and browser references |
+| `canonic-driver-kit-browser-contracts` | Typed browser requests, pages and input |
+| `canonic-driver-kit-device-tools` | Mobile tool schemas, validation and UI pagination |
+| `canonic-driver-kit-browser-regexp` | ECMAScript matching for HTTP and browser routes |
+| `canonic-driver-kit-browser-media` | Native browser capture and encoding bridges |
+| `canonic-driver-kit-browser-preparation` | Pinned downloads, verification and cached browser bundles |
+| `canonic-driver-kit-browser-network` | Request routing, network activity, diagnostics and HAR |
+| `canonic-driver-kit-browser-devtools` | Debugging, heap snapshots, profiling, performance and audits |
+| `canonic-driver-kit-browser-runtime` | Shared session state, input ownership and browser action validation |
+| `canonic-driver-kit-browser-cdp` | Chrome and Chromium sessions over CDP |
+| `canonic-driver-kit-browser-playwright` | Firefox and WebKit sessions through Playwright |
 | `canonic-driver-kit-device` | Mobile actions, capability requests, lifecycle bounds and accessibility matching |
 | `canonic-driver-kit-android` | Android ADB transport, UI hierarchy, input, capture, network and playback drivers |
 | `canonic-driver-kit-ios` | iOS Simulator and physical iOS device automation, HID input, media and XCTest runner |
@@ -63,5 +74,5 @@ bundled. Depend on the exact crate you need, or enable its feature on
 - [Actions and selectors](docs/actions.md) lists selector and request shapes.
 - [Development](DEVELOPMENT.md) lists build and test commands.
 
-See the [license](LICENSE), [third-party files](crates/driver-kit-core/third-party/playwright/)
+See the [license](LICENSE), [third-party files](crates/driver-kit-selectors/third-party/playwright/)
 and [changelog](CHANGELOG.md).

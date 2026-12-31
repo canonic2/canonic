@@ -1,15 +1,13 @@
 //! Driver selectors, errors, references and shared platform types.
-pub mod browser;
-pub mod browser_reference;
+#[cfg(feature = "browser")]
+pub use canonic_driver_kit_browser_contracts::{browser, input, page};
+pub use canonic_driver_kit_selectors::{browser_reference, element, locator};
+
 pub mod browser_target;
-pub mod element;
 pub mod error;
 pub mod grants;
 pub mod hex;
-pub mod input;
 pub mod keyboard;
-pub mod locator;
-pub mod page;
 pub mod presentation;
 pub mod target;
 

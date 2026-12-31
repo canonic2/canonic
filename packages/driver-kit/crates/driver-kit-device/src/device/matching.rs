@@ -262,6 +262,10 @@ pub fn satisfies(state: &State, selection: &[Value], complete: bool) -> Result<b
     })
 }
 
+/// Read the node's value, falling back to its label.
+///
+/// # Errors
+/// Refuses a secure node or a truncated value or label.
 pub fn read_value(node: &Value) -> Result<&str, Refusal> {
     if node["secure"] == true {
         return Err(Refusal::new(
@@ -283,6 +287,10 @@ pub fn read_value(node: &Value) -> Result<&str, Refusal> {
     Ok(node[field].as_str().unwrap_or_default())
 }
 
+/// Return the node's validated center point.
+///
+/// # Errors
+/// Refuses a missing, malformed or out-of-range center.
 pub fn center(node: &Value) -> Result<Point, Refusal> {
     let point: Point =
         serde_json::from_value(node["center"].clone()).map_err(|_| inconclusive())?;
@@ -290,6 +298,11 @@ pub fn center(node: &Value) -> Result<Point, Refusal> {
     Ok(point)
 }
 
+/// Build a query that identifies one editable field on the current screen.
+///
+/// # Errors
+/// Refuses a field without a usable identifier or label, an invalid query,
+/// or a match that cannot be shown to be unique.
 pub fn edit_query(screen: &Screen, node: &Value) -> Result<Query, Refusal> {
     let identifier = node["identifier"]
         .as_str()

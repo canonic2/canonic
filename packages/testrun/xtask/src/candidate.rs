@@ -556,8 +556,9 @@ fn stage(
         .map_err(|error| format!("cannot stage dependency licenses: {error}"))?;
     let share = staged.join("share/testrun");
     copy(
-        &package
-            .join("../driver-kit/crates/driver-kit-native/native/browser-regexp/vendor/LICENSE"),
+        &package.join(
+            "../driver-kit/crates/driver-kit-browser-regexp/native/browser-regexp/vendor/LICENSE",
+        ),
         &share.join("browser/QUICKJS-LICENSE"),
     )?;
     copy(

@@ -19,44 +19,7 @@ use uuid::Uuid;
 
 mod status_record;
 
-pub fn launch_options_error(code: &'static str) -> Error {
-    let message = match code {
-        "MEDIA_FIXTURES_UNSUPPORTED" => "mediaFixtures require engine chrome",
-        "MEDIA_FIXTURE_PATH_INVALID" => "Media fixtures require a bounded host file path",
-        "BACKEND_UNAVAILABLE" => "Unsupported browser engine",
-        "BROWSER_CHANNEL_UNSUPPORTED" => "Installed Chrome and Edge channels require engine chrome",
-        "PROFILE_SELECTION_INVALID" => {
-            "Use a retained profile name or absolute borrowed directory path"
-        }
-        "DISPOSABLE_PROFILE_UNSUPPORTED" => {
-            "The disposable regular profile requires the Testrun-managed Chrome for Testing build"
-        }
-        "PROFILE_MEDIA_FIXTURES_UNSUPPORTED" => "Media fixtures require an isolated launch",
-        "PROFILE_INITIAL_STORAGE_UNSUPPORTED" => {
-            "Use an explicit storage_apply after connecting to the regular profile context"
-        }
-        "PROFILE_CONTEXT_NETWORK_UNSUPPORTED" => {
-            "A Chrome profile supports launch proxy defaults; context proxy and client certificates require an isolated context"
-        }
-        "ATTACHMENT_LAUNCH_OPTIONS_UNSUPPORTED" => {
-            "Attachment selects a running browser; use only attachment and new-context options"
-        }
-        "ATTACHMENT_ADOPTED_CONTEXT_OPTIONS_UNSUPPORTED" => {
-            "Creation options require an isolated context created by this connection"
-        }
-        "ATTACHMENT_CONTEXT_HOST_RESOURCES_UNSUPPORTED" => {
-            "Attached contexts cannot use a host download directory or Chrome's host client-certificate tunnel"
-        }
-        "ATTACHMENT_ENDPOINT_INVALID" => {
-            "Use a loopback ws or an authenticated wss endpoint without credentials, queries or fragments"
-        }
-        "ATTACHMENT_ADOPTION_UNSUPPORTED" => {
-            "Only Chrome CDP can adopt an existing isolated context"
-        }
-        _ => "Unsupported browser launch options",
-    };
-    Error::new(code, message)
-}
+pub use super::api::launch_options_error;
 
 /// The target ID of browser connection `connection`.
 pub use canonic_driver_kit_host::browser_target::{TARGET_PREFIX, connection, target};
@@ -1021,8 +984,7 @@ impl Entry {
                     let engine = options.launch.engine;
                     let version = match &bundle {
                         Bundle::Chrome { bundle, .. } => bundle
-                            .installed
-                            .as_ref()
+                            .installed()
                             .map(|installed| installed.version.as_str()),
                         Bundle::Playwright(_) | Bundle::Attachment(_) => None,
                     }

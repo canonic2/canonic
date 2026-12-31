@@ -9,9 +9,13 @@ repository.workspace = true
 description = "Structured driver commands, selectors, page references and errors"
 
 [features]
+default = ["browser"]
+browser = ["dep:canonic-driver-kit-browser-contracts"]
 mcp = ["dep:canonic-mcp-kit"]
 
 [dependencies]
+canonic-driver-kit-browser-contracts = { workspace = true, optional = true }
+canonic-driver-kit-selectors.workspace = true
 canonic-mcp-kit = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

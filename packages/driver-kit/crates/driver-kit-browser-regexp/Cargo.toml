@@ -1,0 +1,19 @@
+[package]
+name = "canonic-driver-kit-browser-regexp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Pinned ECMAScript regular expressions for browser routing and HTTP cookie filters"
+
+[features]
+acceptance-browser-public = []
+
+[build-dependencies]
+canonic-driver-kit-build.workspace = true
+cc.workspace = true
+
+[lints]
+workspace = true

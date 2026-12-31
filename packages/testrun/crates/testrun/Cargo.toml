@@ -33,6 +33,7 @@ canonic-driver-kit-browser = { path = "../../../driver-kit/crates/driver-kit-bro
 canonic-driver-kit-control = { path = "../../../driver-kit/crates/driver-kit-control", version = "0.4.0" }
 canonic-driver-kit-core = { path = "../../../driver-kit/crates/driver-kit-core", version = "0.4.0", features = ["mcp"] }
 canonic-driver-kit-device = { path = "../../../driver-kit/crates/driver-kit-device", version = "0.4.0" }
+canonic-driver-kit-device-tools = { path = "../../../driver-kit/crates/driver-kit-device-tools", version = "0.4.0" }
 canonic-driver-kit-host = { path = "../../../driver-kit/crates/driver-kit-host", version = "0.4.0" }
 canonic-driver-kit-ios = { path = "../../../driver-kit/crates/driver-kit-ios", version = "0.4.0" }
 canonic-driver-kit-media = { path = "../../../driver-kit/crates/driver-kit-media", version = "0.4.0" }

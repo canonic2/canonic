@@ -1,0 +1,48 @@
+[package]
+name = "canonic-driver-kit-browser-cdp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Native Chrome CDP processes, sessions and operations"
+
+[dependencies]
+base64.workspace = true
+canonic-driver-kit-browser-runtime.workspace = true
+canonic-driver-kit-browser-wire.workspace = true
+canonic-driver-kit-host.workspace = true
+canonic-mcp-kit.workspace = true
+canonic-supervisor-kit.workspace = true
+dirs.workspace = true
+futures-util.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true
+uuid.workspace = true
+tokio = { workspace = true, features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+canonic-driver-kit-browser-runtime = { workspace = true, features = ["test-support", "http-fixtures"] }
+canonic-driver-kit-browser-wire = { workspace = true, features = ["test-support"] }
+canonic-driver-kit-control = { workspace = true, features = ["test-support"] }
+canonic-driver-kit-http = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[features]
+test-support = ["dep:tempfile", "canonic-driver-kit-browser-runtime/test-support"]
+acceptance-browser-lifecycle = ["canonic-driver-kit-browser-runtime/acceptance-browser-lifecycle"]
+acceptance-browser-public = ["canonic-driver-kit-browser-runtime/acceptance-browser-public"]
+
+[lints]
+workspace = true

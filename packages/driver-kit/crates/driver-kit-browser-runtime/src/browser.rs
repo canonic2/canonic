@@ -1,0 +1,66 @@
+//! Engine-independent browser capabilities, state and protocol adapters.
+pub use canonic_driver_kit_browser_devtools::{audits, debugging, heap, performance, profiling};
+pub use canonic_driver_kit_browser_network::browser::{activity, diagnostics, har, network};
+use canonic_driver_kit_browser_wire::browser::error as session;
+pub use canonic_driver_kit_http::browser::artifacts;
+pub mod api;
+pub mod attachment;
+pub mod input_policy;
+#[cfg(feature = "acceptance-browser-public")]
+#[doc(hidden)]
+pub use preparation::checkpoint_artifacts;
+pub mod authentication;
+pub use canonic_driver_kit_browser_wire::browser::automation_debugger;
+pub mod base_url;
+pub mod bindings;
+pub mod capture;
+pub mod client_certificate_tunnel;
+pub mod clock;
+pub use canonic_driver_kit_browser_wire::browser::connection;
+mod context_proxy;
+pub mod contract;
+pub mod credentials;
+pub mod developer_tools;
+mod devices;
+pub mod diagnostic_arguments;
+pub mod directory;
+pub use canonic_driver_kit_browser_wire::browser::dispatcher;
+pub mod driver;
+pub mod evaluation;
+pub use canonic_driver_kit_browser_wire::browser::events;
+pub mod evidence;
+pub mod extensions;
+pub use canonic_driver_kit_browser_wire::browser::frames;
+pub mod framework;
+pub use canonic_driver_kit_http::browser::http;
+pub mod http_adapter;
+pub mod input;
+pub mod investigation;
+pub mod journal;
+pub mod keyboard;
+pub mod lifecycle;
+pub use canonic_driver_kit_browser_wire::browser::objects;
+pub mod page;
+pub mod preparation;
+pub mod preview;
+pub mod processes;
+pub mod profiles;
+pub mod pwa;
+pub mod reading;
+pub use canonic_driver_kit_browser_media::recording;
+pub mod routing;
+pub use canonic_driver_kit_browser_wire::browser::schema;
+pub mod scripts;
+pub mod settings;
+pub mod socket_routes;
+pub mod storage;
+pub mod surface;
+pub mod tracing;
+pub mod transfer;
+pub use canonic_driver_kit_browser_wire::browser::transport;
+pub mod values;
+pub mod webmcp_debug;
+
+/// Integration baseline for the unchanged Playwright driver, not a release bundle.
+pub use canonic_driver_kit_browser_wire::browser::DRIVER_VERSION;
+pub mod clipboard;

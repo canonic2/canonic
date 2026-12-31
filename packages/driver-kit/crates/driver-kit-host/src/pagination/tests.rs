@@ -273,30 +273,3 @@ fn stream_reads_beyond_eight_mebibytes_without_an_unreachable_tail() {
     assert_eq!(read, 8 * 1024 * 1024 + 4);
     assert_eq!(tail, "tail");
 }
-#[test]
-fn ui_pages_retain_document_paths_and_refuse_changed_observations() {
-    let root = json!({"role":"application","elementId":"root","children":[{"elementId":"a","role":"button","label":"a"},{"elementId":"b","role":"button","label":"b"}]});
-    let query: crate::ui::Query = serde_json::from_value(json!({"role":"button"})).unwrap();
-    let first = ui::find(
-        &root,
-        &query,
-        &json!({"query":{"role":"button"},"limit":1}),
-        &json!("target"),
-    )
-    .unwrap();
-    assert_eq!(first["matches"][0]["elementId"], "a");
-    let args = json!({"query":{"role":"button"},"limit":1,"cursor":first["nextCursor"]});
-    let next = ui::find(&root, &query, &args, &json!("target")).unwrap();
-    assert_eq!(next["matches"][0]["elementId"], "b");
-    let mut changed = root.clone();
-    changed["children"][0]["label"] = json!("changed");
-    assert_eq!(
-        ui::find(&changed, &query, &args, &json!("target"))
-            .unwrap_err()
-            .code,
-        "invalid_cursor"
-    );
-    let page = ui::snapshot(&root, &json!({"limit":100}), &json!("target")).unwrap();
-    assert_eq!(page["nodes"][0]["path"], "");
-    assert!(page["nextCursor"].is_string());
-}

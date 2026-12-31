@@ -10,7 +10,6 @@ description = "Host process execution, private artifacts, leases, TLS, local IPC
 
 [dependencies]
 canonic-driver-kit-core = { workspace = true, features = ["mcp"] }
-canonic-driver-kit-device.workspace = true
 canonic-mcp-kit.workspace = true
 canonic-supervisor-kit.workspace = true
 base64.workspace = true

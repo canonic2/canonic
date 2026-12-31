@@ -3,11 +3,9 @@ pub use canonic_driver_kit_core::{
     MAX_REPLY, browser_reference, browser_target, error, grants, hex, keyboard, presentation,
     target,
 };
-pub use canonic_driver_kit_device::ui;
 
 pub mod archive;
 pub mod artifacts;
-pub mod catalog;
 #[cfg(unix)]
 pub mod endpoint;
 pub mod environment;

@@ -459,16 +459,199 @@ version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "canonic-driver-kit-browser-cdp",
+ "canonic-driver-kit-browser-playwright",
+ "canonic-driver-kit-browser-runtime",
+ "canonic-driver-kit-device-tools",
+ "canonic-driver-kit-host",
+ "canonic-mcp-kit",
+ "futures-util",
+ "image",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-cdp"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-driver-kit-browser-runtime",
+ "canonic-driver-kit-browser-wire",
+ "canonic-driver-kit-control",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-http",
+ "canonic-mcp-kit",
+ "canonic-supervisor-kit",
+ "dirs",
+ "futures-util",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-contracts"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-selectors",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-devtools"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-browser-wire",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-http",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-media"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-build",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-media",
+ "canonic-driver-kit-native",
+ "canonic-supervisor-kit",
+ "cc",
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-network"
+version = "0.4.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "canonic-driver-kit-browser-regexp",
+ "canonic-driver-kit-browser-wire",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-http",
+ "canonic-mcp-kit",
+ "canonic-supervisor-kit",
+ "cookie_store",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
+ "tokio",
+ "url",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-playwright"
+version = "0.4.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "canonic-driver-kit-browser-runtime",
  "canonic-driver-kit-browser-wire",
  "canonic-driver-kit-control",
  "canonic-driver-kit-core",
+ "canonic-driver-kit-host",
+ "canonic-driver-kit-http",
+ "canonic-mcp-kit",
+ "futures-util",
+ "image",
+ "libc",
+ "rustls",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-preparation"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-browser-wire",
+ "canonic-driver-kit-host",
+ "canonic-supervisor-kit",
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "windows-sys 0.101.0",
+ "zip",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-regexp"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-build",
+ "cc",
+]
+
+[[package]]
+name = "canonic-driver-kit-browser-runtime"
+version = "0.4.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "canonic-driver-kit-browser-contracts",
+ "canonic-driver-kit-browser-devtools",
+ "canonic-driver-kit-browser-media",
+ "canonic-driver-kit-browser-network",
+ "canonic-driver-kit-browser-preparation",
+ "canonic-driver-kit-browser-wire",
+ "canonic-driver-kit-control",
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "canonic-driver-kit-device-tools",
  "canonic-driver-kit-host",
  "canonic-driver-kit-http",
  "canonic-driver-kit-media",
  "canonic-driver-kit-native",
  "canonic-mcp-kit",
  "canonic-supervisor-kit",
- "cookie_store",
  "dirs",
  "flate2",
  "futures-util",
@@ -483,14 +666,12 @@ dependencies = [
  "serde_json",
  "sha1 0.11.0",
  "sha2 0.11.3",
- "tar",
  "tempfile",
  "thiserror 2.0.27",
  "time",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
- "ureq",
  "url",
  "uuid",
  "webpki-roots",
@@ -519,9 +700,11 @@ dependencies = [
 name = "canonic-driver-kit-build"
 version = "0.4.0"
 dependencies = [
+ "cc",
  "sha1 0.11.0",
  "sha2 0.11.3",
  "tempfile",
+ "toml_edit",
 ]
 
 [[package]]
@@ -543,6 +726,8 @@ dependencies = [
 name = "canonic-driver-kit-core"
 version = "0.4.0"
 dependencies = [
+ "canonic-driver-kit-browser-contracts",
+ "canonic-driver-kit-selectors",
  "canonic-mcp-kit",
  "serde",
  "serde_json",
@@ -575,12 +760,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-driver-kit-device-tools"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-core",
+ "canonic-driver-kit-device",
+ "canonic-driver-kit-host",
+ "canonic-mcp-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "canonic-driver-kit-host"
 version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "canonic-driver-kit-core",
- "canonic-driver-kit-device",
  "canonic-mcp-kit",
  "canonic-supervisor-kit",
  "dirs",
@@ -604,10 +800,10 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "brotli-decompressor",
+ "canonic-driver-kit-browser-regexp",
  "canonic-driver-kit-browser-wire",
  "canonic-driver-kit-core",
  "canonic-driver-kit-host",
- "canonic-driver-kit-native",
  "cookie_store",
  "flate2",
  "libc",
@@ -631,6 +827,7 @@ name = "canonic-driver-kit-ios"
 version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
+ "canonic-driver-kit-build",
  "canonic-driver-kit-core",
  "canonic-driver-kit-device",
  "canonic-driver-kit-host",
@@ -649,6 +846,7 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -678,7 +876,6 @@ version = "0.4.0"
 dependencies = [
  "canonic-driver-kit-build",
  "canonic-driver-kit-core",
- "cc",
  "serde_json",
 ]
 
@@ -711,6 +908,15 @@ dependencies = [
  "uuid",
  "vt100",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "canonic-driver-kit-selectors"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
