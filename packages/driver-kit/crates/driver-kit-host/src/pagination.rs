@@ -1,4 +1,4 @@
-//! Testrun scopes and camelCase pages over MCP Kit's application contract.
+//! Query scopes and camelCase pages over MCP Kit's application contract.
 use crate::error::{Error, Result};
 use canonic_mcp_kit::page::{Builder, Limits, Page, Position, Request, Scope, digest};
 use serde::Serialize;
@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 pub mod human;
 #[cfg(test)]
 mod tests;
-pub mod ui;
 
 pub const BYTES: Limits = Limits {
     default: 16_384,

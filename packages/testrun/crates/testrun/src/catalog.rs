@@ -3,7 +3,7 @@
 //! [`tools`] is the published MCP catalog. [`internal_tools`] defines the
 //! session-level operations the task controller, CLI and batches run on an
 //! explicit run, goal and session; they are not published.
-use canonic_driver_kit_host::catalog::managed;
+use canonic_driver_kit_device_tools::catalog::managed;
 pub(crate) use managed::action_fields;
 use serde_json::{Value, json};
 
@@ -143,7 +143,7 @@ fn build() -> Vec<Value> {
     }
     result.extend(crate::playback::schema::tools());
     result.extend(crate::network::schema::tools());
-    canonic_driver_kit_host::catalog::held_targets(&mut result);
+    canonic_driver_kit_device_tools::catalog::held_targets(&mut result);
     result.extend(crate::browser::surface::tools());
     result.extend(crate::builds::surface::tools());
     result.extend(crate::project::schema::tools());
@@ -436,10 +436,40 @@ fn ui_scope() -> Value {
     )
 }
 
-pub(crate) use canonic_driver_kit_host::catalog::{DELAY_MAX_MS, element, readiness};
-use canonic_driver_kit_host::catalog::{
-    declare_pages, element_query, key_schema, schema, string, tool,
-};
+pub(crate) use canonic_driver_kit_device_tools::catalog::{DELAY_MAX_MS, element, readiness};
+use canonic_driver_kit_device_tools::catalog::{element_query, key_schema, schema, string, tool};
+
+fn declare_pages(tools: &mut [Value]) {
+    for tool in tools {
+        match tool["name"].as_str().unwrap_or_default() {
+            "target_list"
+            | "app_list"
+            | "project_list"
+            | "browser_list"
+            | "ui_find"
+            | "build_status"
+            | "project_discover"
+            | "diagnostics_query"
+            | "diagnostics_project" => {
+                crate::pagination::declare(tool, canonic_mcp_kit::page::Limits::STANDARD)
+            }
+            "status" | "browser_status" => {
+                let shared = tool["name"] == "status";
+                crate::pagination::declare(tool, canonic_mcp_kit::page::Limits::STANDARD);
+                let browser_schema = if shared {
+                    &mut tool["inputSchema"]["anyOf"][1]
+                } else {
+                    &mut tool["inputSchema"]
+                };
+                crate::browser::api::describe_status_limit(browser_schema);
+            }
+            "ui_snapshot" | "diagnostics_read" | "build_log" => {
+                crate::pagination::declare(tool, crate::pagination::BYTES)
+            }
+            _ => {}
+        }
+    }
+}
 
 #[cfg(test)]
 mod extraction_tests {

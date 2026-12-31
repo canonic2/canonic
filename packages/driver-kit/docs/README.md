@@ -9,13 +9,15 @@ terminal and MCP programs, along with shared [selectors and actions](actions.md)
 
 ## Platform crates
 
-Add only the crates your application needs, or enable their matching feature on
+Add only the crates your application needs, or enable a platform feature on
 `canonic-driver-kit`:
 
 - **Browser** (`canonic-driver-kit-browser`, `canonic-driver-kit-http`,
   `canonic-driver-kit-browser-wire`): native Rust Chrome/Chromium CDP and
   Playwright Firefox/WebKit engines, page/frame reading, routing, HAR, storage,
-  tracing and capture.
+  tracing and capture. For HTTP contexts alone use `canonic-driver-kit-http`.
+  On Linux, browser capture requires the GStreamer core and base development
+  packages. HTTP clients can build without them.
 - **Android** (`canonic-driver-kit-android`): ADB transport, UI hierarchy,
   gestures, screenshots, app management, network control and playback helper.
   Requires JDK 17+ and Android SDK platform 36 / Build Tools 36.0.0 at build time.
@@ -28,6 +30,9 @@ Add only the crates your application needs, or enable their matching feature on
 - **Program / Terminal / MCP** (`canonic-driver-kit-program`): isolated CLI
   command runner, PTY/`vt100` terminal emulator with PNG frame rendering, MCP
   stdio/HTTP target client, and run-root/guard/container isolation.
+- **Tool composition** (`canonic-driver-kit-device-tools`) provides the mobile
+  action catalog and UI pagination. The host application declares the pages
+  exposed by its product tools.
 - **Shared runtime** (`canonic-driver-kit-core`, `canonic-driver-kit-device`,
   `canonic-driver-kit-host`, `canonic-driver-kit-media`,
   `canonic-driver-kit-control`, `canonic-driver-kit-native`,

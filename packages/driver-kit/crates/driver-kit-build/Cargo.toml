@@ -8,8 +8,13 @@ license-file.workspace = true
 repository.workspace = true
 description = "Build input selection, fingerprinting and artifact caching for Driver Kit native crates"
 
+[features]
+objc = ["dep:cc"]
+
 [dependencies]
+cc = { workspace = true, optional = true }
 sha2.workspace = true
+toml_edit.workspace = true
 
 [dev-dependencies]
 sha1.workspace = true

@@ -1,19 +1,30 @@
 [workspace]
 members = [
     "crates/driver-kit",
-    "crates/driver-kit-core",
     "crates/driver-kit-build",
+    "crates/driver-kit-selectors",
+    "crates/driver-kit-browser-contracts",
+    "crates/driver-kit-core",
+    "crates/driver-kit-device",
+    "crates/driver-kit-desktop",
     "crates/driver-kit-host",
+    "crates/driver-kit-device-tools",
     "crates/driver-kit-native",
     "crates/driver-kit-media",
     "crates/driver-kit-control",
     "crates/driver-kit-browser-wire",
+    "crates/driver-kit-browser-regexp",
     "crates/driver-kit-http",
+    "crates/driver-kit-browser-media",
+    "crates/driver-kit-browser-devtools",
+    "crates/driver-kit-browser-network",
+    "crates/driver-kit-browser-preparation",
+    "crates/driver-kit-browser-runtime",
+    "crates/driver-kit-browser-cdp",
+    "crates/driver-kit-browser-playwright",
     "crates/driver-kit-browser",
-    "crates/driver-kit-device",
     "crates/driver-kit-android",
     "crates/driver-kit-ios",
-    "crates/driver-kit-desktop",
     "crates/driver-kit-program",
 ]
 resolver = "3"
@@ -27,19 +38,30 @@ license-file = "LICENSE"
 repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
-canonic-driver-kit-core = { path = "crates/driver-kit-core", version = "=0.4.0" }
 canonic-driver-kit-build = { path = "crates/driver-kit-build", version = "=0.4.0" }
+canonic-driver-kit-selectors = { path = "crates/driver-kit-selectors", version = "=0.4.0" }
+canonic-driver-kit-browser-contracts = { path = "crates/driver-kit-browser-contracts", version = "=0.4.0" }
+canonic-driver-kit-core = { path = "crates/driver-kit-core", version = "=0.4.0", default-features = false }
+canonic-driver-kit-device = { path = "crates/driver-kit-device", version = "=0.4.0" }
+canonic-driver-kit-desktop = { path = "crates/driver-kit-desktop", version = "=0.4.0" }
 canonic-driver-kit-host = { path = "crates/driver-kit-host", version = "=0.4.0" }
+canonic-driver-kit-device-tools = { path = "crates/driver-kit-device-tools", version = "=0.4.0" }
 canonic-driver-kit-native = { path = "crates/driver-kit-native", version = "=0.4.0" }
 canonic-driver-kit-media = { path = "crates/driver-kit-media", version = "=0.4.0" }
 canonic-driver-kit-control = { path = "crates/driver-kit-control", version = "=0.4.0" }
 canonic-driver-kit-browser-wire = { path = "crates/driver-kit-browser-wire", version = "=0.4.0" }
+canonic-driver-kit-browser-regexp = { path = "crates/driver-kit-browser-regexp", version = "=0.4.0" }
 canonic-driver-kit-http = { path = "crates/driver-kit-http", version = "=0.4.0" }
+canonic-driver-kit-browser-media = { path = "crates/driver-kit-browser-media", version = "=0.4.0" }
+canonic-driver-kit-browser-devtools = { path = "crates/driver-kit-browser-devtools", version = "=0.4.0" }
+canonic-driver-kit-browser-network = { path = "crates/driver-kit-browser-network", version = "=0.4.0" }
+canonic-driver-kit-browser-preparation = { path = "crates/driver-kit-browser-preparation", version = "=0.4.0" }
+canonic-driver-kit-browser-runtime = { path = "crates/driver-kit-browser-runtime", version = "=0.4.0" }
+canonic-driver-kit-browser-cdp = { path = "crates/driver-kit-browser-cdp", version = "=0.4.0" }
+canonic-driver-kit-browser-playwright = { path = "crates/driver-kit-browser-playwright", version = "=0.4.0" }
 canonic-driver-kit-browser = { path = "crates/driver-kit-browser", version = "=0.4.0" }
-canonic-driver-kit-device = { path = "crates/driver-kit-device", version = "=0.4.0" }
 canonic-driver-kit-android = { path = "crates/driver-kit-android", version = "=0.4.0" }
 canonic-driver-kit-ios = { path = "crates/driver-kit-ios", version = "=0.4.0" }
-canonic-driver-kit-desktop = { path = "crates/driver-kit-desktop", version = "=0.4.0" }
 canonic-driver-kit-program = { path = "crates/driver-kit-program", version = "=0.4.0" }
 
 canonic-agent-kit = { path = "../agent-kit/crates/agent-kit", version = "0.20.0" }
@@ -78,6 +100,7 @@ thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1.53.3", features = ["sync", "time", "rt"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 tokio-tungstenite = "0.30"
 unicode-normalization = "0.1"
 ureq = { version = "~3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

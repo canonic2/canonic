@@ -78,7 +78,12 @@ jobs:
             case "$PACKAGE" in
               agent-kit) crates+=(canonic-agent-kit-{core,files,sessions,worktree,lint,skills,terminal,protocol,acp,context,mcp,registration,opencode-config,usage,codex,dispatch,relay,claude,opencode-client,t3,history,opencode,plugins}) ;;
               workflow-kit) crates+=(canonic-workflow-kit-{core,scripts}) ;;
-              driver-kit) crates+=(canonic-driver-kit-{build,core,device,desktop,host,native,media,control,browser-wire,http,browser,android,ios,program}) ;;
+              driver-kit)
+                crates+=(canonic-driver-kit-{build,selectors,browser-contracts,core,device,desktop,host,device-tools})
+                crates+=(canonic-driver-kit-{native,media,control,browser-wire,browser-regexp,http,browser-media})
+                crates+=(canonic-driver-kit-browser-{devtools,network,preparation,runtime,cdp,playwright})
+                crates+=(canonic-driver-kit-{browser,android,ios,program})
+                ;;
               connection-kit) crates+=(canonic-connection-kit-{oauth,store}) ;;
             esac
             cargo metadata --locked --format-version 1 --no-deps |

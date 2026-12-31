@@ -15,7 +15,7 @@ brotli-decompressor.workspace = true
 canonic-driver-kit-browser-wire.workspace = true
 canonic-driver-kit-core.workspace = true
 canonic-driver-kit-host.workspace = true
-canonic-driver-kit-native.workspace = true
+canonic-driver-kit-browser-regexp.workspace = true
 cookie_store.workspace = true
 flate2.workspace = true
 openssl.workspace = true
@@ -36,7 +36,7 @@ tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 
 [features]
-acceptance-browser-public = []
+acceptance-browser-public = ["canonic-driver-kit-browser-regexp/acceptance-browser-public"]
 test-support = []
 
 [target.'cfg(unix)'.dependencies]

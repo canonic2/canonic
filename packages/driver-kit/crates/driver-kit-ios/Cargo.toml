@@ -28,11 +28,17 @@ time.workspace = true
 tokio = { workspace = true, features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
 uuid.workspace = true
 
+[build-dependencies]
+canonic-driver-kit-build = { workspace = true, features = ["objc"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys.workspace = true
 
 [features]
 test-support = ["dep:tempfile"]

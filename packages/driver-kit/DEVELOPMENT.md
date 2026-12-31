@@ -12,15 +12,27 @@ Each member lives in `crates/` and inherits the version and release policy.
 - `driver-kit` re-exports the component APIs behind opt-in Cargo features
   (`desktop` and `device` by default; `browser`, `android`, `ios`, `program`,
   `host`, `native`, `media`, `control`, `browser-wire`, `http`, `mcp`, `full`).
-- `driver-kit-core` owns selectors, locators, browser request types, errors,
-  keys and target identities. Keep the
-  [Playwright attribution](crates/driver-kit-core/third-party/playwright/)
-  beside the selector code. The optional `mcp` feature adds error conversion.
+- `driver-kit-core` owns errors, keys, grants and target identities. Its
+  default `browser` feature re-exports the browser contracts. The optional
+  `mcp` feature adds error conversion. Keep the
+  [Playwright attribution](crates/driver-kit-selectors/third-party/playwright/)
+  beside the selectors.
+- `driver-kit-selectors` owns elements, locators, selectors and browser references.
+- `driver-kit-browser-contracts` owns typed browser requests, pages and input.
+- `driver-kit-device-tools` owns mobile tool schemas, validation and UI pagination.
+- `driver-kit-browser-regexp` owns ECMAScript matching for HTTP and browser routes.
+- `driver-kit-browser-media` owns native browser capture and encoding bridges.
+- `driver-kit-browser-preparation` owns pinned downloads, verification and cached browser bundles.
+- `driver-kit-browser-network` owns request routing, network activity, diagnostics and HAR.
+- `driver-kit-browser-devtools` owns debugging, heap snapshots, profiling, performance and audits.
+- `driver-kit-browser-runtime` owns shared session state, input ownership and browser action validation.
+- `driver-kit-browser-cdp` owns Chrome and Chromium sessions over CDP.
+- `driver-kit-browser-playwright` owns Firefox and WebKit sessions through Playwright.
 - `driver-kit-build` owns build input enumeration, fingerprinting and artifact
   caches for native crates.
 - `driver-kit-host` owns bounded process execution, private artifacts, leases,
   TLS, pagination, schema validation and local IPC.
-- `driver-kit-native` owns native FFI compilation and bundled sources in
+- `driver-kit-native` owns device media and video verification in
   `crates/driver-kit-native/native/`.
 - `driver-kit-media` owns media framing, image capture/settling, audio probes
   and feed/viewer WebSocket transport.
@@ -28,8 +40,8 @@ Each member lives in `crates/` and inherits the version and release policy.
 - `driver-kit-browser-wire` owns pinned browser wire schemas and transport lanes.
 - `driver-kit-http` owns HTTP contexts, cookies, proxy/TLS/SOCKS transport and
   client certificate handling.
-- `driver-kit-browser` owns the native Rust Chrome CDP and Playwright
-  Firefox/WebKit engines, sessions, routing, storage, tracing and capture.
+- `driver-kit-browser` selects the engine and owns connections. Both engines
+  use the runtime for shared policy and own their protocol-specific actions.
 - `driver-kit-device` owns mobile actions, capability requests, lifecycle
   bounds, UI observations and semantic matching.
 - `driver-kit-android` owns Android ADB transport, UI hierarchy, input, capture,
@@ -52,10 +64,11 @@ cargo nextest run --locked -p canonic-driver-kit --test integration desktop
 cargo nextest run --locked -p canonic-driver-kit-device --lib ui::semantic
 cargo nextest run --locked -p canonic-driver-kit-program --lib terminal::tests
 cargo nextest run --locked -p canonic-driver-kit-browser --lib
+cargo nextest run --locked -p canonic-driver-kit-browser-network --lib routing
 ```
 
 Building `canonic-driver-kit-android` requires JDK 17+ and Android SDK platform
-36 with Build Tools 36.0.0 (`ANDROID_HOME`). Building `canonic-driver-kit-native`
+36 with Build Tools 36.0.0 (`ANDROID_HOME`). Building `canonic-driver-kit-browser-media`
 on Linux requires `pkg-config`, `libgstreamer1.0-dev` and
 `libgstreamer-plugins-base1.0-dev`.
 

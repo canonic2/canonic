@@ -68,10 +68,8 @@ fn runtime_identity(mut files: Vec<PathBuf>) {
     // Shared path dependencies are compiled in without a lockfile checksum.
     for dependency in local_dependencies(Path::new("")) {
         // A missing watched path would rerun this script on every build.
-        for watched in ["Cargo.toml", "build.rs", "src"].map(|name| dependency.join(name)) {
-            if watched.exists() {
-                println!("cargo:rerun-if-changed={}", watched.display());
-            }
+        for watched in build_support::dependency_watches(&dependency) {
+            println!("cargo:rerun-if-changed={}", watched.display());
         }
         files.extend(dependency_inputs(&dependency));
     }

@@ -1,4 +1,9 @@
 //! Build input selection and successful artifact reuse, independent of Cargo I/O.
+#[cfg(feature = "objc")]
+mod objc;
+#[cfg(feature = "objc")]
+pub use objc::compile as objc;
+
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -43,14 +48,15 @@ pub fn inputs(root: &Path, extensions: &[&str]) -> Vec<PathBuf> {
 /// Local path dependencies compiled into `package`, followed transitively.
 /// Development-only dependencies never reach the binary and are excluded.
 pub fn local_dependencies(package: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Vec::new();
     let mut pending = vec![package.to_path_buf()];
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     while let Some(root) = pending.pop() {
-        let manifest =
-            std::fs::read_to_string(root.join("Cargo.toml")).expect("Read package manifest");
-        for path in dependency_paths(&manifest) {
-            let dependency = root.join(path);
-            if !found.contains(&dependency) {
+        let manifest = read_manifest(&root);
+        for dependency in dependency_paths(&root, &manifest) {
+            // Preserve the relative spelling for reproducible fingerprints.
+            let canonical = dependency.canonicalize().expect("Resolve local dependency");
+            if seen.insert(canonical) {
                 found.push(dependency.clone());
                 pending.push(dependency);
             }
@@ -60,6 +66,23 @@ pub fn local_dependencies(package: &Path) -> Vec<PathBuf> {
     found
 }
 
+// Watch directories as well as files so new embedded assets invalidate a build.
+const INPUT_DIRECTORIES: &[(&str, &[&str])] = &[
+    ("src", &["rs", "json", "js", "cjs", "py", "hex"]),
+    ("native", &["m", "h", "c", "cpp", "swift", "py", "ps1"]),
+    ("helper", &["java"]),
+    ("runner", &["swift", "m", "h", "pbxproj", "xcscheme"]),
+];
+
+/// Existing roots to watch with Cargo's rerun-if-changed directive.
+pub fn dependency_watches(dependency: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    ["Cargo.toml", "build.rs"]
+        .into_iter()
+        .chain(INPUT_DIRECTORIES.iter().map(|(name, _)| *name))
+        .map(|name| dependency.join(name))
+        .filter(|path| path.exists())
+}
+
 /// A path dependency's compiled inputs. Cargo.lock records no checksum for
 /// path dependencies, so their sources must enter the identity directly.
 pub fn dependency_inputs(dependency: &Path) -> Vec<PathBuf> {
@@ -67,66 +90,70 @@ pub fn dependency_inputs(dependency: &Path) -> Vec<PathBuf> {
     if dependency.join("build.rs").is_file() {
         files.push(dependency.join("build.rs"));
     }
-    // Capability crates embed protocol schemas, browser scripts, native bridges
-    // and platform helpers. Omitting these would let a changed runtime retain
-    // its previous update ID.
-    files.extend(inputs(
-        &dependency.join("src"),
-        &["rs", "json", "js", "cjs", "py", "hex"],
-    ));
-    for (subdir, exts) in [
-        ("native", &["m", "h", "c", "cpp", "swift", "py", "ps1"][..]),
-        ("helper", &["java"][..]),
-        ("runner", &["swift", "m", "h", "pbxproj", "xcscheme"][..]),
-    ] {
-        let dir = dependency.join(subdir);
+    for (name, extensions) in INPUT_DIRECTORIES {
+        let dir = dependency.join(name);
         if dir.is_dir() {
-            files.extend(inputs(&dir, exts));
+            files.extend(inputs(&dir, extensions));
         }
     }
     files
 }
 
-fn dependency_paths(manifest: &str) -> Vec<String> {
-    #[derive(PartialEq)]
-    enum Section {
-        Other,
-        List,
-        Single,
+type Manifest = toml_edit::Document<String>;
+
+fn read_manifest(root: &Path) -> Manifest {
+    let source = std::fs::read_to_string(root.join("Cargo.toml")).expect("Read package manifest");
+    Manifest::parse(source).expect("Parse Cargo manifest")
+}
+
+fn workspace_paths(root: &Path) -> std::collections::HashMap<String, PathBuf> {
+    for ancestor in root.ancestors() {
+        if !ancestor.join("Cargo.toml").is_file() {
+            continue;
+        }
+        let manifest = read_manifest(ancestor);
+        if let Some(workspace) = manifest.get("workspace") {
+            return workspace
+                .get("dependencies")
+                .and_then(toml_edit::Item::as_table_like)
+                .into_iter()
+                .flat_map(|dependencies| dependencies.iter())
+                .filter_map(|(name, spec)| {
+                    let path = spec.get("path")?.as_str()?;
+                    Some((name.to_owned(), ancestor.join(path)))
+                })
+                .collect();
+        }
     }
-    let compiled =
-        |table: &str| table.ends_with("dependencies") && !table.ends_with("dev-dependencies");
-    let value = |text: &str| text.trim().trim_matches('"').to_owned();
-    let mut section = Section::Other;
+    Default::default()
+}
+
+fn dependency_paths(root: &Path, manifest: &Manifest) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            let table = line.trim_matches(['[', ']']);
-            section = if compiled(table) {
-                Section::List
-            } else if table
-                .rsplit_once('.')
-                .is_some_and(|(head, _)| compiled(head))
+    let workspace = std::cell::LazyCell::new(|| workspace_paths(root));
+    let mut collect = |table: &toml_edit::Item| {
+        for section in ["dependencies", "build-dependencies"] {
+            if let Some(dependencies) = table.get(section).and_then(toml_edit::Item::as_table_like)
             {
-                Section::Single
-            } else {
-                Section::Other
-            };
-        } else if section == Section::Single
-            && let Some((key, path)) = line.split_once('=')
-            && key.trim() == "path"
-        {
-            paths.push(value(path));
-        } else if section == Section::List
-            && let Some((_, table)) = line.split_once('{')
-        {
-            for pair in table.trim_end_matches('}').split(',') {
-                if let Some((key, path)) = pair.split_once('=')
-                    && key.trim() == "path"
-                {
-                    paths.push(value(path));
+                for (name, spec) in dependencies.iter() {
+                    if let Some(path) = spec.get("path").and_then(toml_edit::Item::as_str) {
+                        paths.push(root.join(path));
+                    } else if spec.get("workspace").and_then(toml_edit::Item::as_bool) == Some(true)
+                        && let Some(path) = workspace.get(name)
+                    {
+                        paths.push(path.clone());
+                    }
                 }
             }
+        }
+    };
+    collect(manifest.as_item());
+    if let Some(targets) = manifest
+        .get("target")
+        .and_then(toml_edit::Item::as_table_like)
+    {
+        for (_, target) in targets.iter() {
+            collect(target);
         }
     }
     paths
@@ -273,6 +300,47 @@ mod tests {
         assert_ne!(edited, original);
         write("json/src/added.rs", "");
         assert_ne!(identity(), edited);
+    }
+
+    #[test]
+    fn follows_only_inherited_runtime_and_build_paths_across_workspaces() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |path: &str, source: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        };
+        write(
+            "app/Cargo.toml",
+            r#"[dependencies]
+kit = { path = "../kit/crates/kit" }"#,
+        );
+        write(
+            "kit/Cargo.toml",
+            r#"[workspace.dependencies]
+engine = { path = "crates/engine" }
+support = { path = "crates/support" }
+fixture = { path = "crates/fixture" }"#,
+        );
+        write(
+            "kit/crates/kit/Cargo.toml",
+            r#"[dependencies]
+engine.workspace = true
+[dev-dependencies]
+fixture.workspace = true"#,
+        );
+        write(
+            "kit/crates/engine/Cargo.toml",
+            r#"[build-dependencies]
+support = { workspace = true, features = ["native"] }"#,
+        );
+        write("kit/crates/support/Cargo.toml", "[package]");
+        let dependencies = local_dependencies(&root.path().join("app"));
+        let names: Vec<_> = dependencies
+            .iter()
+            .map(|path| path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(names, ["engine", "kit", "support"]);
     }
 
     #[test]

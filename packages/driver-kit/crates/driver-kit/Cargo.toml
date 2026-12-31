@@ -17,7 +17,7 @@ native = ["dep:canonic-driver-kit-native"]
 media = ["dep:canonic-driver-kit-media", "host", "device"]
 control = ["dep:canonic-driver-kit-control", "host", "device"]
 browser-wire = ["dep:canonic-driver-kit-browser-wire"]
-http = ["dep:canonic-driver-kit-http", "host", "browser-wire", "native"]
+http = ["dep:canonic-driver-kit-http", "host", "browser-wire"]
 browser = ["dep:canonic-driver-kit-browser", "host", "browser-wire", "http", "media", "control", "native"]
 device = ["dep:canonic-driver-kit-device"]
 android = ["dep:canonic-driver-kit-android", "host", "device"]
@@ -31,7 +31,7 @@ canonic-driver-kit-android = { workspace = true, optional = true }
 canonic-driver-kit-browser = { workspace = true, optional = true }
 canonic-driver-kit-browser-wire = { workspace = true, optional = true }
 canonic-driver-kit-control = { workspace = true, optional = true }
-canonic-driver-kit-core.workspace = true
+canonic-driver-kit-core = { workspace = true, features = ["browser"] }
 canonic-driver-kit-desktop = { workspace = true, optional = true }
 canonic-driver-kit-device = { workspace = true, optional = true }
 canonic-driver-kit-host = { workspace = true, optional = true }

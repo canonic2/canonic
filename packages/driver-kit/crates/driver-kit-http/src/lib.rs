@@ -1,6 +1,5 @@
 //! Bounded host HTTP contexts, requests, response evidence and transport ownership.
 pub use canonic_driver_kit_host::{artifacts, hex, pagination, tls};
-pub use canonic_driver_kit_native as native;
 pub mod browser;
 #[cfg(test)]
 #[allow(
