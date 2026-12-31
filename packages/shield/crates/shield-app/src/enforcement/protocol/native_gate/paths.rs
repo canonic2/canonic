@@ -1073,6 +1073,7 @@ const OPERATOR_NOUNS: &[&str] = &[
     "policy-draft",
     "registry",
     "request",
+    "reviewer",
     "rule",
     "sdk",
     "session",

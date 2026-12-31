@@ -55,6 +55,7 @@ operator identity, or cache root. A saved edit applies to the next request.
 | `invocation`, `command_set` | Pack-only references to shared definitions; `command_set` requires `invocation`. |
 | `when` | Pack-only activation tests on declared settings. |
 | `trust_execution` | Optional `true` on an Allow argv rule with bounded arguments, or on an Allow web `fetch` rule that names its hosts. It adds trust in the code the command runs. Bounded arguments are `exact`, `sequence` with `rest.kind` `none` or `each`, or `options` with `operands` `false` or a matcher and without `unknown_options: skip`. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code), [launched programs](policy-rules.md#trust-programs-a-command-launches) and [downloads run as code](policy-rules.md#downloads-run-as-code). |
+| `agent_review` | Optional `true` on an Allow argv rule with literal executable and `project` or `write` cwd (mutually exclusive with `trust_execution` and `agents`). Delegates execution review to Shield's configured local reviewer agent. See [agent pre-evaluation](agent-review.md). |
 | `agents` | Agent-specific outputs; see [Codex prefix rules](policy-rules.md#codex-prefix-rules). |
 
 Guidance messages are at most 512 UTF-8 bytes. Alternatives contain one to three
@@ -666,6 +667,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `local-http-requests-v1` | The web `request` action selects a method and URL for a supported loopback HTTP request. |
 | `local-http-hostname-resolution-v1` | A web `request` rule explicitly accepts hostname resolution for one local curl endpoint. |
 | `trust-downloaded-code-v1` | A web `fetch` rule sets `trust_execution` to trust code from its hosts. |
+| `agent-review-v1` | An argv Allow rule sets `agent_review: true` for pre-evaluation by a configured reviewer agent. |
 | `graphql-v1` | Parsed inline GitHub GraphQL query predicates and finite selection models. |
 | `graphql-mutations-v1` | GraphQL predicates with `operation: mutation`. |
 | `graphql-subtree-v1` | Query-root fields with unrestricted descendant selections. |

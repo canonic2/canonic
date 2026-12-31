@@ -56,6 +56,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 /// was written for a different Shield version.
 pub const CAPABILITIES: &[&str] = &[
     "trust-execution-v1",
+    "agent-review-v1",
     "trust-downloaded-code-v1",
     "argument-path-file-kind-v1",
     "executable-location-v1",
@@ -479,6 +480,8 @@ pub struct Match {
     trust_execution: bool,
     /// The rule trusts the program its invocation launches.
     trust_launched: bool,
+    /// The rule delegates execution pre-evaluation to the configured reviewer agent.
+    agent_review: bool,
     covers_command_environment: bool,
     legacy: bool,
     fallback: bool,
@@ -637,6 +640,11 @@ impl Evaluation {
     /// program's descendants.
     pub(crate) fn allows_trusted_launch(&self) -> bool {
         self.allows_trust(|matched| matched.trust_launched)
+    }
+
+    /// An applied rule delegates execution review to the configured reviewer agent.
+    pub(crate) fn allows_agent_review(&self) -> bool {
+        self.allows_trust(|matched| matched.agent_review)
     }
 
     fn allows_trust(&self, trusts: impl Fn(&Match) -> bool) -> bool {

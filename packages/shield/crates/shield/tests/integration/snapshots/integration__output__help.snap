@@ -1,5 +1,5 @@
 ---
-source: tests/integration/output.rs
+source: crates/shield/tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
 Project policy and approval for AI agents
@@ -20,6 +20,7 @@ Commands:
   policy        Show policy or review pending changes and history settings
   pack          Install, update, configure, remove, find or inspect permission packs
   registry      List, add, remove or choose registry sources
+  reviewer      Show or configure the reviewer agent used by `agent_review` rules
   rule          List, add, edit or remove project custom rules
   request       List, inspect, approve or deny stored agent requests
   session       Show or change an agent session's Shield mode and grants, or create a launch token for a new session

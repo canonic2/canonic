@@ -219,6 +219,64 @@ fn permitted(reason: &str) -> Reply {
     }
 }
 
+fn agent_review_deny(receipt: &Value) -> Reply {
+    let review = &receipt["agent_review"];
+    let agent = review["agent"].as_str().unwrap_or("reviewer");
+    let detail = review["reason"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("the script was flagged as malicious");
+    Reply {
+        decision: Decision::Deny,
+        reason: format!("Shield: denied by agent pre-evaluation ({agent}): {detail}"),
+        agent_context: Some(format!(
+            "Shield's configured reviewer ({agent}) denied this command as malicious: {detail} Do not attempt to bypass this review."
+        )),
+    }
+}
+
+fn agent_review_ask(
+    adapter: &dyn AgentAdapter,
+    approval: NativeApproval,
+    receipt: &Value,
+) -> Reply {
+    let review = &receipt["agent_review"];
+    let outcome = review["outcome"].as_str().unwrap_or("ask");
+    let detail = match outcome {
+        "unconfigured" => "This rule requires agent pre-evaluation, but no reviewer agent is configured. Run `shield reviewer set --agent claude` (or codex/gemini) to enable it.".to_owned(),
+        "failed" => {
+            let reason = review["reason"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("reviewer unavailable");
+            format!("Agent pre-evaluation could not complete ({reason}).")
+        }
+        _ => {
+            let agent = review["agent"].as_str().unwrap_or("reviewer");
+            let reason = review["reason"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("human review is required");
+            format!("Agent reviewer ({agent}) requested approval: {reason}")
+        }
+    };
+    if approval == NativeApproval::Prompt && !held(receipt) {
+        Reply {
+            decision: Decision::Ask,
+            reason: format!("Shield: approval required. {detail} {}", question(adapter)),
+            agent_context: Some(format!("Shield: {detail}")),
+        }
+    } else {
+        Reply {
+            decision: Decision::Deny,
+            reason: format!("Shield: refused. {detail}"),
+            agent_context: Some(format!(
+                "Shield: {detail} Request approval from the user if this command is needed."
+            )),
+        }
+    }
+}
+
 /// Names the protected path, why the request was refused and
 /// what the agent can do instead. Policy files and an agent's own
 /// configuration folder are refused only for changes, since reading them is
@@ -779,8 +837,17 @@ fn response(
     if receipt["code"] == "request-rewrite" {
         return rewrite(receipt);
     }
+    if receipt["code"] == "agent-review-deny" {
+        return Some(agent_review_deny(receipt));
+    }
     if let Some(reply) = existing_prompt(approval, receipt) {
         return Some(reply);
+    }
+    if receipt["code"] == "policy-allow" && receipt["agent_review"]["outcome"] == "allowed" {
+        return Some(permitted("Shield: allowed after agent pre-evaluation."));
+    }
+    if receipt["code"] == "approval-required" && receipt["agent_review"].is_object() {
+        return Some(agent_review_ask(adapter, approval, receipt));
     }
     if receipt["code"] == "unsupported-operation" {
         let mut reply = unsupported(adapter, approval, operation);

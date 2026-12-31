@@ -273,6 +273,7 @@ pub(super) fn resolve(
         owner,
         cwd,
         guard,
+        access_paths,
         source.zip(authority),
     );
     if result.is_ok() {
@@ -281,42 +282,69 @@ pub(super) fn resolve(
     // A refused request records whether it touches state no approval may open,
     // so in-session approval is offered only for the groups a person can open.
     if result.is_ok() && value["disposition"] != "allowed" {
-        value["fixed_protection"] = json!(
-            exclusion(value).is_some()
-                || explicit_access && value["code"] == "policy-deny"
-                || matches!(
-                    value["code"].as_str(),
-                    Some("codex-prefix-drift" | PROJECT_PREFIX_AUTHORITY)
-                )
-                || fixed(value, owner, cwd, guard, native.session_mode)
+        record_refusal_metadata(
+            value,
+            owner,
+            cwd,
+            guard,
+            native,
+            access_paths,
+            explicit_access,
         );
-        value["deny_rules"] = deny_rules(value);
-        if value["code"] == "approval-required" {
-            let mut reason = json!(crate::agent_message::ask_reason(explanation(value)));
-            crate::evidence::redact(&mut reason);
-            value["ask_reason"] = reason;
-        }
-        if value["code"] == "policy-deny"
-            && let Some(access_paths) = access_paths
-            && let Some(found) =
-                unapproved_outside(value, owner, cwd, guard.working_files, access_paths)
-        {
-            value["outside_path"] =
-                json!({"path":found.path,"access":found.access,"folder":found.folder});
-        }
-        if value["code"] == "policy-deny"
-            && value["outside_path"].is_null()
-            && let Some(access_paths) = access_paths
-            && let Some(folder) =
-                named_write_root(value, owner, cwd, native.working_files, access_paths)
-        {
-            // Only an unclassified form can pass from that folder; an explicit
-            // Deny decides the same command there too.
-            let run_there = fallback_only(value);
-            value["approved_folder"] = json!({"path":folder,"run_there":run_there});
-        }
     }
     result
+}
+
+fn record_refusal_metadata(
+    value: &mut Value,
+    owner: &Path,
+    cwd: &Path,
+    guard: paths::Guard<'_>,
+    native: NativeContext<'_>,
+    access_paths: Option<&crate::configuration::AccessPaths>,
+    explicit_access: bool,
+) {
+    value["fixed_protection"] = json!(
+        exclusion(value).is_some()
+            || value["code"] == "agent-review-deny"
+            || explicit_access && value["code"] == "policy-deny"
+            || matches!(
+                value["code"].as_str(),
+                Some("codex-prefix-drift" | PROJECT_PREFIX_AUTHORITY)
+            )
+            || fixed(value, owner, cwd, guard, native.session_mode)
+    );
+    value["deny_rules"] = deny_rules(value);
+    if value["code"] == "approval-required" {
+        let mut reason = value["agent_review"]["reason"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || json!(crate::agent_message::ask_reason(explanation(value))),
+                |detail| json!(detail),
+            );
+        crate::evidence::redact(&mut reason);
+        value["ask_reason"] = reason;
+    }
+    if value["code"] == "policy-deny"
+        && let Some(access_paths) = access_paths
+        && let Some(found) =
+            unapproved_outside(value, owner, cwd, guard.working_files, access_paths)
+    {
+        value["outside_path"] =
+            json!({"path":found.path,"access":found.access,"folder":found.folder});
+    }
+    if value["code"] == "policy-deny"
+        && value["outside_path"].is_null()
+        && let Some(access_paths) = access_paths
+        && let Some(folder) =
+            named_write_root(value, owner, cwd, native.working_files, access_paths)
+    {
+        // Only an unclassified form can pass from that folder; an explicit
+        // Deny decides the same command there too.
+        let run_there = fallback_only(value);
+        value["approved_folder"] = json!({"path":folder,"run_there":run_there});
+    }
 }
 
 fn attribute_session_policy(source: Option<&NativeSource>, value: &mut Value) {
@@ -623,6 +651,10 @@ pub(crate) fn preview(
     }))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "native gate evaluates path guards, reviewer pre-evaluation and session modes together"
+)]
 fn gate(
     settings: &mut path_access::NativeSettings,
     native: NativeContext<'_>,
@@ -630,6 +662,7 @@ fn gate(
     owner: &Path,
     cwd: &Path,
     guard: paths::Guard<'_>,
+    access_paths: Option<&crate::configuration::AccessPaths>,
     source: Option<(&NativeSource, &NativeAuthority)>,
 ) -> Result<(), Refusal> {
     // No native resource protection can be inferred from an opaque grammar.
@@ -712,6 +745,11 @@ fn gate(
         });
         return Ok(());
     }
+    // Run agent pre-evaluation only after all fixed protections, exclusions,
+    // sensitive reads and explicit Denies have settled. No store lock is held.
+    if apply_agent_review(owner, cwd, native, access_paths, value) {
+        return Ok(());
+    }
     // The allow modes never reach past the floor a disabled checkout keeps.
     let floored = native.session_mode.loosens() && floor(value, owner, cwd, guard).is_err();
     let native = auto_mode_approval(settings, native, floored, value)?;
@@ -721,6 +759,172 @@ fn gate(
         return Ok(());
     }
     resolve_mode(settings, native, floored, value)
+}
+
+/// Whether a shell Ask is eligible for agent pre-evaluation: at least one
+/// top-level operation matched an `agent_review: true` rule, and every other
+/// non-Allow operation is inside a child source unit of one of those
+/// operations without an explicit non-fallback Ask rule.
+fn agent_review_eligible(value: &Value) -> bool {
+    if value["decision"] != "ask"
+        || value["code"] != "approval-required"
+        || value["policy_unavailable"] == true
+        || value["policy_change"] == true
+    {
+        return false;
+    }
+    let shell = &value["_shell_analysis"];
+    let Some(operations) = shell["operations"].as_array() else {
+        return false;
+    };
+    let source_units = shell["source_units"].as_array();
+    let mut reviewed_spans: Vec<(u64, u64, u64)> = Vec::new();
+    for op in operations {
+        if op["agent_review"] == true
+            && let (Some(unit), Some(start), Some(end)) = (
+                op["source_unit"].as_u64(),
+                op["span"]["start"].as_u64(),
+                op["span"]["end"].as_u64(),
+            )
+        {
+            reviewed_spans.push((unit, start, end));
+        }
+    }
+    if reviewed_spans.is_empty() {
+        return false;
+    }
+    let inside_reviewed_unit = |unit: u64| -> bool {
+        let Some(units) = source_units else {
+            return false;
+        };
+        let mut current = usize::try_from(unit).ok();
+        let mut hops = 0usize;
+        while let Some(index) = current {
+            if hops > 32 {
+                return false;
+            }
+            hops += 1;
+            let Some(parent) = units.get(index).and_then(|u| u.get("parent")) else {
+                return false;
+            };
+            if parent.is_null() {
+                return false;
+            }
+            let (Some(p_unit), Some(p_start), Some(p_end)) = (
+                parent["source_unit"].as_u64(),
+                parent["span"]["start"].as_u64(),
+                parent["span"]["end"].as_u64(),
+            ) else {
+                return false;
+            };
+            if reviewed_spans
+                .iter()
+                .any(|&(u, s, e)| u == p_unit && s == p_start && e == p_end)
+            {
+                return true;
+            }
+            current = usize::try_from(p_unit).ok();
+        }
+        false
+    };
+    for op in operations {
+        if op["decision"] == "allow" || op["agent_review"] == true {
+            continue;
+        }
+        let Some(unit) = op["source_unit"].as_u64() else {
+            return false;
+        };
+        if !inside_reviewed_unit(unit) {
+            return false;
+        }
+        let explicit_ask = op["evaluation"]["evaluation"]["matches"]
+            .as_array()
+            .or_else(|| op["evaluation"]["matches"].as_array())
+            .into_iter()
+            .flatten()
+            .any(|m| m["applied"] == true && m["decision"] == "ask" && m["fallback"] != true);
+        if explicit_ask {
+            return false;
+        }
+    }
+    true
+}
+
+/// Run the configured reviewer agent when `value` is an eligible `agent_review`
+/// shell Ask. Returns `true` when the verdict is `Deny` and disposition is final.
+fn apply_agent_review(
+    owner: &Path,
+    cwd: &Path,
+    native: NativeContext<'_>,
+    access_paths: Option<&crate::configuration::AccessPaths>,
+    value: &mut Value,
+) -> bool {
+    if !agent_review_eligible(value) {
+        return false;
+    }
+    let default_paths = crate::configuration::AccessPaths::default();
+    let shell_source = value["_shell_analysis"]["source"]
+        .as_str()
+        .unwrap_or_default();
+    let outcome = crate::reviewer::evaluate(&crate::reviewer::Request {
+        project_root: owner,
+        cwd,
+        shell_source,
+        shell_analysis: &value["_shell_analysis"],
+        access_paths: access_paths.unwrap_or(&default_paths),
+        working_files: native.working_files,
+    });
+    match outcome {
+        crate::reviewer::Evaluation::Decided(result) => {
+            let mut meta = result.metadata();
+            match result.verdict.decision {
+                crate::reviewer::Decision::Allow => {
+                    meta["outcome"] = json!("allowed");
+                    value["agent_review"] = meta;
+                    value["decision"] = json!("allow");
+                    value["code"] = json!("policy-allow");
+                    value["_project_policy_decision"] = json!("allow");
+                    value["_observation"]["evaluation"]["decision"] = json!("allow");
+                    false
+                }
+                crate::reviewer::Decision::Ask => {
+                    meta["outcome"] = json!("ask");
+                    value["agent_review"] = meta;
+                    false
+                }
+                crate::reviewer::Decision::Deny => {
+                    meta["outcome"] = json!("denied");
+                    value["agent_review"] = meta;
+                    value["decision"] = json!("deny");
+                    value["code"] = json!("agent-review-deny");
+                    value["disposition"] = json!("blocked");
+                    true
+                }
+            }
+        }
+        crate::reviewer::Evaluation::Unconfigured => {
+            value["agent_review"] = json!({
+                "outcome": "unconfigured",
+                "reason": "No Shield reviewer agent is configured. Run `shield reviewer set --agent claude` (or codex/gemini) to enable pre-evaluation.",
+            });
+            false
+        }
+        crate::reviewer::Evaluation::Failed {
+            reason,
+            agent,
+            model,
+            source,
+        } => {
+            value["agent_review"] = json!({
+                "outcome": "failed",
+                "reason": reason,
+                "agent": agent,
+                "model": model,
+                "source": source.map(crate::reviewer::config::Source::as_str),
+            });
+            false
+        }
+    }
 }
 
 /// Claude Code auto mode decides an ordinary policy Ask unless the project

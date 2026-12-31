@@ -812,6 +812,11 @@ fn reason(
     }
     let launcher = launcher(operation);
     Some(match operation.coverage {
+        C::Partial if operation.agent_review() => (
+            3,
+            "matches an Allow rule that requires agent pre-evaluation before running".into(),
+            vec!["Configure a reviewer with `shield reviewer set --agent claude` (or codex/gemini), or approve this request.".into()],
+        ),
         C::Partial if separate_interpreter && operation.interpreter_needs_review() => (
             3,
             "is allowed on its own under this policy and needs approval because it is part of a compound command".into(),
@@ -1083,9 +1088,16 @@ fn trust_gap_reason(
     {
         return Some(reason);
     }
-    if !operation.interpreter_needs_review() || !evaluation.allows_trusted_execution() {
+    let trusts = evaluation.allows_trusted_execution();
+    let reviews = evaluation.allows_agent_review();
+    if !operation.interpreter_needs_review() || (!trusts && !reviews) {
         return None;
     }
+    let (subject_clause, feature) = if reviews && !trusts {
+        ("requires agent pre-evaluation", "agent pre-evaluation")
+    } else {
+        ("trusts the code it runs", "execution trust")
+    };
     let subject = if separate_interpreter {
         "is allowed on its own under this policy".into()
     } else {
@@ -1093,10 +1105,7 @@ fn trust_gap_reason(
             .matches
             .iter()
             .find(|matched| matched.applied && matched.decision == Decision::Allow)?;
-        format!(
-            "matches rule `{}`, which trusts the code it runs",
-            rule.rule_id
-        )
+        format!("matches rule `{}`, which {subject_clause}", rule.rule_id)
     };
     if let Some(variable) = gaps.shell_startup_env {
         return Some((
@@ -1109,11 +1118,11 @@ fn trust_gap_reason(
     }
     let (cause, alternative) = match (gaps.trust.map(trusted_form), gaps.environment) {
         (Some((form, alternative)), _) => (
-            format!("Shield applies execution trust only to {form}"),
+            format!("Shield applies {feature} only to {form}"),
             alternative,
         ),
         (None, Some(EnvironmentGap::Changed)) => (
-            format!("{environment_changed}, so execution trust does not apply"),
+            format!("{environment_changed}, so {feature} does not apply"),
             keep_environment,
         ),
         _ => return None,

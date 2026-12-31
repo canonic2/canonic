@@ -14,6 +14,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         _ if code == "request-rewrite" || crate::agent_message::rewrite_detail(diagnostics).is_some() =>
             crate::agent_message::cwd_failure(diagnostics)
                 .unwrap_or_else(|| "The command cannot run in this form.".into()),
+        "agent-review-deny" => agent_review_denial(receipt),
         "policy-deny" => {
             if let Some(detail) = crate::agent_message::location_failure(diagnostics) {
                 detail
@@ -38,6 +39,13 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             let detail = location.as_deref().or_else(|| super::ask_reason(receipt).and_then(plain_text));
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
             format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause}")
+        }
+        "approval-required" if receipt["agent_review"].is_object() => {
+            let detail = receipt["agent_review"]["reason"]
+                .as_str()
+                .and_then(plain_text)
+                .unwrap_or("agent pre-evaluation requested human approval");
+            format!("This command requires approval: {detail}")
         }
         "approval-required" => "This request requires approval. A reusable site allowance is available for separate review.".into(),
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
@@ -88,6 +96,18 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
     reply
 }
 
+fn agent_review_denial(receipt: &Value) -> String {
+    let agent = receipt["agent_review"]["agent"]
+        .as_str()
+        .and_then(plain_text)
+        .unwrap_or("reviewer");
+    let detail = receipt["agent_review"]["reason"]
+        .as_str()
+        .and_then(plain_text)
+        .unwrap_or("the script was flagged as malicious");
+    format!("Agent pre-evaluation ({agent}) denied this command: {detail}")
+}
+
 /// One of the project's own access lists refused the request, as configured:
 /// name the list, what it covers and where a person changes it.
 fn excluded(list: &str, effect: &str, receipt: &Value) -> String {
@@ -128,7 +148,7 @@ fn outcome(receipt: &Value) -> &'static str {
             && crate::agent_message::rewrite_detail(&receipt["diagnostics"]).is_some()
     {
         "Shield: rewrite needed."
-    } else if code == "policy-deny" {
+    } else if code == "policy-deny" || code == "agent-review-deny" {
         "Shield: denied."
     } else {
         "Shield: refused."

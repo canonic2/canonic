@@ -264,6 +264,7 @@ impl Precondition {
             exact_request: false,
             trust_execution: false,
             trust_launched: false,
+            agent_review: false,
             covers_command_environment: false,
             legacy: false,
             fallback: false,

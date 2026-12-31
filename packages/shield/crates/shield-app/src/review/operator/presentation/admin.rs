@@ -74,6 +74,8 @@ pub(crate) fn review(value: &Value, project: &str) -> Review {
         | "cancel interrupted agent setup"
         | "review conflicting agent setup" => integration(value),
         "history settings" => (history(value), false),
+        "set reviewer" => (reviewer_set(value), false),
+        "remove reviewer" => (reviewer_remove(value), false),
         "reject policy proposal" => (
             format!(
                 "Reject pending proposal {}. The proposal will close without applying.\nReason: {}\n",
@@ -508,6 +510,62 @@ pub(in crate::review::operator) fn exact_details(value: &Value) -> Result<String
         .map(|line| label(&Value::String(line.into())))
         .collect::<Vec<_>>()
         .join("\n"))
+}
+
+fn reviewer_set(value: &Value) -> String {
+    let reviewer = &value["reviewer"];
+    let mut out = String::new();
+    let target = if value["layer"] == "local" {
+        ".shield/config.local.yml"
+    } else {
+        value["target_file"]
+            .as_str()
+            .unwrap_or("~/.shield/reviewer.yml")
+    };
+    let _ = writeln!(
+        out,
+        "Configure Shield pre-evaluation reviewer in {}.",
+        label(&Value::String(target.into()))
+    );
+    let _ = writeln!(out, "Agent: {}", label(&reviewer["agent"]));
+    if !reviewer["model"].is_null() {
+        let _ = writeln!(out, "Model: {}", label(&reviewer["model"]));
+    }
+    if !reviewer["executable"].is_null() {
+        let _ = writeln!(out, "Executable: {}", label(&reviewer["executable"]));
+    } else if !value["resolved_executable"].is_null() {
+        let _ = writeln!(
+            out,
+            "Resolved executable: {}",
+            label(&value["resolved_executable"])
+        );
+    } else {
+        let _ = writeln!(out, "Warning: executable not currently found on PATH.");
+    }
+    let _ = writeln!(out, "Timeout: {}s", label(&reviewer["timeout_seconds"]));
+    if !value["previous"].is_null() {
+        let _ = writeln!(
+            out,
+            "Replaces previous reviewer: {}.",
+            label(&value["previous"]["agent"])
+        );
+    }
+    out
+}
+
+fn reviewer_remove(value: &Value) -> String {
+    let target = if value["layer"] == "local" {
+        ".shield/config.local.yml"
+    } else {
+        value["target_file"]
+            .as_str()
+            .unwrap_or("~/.shield/reviewer.yml")
+    };
+    format!(
+        "Remove Shield pre-evaluation reviewer ({}) from {}.\nRules using agent_review will fall back to Ask unless another scope configures a reviewer.\n",
+        label(&value["previous"]["agent"]),
+        label(&Value::String(target.into()))
+    )
 }
 
 #[cfg(test)]

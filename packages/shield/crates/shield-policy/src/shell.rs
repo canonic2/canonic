@@ -1735,6 +1735,8 @@ impl Analysis<'_> {
             .as_ref()
             .and_then(|run| self.shell_startup_env(&words[0], run.no_rcs));
         let interpreter = bindings::script_interpreter(executable_name) || shell_run.is_some();
+        let direct_command = self.root_argv == Some(RootArgv::StandaloneLiteral(span))
+            || launch.list_execution_candidate;
         launch.list_execution_candidate &= opaque && interpreter;
         let environment_known = !state.environment_unknown;
         let effects = crate::effects::classify(&request);
@@ -1779,13 +1781,22 @@ impl Analysis<'_> {
             && policy_request.is_none()
             && interpreter
             && evaluation.evaluation().allows_trusted_execution();
-        let needs_review = opaque
+        let agent_review = direct_command
+            && !unknown_context
+            && environment_known
+            && shell_startup_env.is_none()
+            && policy_request.is_none()
+            && !trusted_execution
+            && !trusted_node
+            && evaluation.evaluation().allows_agent_review();
+        let needs_review = (opaque
             && !trusted_node
             && !trusted_execution
             && !launch.trusted_download
-            && launch.env_wrapper.is_none();
+            && launch.env_wrapper.is_none())
+            || agent_review;
         let interpreter_needs_review =
-            needs_review && evaluation.decision == Decision::Allow && interpreter;
+            needs_review && evaluation.decision == Decision::Allow && interpreter && !agent_review;
         let gaps = Gaps {
             trust: launch.form_gap.filter(|_| !unknown_context),
             environment: self.environment_gap(state),
@@ -1817,7 +1828,7 @@ impl Analysis<'_> {
         if needs_review || unknown_context {
             // The report tracks interpreter-only gaps separately so guidance
             // can require complete coverage of the rest of the compound request.
-            self.complete &= interpreter_needs_review && !unknown_context;
+            self.complete &= (interpreter_needs_review || agent_review) && !unknown_context;
             decision = decision.max(Decision::Ask);
         }
         let transition = target_directory
@@ -1872,6 +1883,7 @@ impl Analysis<'_> {
                 evaluation: Box::new(evaluation),
                 detail: Box::new(Invocation::Literal {
                     interpreter_needs_review,
+                    agent_review,
                     gaps,
                     uncovered_code_variables,
                     effects: effects.map(Box::new),

@@ -218,6 +218,13 @@ pub struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) trust_execution: Option<bool>,
+    /// Pre-evaluate the matched command and any referenced script with a configured reviewer agent.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) agent_review: Option<bool>,
     #[serde(skip)]
     pub(super) matcher: Option<Matcher>,
 }
@@ -315,6 +322,9 @@ impl Rule {
         self.validate_conditions()?;
         if self.trust_execution.is_some() {
             self.validate_execution_trust()?;
+        }
+        if self.agent_review.is_some() {
+            self.validate_agent_review()?;
         }
         if let Some(agents) = &self.agents {
             agents.validate(self)?;
@@ -482,6 +492,29 @@ impl Rule {
             "trust_execution requires a literal conditions.executable: use a string, exact or one_of, not a pattern"
         } else if !in_writable_scope(&self.conditions["cwd"]) {
             "trust_execution requires conditions.cwd to be exact or within the project or write root"
+        } else {
+            return Ok(());
+        };
+        Err(Error::Contract(gap))
+    }
+
+    fn validate_agent_review(&self) -> Result<(), Error> {
+        let gap = if self.agent_review != Some(true) {
+            "agent_review can only be true; omit it otherwise"
+        } else if self.trust_execution.is_some() {
+            "agent_review cannot be combined with trust_execution"
+        } else if self.agents.is_some() {
+            "agent_review cannot be combined with agents outputs such as Codex prefixes"
+        } else if self.conditions["domain"] != "argv" {
+            "agent_review applies only to argv rules"
+        } else if self.decision != Decision::Allow {
+            "agent_review requires decision: allow"
+        } else if self.fallback.is_some() {
+            "agent_review cannot be used on a fallback rule"
+        } else if agent_outputs::literals(&self.conditions["executable"]).is_none() {
+            "agent_review requires a literal conditions.executable: use a string, exact or one_of, not a pattern"
+        } else if !in_writable_scope(&self.conditions["cwd"]) {
+            "agent_review requires conditions.cwd to be exact or within the project or write root"
         } else {
             return Ok(());
         };
@@ -741,6 +774,9 @@ impl Rule {
                 }
                 .into(),
             );
+        }
+        if self.agent_review.is_some() {
+            result.insert("agent-review-v1".into());
         }
         if let Some(agents) = &self.agents {
             result.insert("agent-outputs-v1".into());
@@ -1210,6 +1246,7 @@ impl Rule {
                     exact_request: self.conditions["domain"] == "exact_request",
                     trust_execution: false,
                     trust_launched: false,
+                    agent_review: false,
                     covers_command_environment: false,
                     legacy: true,
                     fallback: false,
@@ -1305,6 +1342,7 @@ impl Rule {
             rank(&self.conditions).max(2)
         };
         let trusted = self.trust_execution == Some(true) && met && decision == Decision::Allow;
+        let agent_review = self.agent_review == Some(true) && met && decision == Decision::Allow;
         Ok(Some(Match {
             source: source.into(),
             rule_id: self.id.clone(),
@@ -1321,6 +1359,7 @@ impl Rule {
             exact_request: self.conditions["domain"] == "exact_request",
             trust_execution: trusted && !self.launches_program(),
             trust_launched: trusted,
+            agent_review,
             covers_command_environment: met
                 && decision == Decision::Allow
                 && facts.command_environment.is_some()

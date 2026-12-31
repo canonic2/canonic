@@ -678,6 +678,7 @@ impl Candidate {
             registries: document.registries,
             claude_auto_mode_review: document.claude_auto_mode_review,
             approvals: document.approvals,
+            reviewer: None,
         };
         shared_settings.validate()?;
         if let Some(local) = &document.local_settings {

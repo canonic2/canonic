@@ -540,6 +540,7 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
             format!("{}Dry run; nothing was written.\n", review(value))
         }
         PublicCommand::Mcp(_) => setup::configured(value),
+        PublicCommand::Reviewer(reviewer) => render_reviewer(&reviewer.command, value),
         PublicCommand::Sdk(_) => format!(
             "Registered the reviewed read-only SDK profile.\nBinary SHA-256: {}\nAdapter mapping SHA-256: {}\nPolicy lineage: {}\nSave the reviewed binary SHA-256 as binaryDigest in trusted application configuration. Policy permissions are unchanged.\n",
             label(&value["binary_digest"]),
@@ -772,6 +773,83 @@ fn session_grant(value: &Value) -> String {
                 .join("\n")),
             label(&value["next_action"])
         )
+    }
+}
+
+fn render_reviewer(command: &crate::cli::public::ReviewerCommand, value: &Value) -> String {
+    use crate::cli::public::ReviewerCommand;
+    if value["dry_run"] == true {
+        let target = value["review"]["target_file"]
+            .as_str()
+            .or_else(|| value["review"]["project"].as_str())
+            .unwrap_or("user");
+        let summary = admin::review(&value["review"], target).terminal().0;
+        return format!("{summary}Dry run; nothing was written.\n");
+    }
+    match command {
+        ReviewerCommand::Show => {
+            if value["configured"] != true {
+                return "Reviewer agent: not configured.\nRun `shield reviewer set --agent claude` (or codex/gemini) to enable agent pre-evaluation.\n".into();
+            }
+            let mut out = String::new();
+            let eff = &value["effective"];
+            let _ = writeln!(
+                out,
+                "Reviewer agent: {} ({} scope)",
+                label(&eff["agent"]),
+                label(&value["source"])
+            );
+            if !eff["model"].is_null() {
+                let _ = writeln!(out, "Model: {}", label(&eff["model"]));
+            }
+            let _ = writeln!(out, "Timeout: {}s", label(&eff["timeout_seconds"]));
+            if value["available"] == true {
+                let _ = writeln!(out, "Executable: {}", label(&value["resolved_executable"]));
+            } else {
+                let _ = writeln!(
+                    out,
+                    "Executable: not found (agent_review rules will fall back to Ask until it is installed)"
+                );
+            }
+            if !value["user"].is_null() && value["source"] == "local" {
+                let _ = writeln!(
+                    out,
+                    "User default: {} ({})",
+                    label(&value["user"]["agent"]),
+                    label(&value["user_file"])
+                );
+            }
+            out
+        }
+        ReviewerCommand::Set { .. } => {
+            let eff = &value["reviewer"];
+            let mut out = format!(
+                "Configured {} reviewer agent: {}",
+                label(&value["scope"]),
+                label(&eff["agent"])
+            );
+            if !eff["model"].is_null() {
+                let _ = write!(out, " (model {})", label(&eff["model"]));
+            }
+            out.push_str(".\n");
+            if value["available"] != true {
+                out.push_str("Warning: executable was not found on PATH; agent_review rules will fall back to Ask until it is available.\n");
+            }
+            out
+        }
+        ReviewerCommand::Remove { .. } => {
+            if value["removed"] == true {
+                format!(
+                    "Removed {} reviewer configuration.\n",
+                    label(&value["scope"])
+                )
+            } else {
+                format!(
+                    "No {} reviewer configuration was set.\n",
+                    label(&value["scope"])
+                )
+            }
+        }
     }
 }
 
