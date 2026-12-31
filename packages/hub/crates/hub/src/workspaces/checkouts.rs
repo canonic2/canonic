@@ -150,6 +150,21 @@ fn attached(root: &Path, project: &Path, workspace: &Workspace) -> Option<Listed
     })
 }
 
+/// Whether the attached `workspace` is, now, a linked worktree of the project
+/// holding the state folder `root`.
+#[cfg(unix)]
+pub(super) fn is_attached_worktree(root: &Path, workspace: &Workspace) -> bool {
+    let root = project::root_of(root);
+    root.canonicalize()
+        .is_ok_and(|project| attached(root, &project, workspace).is_some())
+}
+
+/// Hub verifies no attached worktree on other platforms.
+#[cfg(not(unix))]
+pub(super) fn is_attached_worktree(_: &Path, _: &super::model::Workspace) -> bool {
+    false
+}
+
 /// The record of `state` for the project holding the state folder `root`, or
 /// `None` for a state folder outside any project. The registry is project
 /// state a repository can commit, so it only proposes checkouts: one is listed
@@ -334,22 +349,41 @@ fn stored(root: &Path) -> Option<Record> {
 /// as one Hub created. An attached worktree is not.
 #[cfg(unix)]
 pub(crate) fn listed(project: &Path, checkout: &Path) -> bool {
+    recorded(project, checkout, |record| &record.workspaces)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn listed(_: &Path, _: &Path) -> bool {
+    false
+}
+
+/// Whether that record lists `checkout` as an attached worktree of the project.
+#[cfg(unix)]
+pub(super) fn listed_attached(project: &Path, checkout: &Path) -> bool {
+    recorded(project, checkout, |record| &record.attached)
+}
+
+#[cfg(not(unix))]
+pub(super) fn listed_attached(_: &Path, _: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn recorded(
+    project: &Path,
+    checkout: &Path,
+    entries: impl FnOnce(&Record) -> &[ListedCheckout],
+) -> bool {
     let (Ok(project), Ok(checkout)) = (project.canonicalize(), checkout.canonicalize()) else {
         return false;
     };
     stored(&project.join(project::STATE)).is_some_and(|record| {
         record.version == VERSION
             && record.project == project
-            && record
-                .workspaces
+            && entries(&record)
                 .iter()
                 .any(|listed| listed.checkout == checkout)
     })
-}
-
-#[cfg(not(unix))]
-pub(crate) fn listed(_: &Path, _: &Path) -> bool {
-    false
 }
 
 /// The folders an agent working in `checkout` may use beside it: the project

@@ -707,7 +707,9 @@ without asking you. This applies to `agent_start`, `hub agent start` and
   needed and policy files without errors, within five seconds.
 - Your Claude Code settings let the checkout's hooks run (see below).
 
-New managed workspaces run Shield's setup before checkout hooks. At launch,
+New managed workspaces run Shield's setup before checkout hooks, and
+[attaching a Git worktree](workspaces.md#shield-in-an-attached-worktree) of the
+project runs it too. At launch,
 Hub tries routine repair when Shield isn't ready. Only Shield can accept a
 review. An explicitly disabled policy stays disabled.
 

@@ -939,7 +939,7 @@ fn workspace_changes() -> Vec<Tool> {
         prepare_tool(),
         tool(
             "workspace_attach",
-            "Register an existing directory and, when needed, the project root as workspaces without running configured targets, or update an attached workspace's saved path after its checkout moved by passing the same name with the new path.",
+            "Register an existing directory and, when needed, the project root as workspaces without running configured targets, setting up Shield in a Git worktree of a project that uses it, or update an attached workspace's saved path after its checkout moved by passing the same name with the new path.",
             &[
                 ("name", text("Workspace name, unique within the project.")),
                 ("path", text("Existing checkout or directory.")),

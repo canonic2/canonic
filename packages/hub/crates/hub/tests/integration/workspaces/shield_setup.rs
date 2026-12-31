@@ -235,8 +235,7 @@ fn terminal_setup_hands_the_review_to_shield_even_on_a_healthy_repeat() {
 }
 
 /// A manager with an isolated home whose `PATH` holds [`fixture_tools`]:
-/// workspace creation runs in the manager, which finds Shield there.
-#[cfg(target_os = "macos")]
+/// registering a workspace runs in the manager, which finds Shield there.
 fn manager_with_fixture_tools() -> (Manager, std::ffi::OsString, PathBuf) {
     let mut manager = Manager::create(true);
     let (path, log) = fixture_tools(&manager.project);
@@ -250,6 +249,105 @@ fn manager_with_fixture_tools() -> (Manager, std::ffi::OsString, PathBuf) {
         .arg("--json");
     manager.start_with_command(launcher, None);
     (manager, path, log)
+}
+
+/// Attaching a linked worktree of the project publishes the Shield integration
+/// the project approved and runs Shield's setup there, and nothing else: no
+/// other server and no checkout hook. A folder with a copied Git file gets
+/// neither, and a Shield refusal leaves the worktree attached with its step.
+#[test]
+fn attaching_a_worktree_of_the_project_sets_up_shield_there() {
+    let (manager, path, log) = manager_with_fixture_tools();
+    let project = &manager.project;
+    let home = manager.home.clone().unwrap();
+    configure_hub_for_shield(project);
+    fs::create_dir_all(project.join(".shield")).unwrap();
+    fs::write(project.join(".shield/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(
+        project.join("hub.yml"),
+        "version: 2\nhooks:\n  after_checkout:\n    - {id: record, action: command, command: [/bin/sh, -c, 'touch hook-ran']}\n",
+    )
+    .unwrap();
+    fs::write(project.join(".gitignore"), "hub.local.yml\n").unwrap();
+    git::initialize_using(project, || Command::new("git"));
+    fs::write(
+        project.join("hub.local.yml"),
+        "version: 2\nhooks: {allow_commands: true}\n",
+    )
+    .unwrap();
+    hub_setup(&manager, &path, &[]);
+
+    let hub = |arguments: &[&str]| {
+        let output = isolated_command(env!("CARGO_BIN_EXE_hub"), &home, &path)
+            .current_dir(project)
+            .envs(scope_env(&manager.root))
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // Text output waits for the operation, however long Shield takes.
+    let attach = |name: &str| {
+        let folder = project.with_file_name(name);
+        hub(&["workspace", "attach", name, folder.to_str().unwrap()])
+    };
+    let show = |name: &str| {
+        serde_json::from_str::<Value>(&hub(&["--json", "workspace", "show", "-w", name])).unwrap()
+            ["data"]
+            .take()
+    };
+    let setups_in = |name: &str| {
+        log_lines(&log)
+            .iter()
+            .filter(|line| line.contains(" setup in ") && line.ends_with(&format!("/{name}")))
+            .count()
+    };
+
+    git::git(project, &["worktree", "add", "-b", "review", "../review"]);
+    let review = project.with_file_name("review");
+    let attached = attach("review");
+    assert!(!attached.contains("Next:"), "{attached}");
+    assert_eq!(setups_in("review"), 1, "{:?}", log_lines(&log));
+    let shown = show("review");
+    assert_eq!(shown["shield"]["status"], "configured", "{shown}");
+    assert!(shown.get("agent_setup").is_none(), "{shown}");
+    let servers: Value =
+        serde_json::from_slice(&fs::read(review.join(".mcp.json")).unwrap()).unwrap();
+    let servers = servers["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["shield"]);
+    let settings = fs::read_to_string(review.join(".claude/settings.local.json")).unwrap();
+    assert!(
+        settings.contains("'shield' hook --agent claude"),
+        "{settings}"
+    );
+    assert!(!review.join("hook-ran").exists());
+
+    // The copy holds all the configuration a worktree has, but no repository
+    // registers it as one.
+    let copied = project.with_file_name("copied");
+    fs::create_dir_all(copied.join(".shield")).unwrap();
+    fs::create_dir_all(copied.join(".hub/mcp")).unwrap();
+    for file in [
+        ".git",
+        ".shield/config.yml",
+        ".hub/config.yml",
+        ".hub/.gitignore",
+        ".hub/mcp/shield.yml",
+    ] {
+        fs::copy(review.join(file), copied.join(file)).unwrap();
+    }
+    attach("copied");
+    assert_eq!(setups_in("copied"), 0, "{:?}", log_lines(&log));
+    assert!(!copied.join(".mcp.json").exists());
+
+    fs::write(project.with_file_name("shield-refuse"), "").unwrap();
+    git::git(project, &["worktree", "add", "-b", "refused", "../refused"]);
+    let attached = attach("refused");
+    assert_eq!(setups_in("refused"), 1, "{:?}", log_lines(&log));
+    assert!(attached.contains("Next: `shield --project "), "{attached}");
+    let shown = show("refused");
+    assert_eq!(shown["shield"]["status"], "setup_required", "{shown}");
 }
 
 /// A project with Shield's configuration and no Hub agent configuration still
