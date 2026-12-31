@@ -556,6 +556,43 @@ fn failed_refresh_and_list_notifications_invalidate_the_snapshot() {
 }
 
 #[test]
+fn skill_file_reads_require_a_listed_file_and_the_current_manifest() {
+    let uri = "skill://acme/guide/SKILL.md";
+    let snapshot = json!({"uri":uri,"resources":[{"uri":uri},{"uri":"bad uri"}]});
+    let mut mcp = server([
+        json!({"skills":[snapshot]}),
+        json!({"skill":snapshot}),
+        json!({"contents":[{"uri":uri,"text":"guide"}]}),
+        json!({"skill":{"uri":uri,"resources":[]}}),
+    ]);
+    mcp.refresh(Catalog::Skills).unwrap();
+    let stale = json!({"uri":uri,"resources":[{"uri":uri}]});
+    for (manifest, file) in [
+        (&snapshot, "skill://acme/other/SKILL.md"),
+        (&snapshot, "bad uri"),
+        (&stale, uri),
+    ] {
+        assert!(
+            mcp.read_skill_file(manifest, file, || panic!("unavailable file"))
+                .is_err()
+        );
+    }
+    let loaded = mcp.read_skill_file(&snapshot, uri, || true).unwrap();
+    assert_eq!(loaded["contents"][0]["text"], "guide");
+    assert!(mcp.read_skill_file(&snapshot, uri, || true).is_err());
+    assert!(mcp.catalog(Catalog::Skills).is_none());
+    let requests = mcp.into_inner().requests;
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(op, _)| op == "resources/read")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn prompts_and_resources_remain_separate_from_model_instructions() {
     let mut mcp = server([
         json!({"prompts":[{"name":"summary","arguments":[{"name":"file","required":true}]}]}),

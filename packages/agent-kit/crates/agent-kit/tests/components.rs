@@ -12,6 +12,37 @@ fn project_is_the_default_registration_scope() {
     );
 }
 
+#[test]
+fn registered_codex_file_preserves_unrelated_settings_during_server_edits() {
+    use canonic_agent_kit::document;
+
+    let file = hosts::get("codex").unwrap().file(Scope::Project).unwrap();
+    let source = "# user preference\nmodel = \"custom\"\n";
+    let entry = serde_json::json!({"command": "example"});
+    let (before, added) =
+        document::edit(source, file.format, file.key, "demo", Some(&entry)).unwrap();
+    assert!(before.is_none());
+    let (removed, after) = document::edit(&added, file.format, file.key, "demo", None).unwrap();
+    assert_eq!(removed.as_ref(), Some(&entry));
+    assert!(after.contains(source));
+    assert!(!after.contains("demo"));
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn codex_account_limits_feed_the_quota_report() {
+    use canonic_agent_kit::{codex::accounts, usage::quota};
+
+    let observed = accounts::Window {
+        used_percent: 25.0,
+        window_duration_mins: Some(300),
+        resets_at: Some(123),
+    };
+    let report = quota::Window::from_codex("primary", quota::Kind::Session, observed).unwrap();
+    assert_eq!(report.resets_at, Some(123_000));
+    assert_eq!(report.duration_minutes, Some(300));
+}
+
 #[cfg(feature = "skills")]
 #[test]
 fn skill_renderers_share_host_identity_and_scope_with_registration() {

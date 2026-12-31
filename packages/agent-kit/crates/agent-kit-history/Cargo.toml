@@ -1,0 +1,31 @@
+[package]
+name = "canonic-agent-kit-history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Native conversation history, discovery and Pi session continuity"
+
+[features]
+sessions = ["dep:canonic-agent-kit-sessions"]
+history-sqlite = ["dep:rusqlite"]
+history-zstd = ["dep:zstd"]
+
+[dependencies]
+canonic-agent-kit-claude = { workspace = true, features = ["relay"] }
+canonic-agent-kit-dispatch.workspace = true
+canonic-agent-kit-files.workspace = true
+canonic-agent-kit-protocol.workspace = true
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+getrandom.workspace = true
+rusqlite = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+zstd = { workspace = true, optional = true }
+
+[lints]
+workspace = true

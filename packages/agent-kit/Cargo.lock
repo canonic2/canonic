@@ -213,46 +213,103 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "canonic-agent-kit"
 version = "0.20.0"
 dependencies = [
- "anyhow",
  "base64",
- "canonic-agent-kit-core",
+ "canonic-agent-kit-acp",
+ "canonic-agent-kit-claude",
+ "canonic-agent-kit-codex",
+ "canonic-agent-kit-dispatch",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-history",
  "canonic-agent-kit-lint",
+ "canonic-agent-kit-mcp",
+ "canonic-agent-kit-opencode",
+ "canonic-agent-kit-plugins",
+ "canonic-agent-kit-registration",
+ "canonic-agent-kit-relay",
  "canonic-agent-kit-sessions",
  "canonic-agent-kit-skills",
+ "canonic-agent-kit-t3",
+ "canonic-agent-kit-usage",
+ "canonic-agent-kit-worktree",
  "canonic-mcp-kit",
- "canonic-tui-kit",
- "clap",
  "dirs",
  "futures-util",
  "getrandom 0.4.4",
- "html5gum",
  "image",
- "jsonc-parser",
+ "nix",
+ "percent-encoding",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml_edit",
+ "url",
+ "vt100",
+ "zstd",
+]
+
+[[package]]
+name = "canonic-agent-kit-acp"
+version = "0.20.0"
+dependencies = [
+ "base64",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-sessions",
+ "canonic-agent-kit-terminal",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "canonic-agent-kit-claude"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-dispatch",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-registration",
+ "canonic-agent-kit-sessions",
+ "canonic-agent-kit-usage",
+ "canonic-mcp-kit",
+ "getrandom 0.4.4",
  "memchr",
  "nix",
- "opencode-ai",
- "percent-encoding",
- "pty-process",
- "pulldown-cmark",
- "ring",
- "rquickjs",
- "rusqlite",
- "semver",
  "serde",
- "serde-saphyr",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.27",
- "time",
- "tokio",
- "toml_edit",
- "unicode-general-category",
- "unicode-normalization",
- "unicode-segmentation",
+]
+
+[[package]]
+name = "canonic-agent-kit-codex"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-context",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-sessions",
+ "canonic-agent-kit-usage",
+ "canonic-mcp-kit",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "sha2",
  "url",
- "vt100",
- "zstd",
+]
+
+[[package]]
+name = "canonic-agent-kit-context"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-protocol",
+ "serde",
 ]
 
 [[package]]
@@ -261,6 +318,61 @@ version = "0.20.0"
 dependencies = [
  "clap",
  "serde",
+]
+
+[[package]]
+name = "canonic-agent-kit-dispatch"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-acp",
+ "canonic-agent-kit-codex",
+ "canonic-agent-kit-context",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-sessions",
+ "canonic-agent-kit-worktree",
+ "getrandom 0.4.4",
+ "nix",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "unicode-general-category",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "canonic-agent-kit-files"
+version = "0.20.0"
+dependencies = [
+ "nix",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "toml_edit",
+]
+
+[[package]]
+name = "canonic-agent-kit-history"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-claude",
+ "canonic-agent-kit-dispatch",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-sessions",
+ "getrandom 0.4.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "zstd",
 ]
 
 [[package]]
@@ -277,6 +389,167 @@ dependencies = [
  "tempfile",
  "toml_edit",
  "unicode-normalization",
+]
+
+[[package]]
+name = "canonic-agent-kit-mcp"
+version = "0.20.0"
+dependencies = [
+ "base64",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-sessions",
+ "canonic-mcp-kit",
+ "getrandom 0.4.4",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "time",
+ "url",
+]
+
+[[package]]
+name = "canonic-agent-kit-opencode"
+version = "0.20.0"
+dependencies = [
+ "base64",
+ "canonic-agent-kit-acp",
+ "canonic-agent-kit-claude",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-mcp",
+ "canonic-agent-kit-opencode-client",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-registration",
+ "canonic-agent-kit-sessions",
+ "canonic-mcp-kit",
+ "jsonc-parser",
+ "opencode-ai",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "time",
+ "tokio",
+ "unicode-normalization",
+ "url",
+]
+
+[[package]]
+name = "canonic-agent-kit-opencode-client"
+version = "0.20.0"
+dependencies = [
+ "base64",
+ "canonic-agent-kit-dispatch",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-mcp",
+ "canonic-agent-kit-opencode-config",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-sessions",
+ "canonic-mcp-kit",
+ "getrandom 0.4.4",
+ "html5gum",
+ "image",
+ "percent-encoding",
+ "ring",
+ "rquickjs",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "time",
+ "tokio",
+ "unicode-general-category",
+ "url",
+]
+
+[[package]]
+name = "canonic-agent-kit-opencode-config"
+version = "0.20.0"
+dependencies = [
+ "base64",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-mcp",
+ "canonic-agent-kit-sessions",
+ "canonic-mcp-kit",
+ "percent-encoding",
+ "semver",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "url",
+]
+
+[[package]]
+name = "canonic-agent-kit-plugins"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-opencode-client",
+ "canonic-agent-kit-sessions",
+ "canonic-mcp-kit",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "canonic-agent-kit-protocol"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-core",
+ "canonic-agent-kit-terminal",
+ "canonic-mcp-kit",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "canonic-agent-kit-registration"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "canonic-agent-kit-core",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-terminal",
+ "canonic-tui-kit",
+ "clap",
+ "dirs",
+ "nix",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "toml_edit",
+]
+
+[[package]]
+name = "canonic-agent-kit-relay"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-acp",
+ "canonic-agent-kit-codex",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-registration",
+ "canonic-agent-kit-usage",
+ "canonic-mcp-kit",
+ "getrandom 0.4.4",
+ "nix",
+ "pty-process",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "toml_edit",
 ]
 
 [[package]]
@@ -303,6 +576,70 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.27",
  "unicode-normalization",
+]
+
+[[package]]
+name = "canonic-agent-kit-t3"
+version = "0.20.0"
+dependencies = [
+ "base64",
+ "canonic-agent-kit-acp",
+ "canonic-agent-kit-codex",
+ "canonic-agent-kit-dispatch",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-mcp",
+ "canonic-agent-kit-relay",
+ "canonic-agent-kit-sessions",
+ "canonic-agent-kit-terminal",
+ "canonic-agent-kit-usage",
+ "canonic-mcp-kit",
+ "getrandom 0.4.4",
+ "percent-encoding",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "unicode-general-category",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+]
+
+[[package]]
+name = "canonic-agent-kit-terminal"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-files",
+ "dirs",
+ "memchr",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "toml_edit",
+ "vt100",
+]
+
+[[package]]
+name = "canonic-agent-kit-usage"
+version = "0.20.0"
+dependencies = [
+ "canonic-agent-kit-registration",
+ "clap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "url",
+]
+
+[[package]]
+name = "canonic-agent-kit-worktree"
+version = "0.20.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

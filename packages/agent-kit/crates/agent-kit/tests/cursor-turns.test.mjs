@@ -1,8 +1,8 @@
 //! Contract checks for native operations that would otherwise run a model.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { open } from "../src/cursor/sdk.mjs"
-import { tasks } from "../src/cursor/tasks.mjs"
+import { open } from "../../agent-kit-plugins/src/cursor/sdk.mjs"
+import { tasks } from "../../agent-kit-plugins/src/cursor/tasks.mjs"
 
 async function local(overrides = {}) {
   const saved = { cwd: "/work", agentId: "a" }

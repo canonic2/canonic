@@ -3,7 +3,7 @@ import { once } from "node:events"
 import { test } from "node:test"
 import { connectClientMcp } from "@opencode/client/mcp"
 import WebSocket, { WebSocketServer } from "ws"
-import { attach, attachWithTicket } from "../../crates/agent-kit/src/opencode/api/mcp/client.mjs"
+import { attach, attachWithTicket } from "../../crates/agent-kit-opencode-client/src/opencode/api/mcp/client.mjs"
 
 const text = value => ({ content: [{ type: "text", text: value }] })
 

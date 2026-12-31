@@ -1,0 +1,16 @@
+[package]
+name = "canonic-agent-kit-context"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Portable conversation context, message selection and turn interruption"
+
+[dependencies]
+canonic-agent-kit-protocol.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

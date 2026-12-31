@@ -1,0 +1,29 @@
+[package]
+name = "canonic-agent-kit-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "SDK bridges and hosted JavaScript plugins"
+
+[features]
+sessions = [
+    "dep:canonic-agent-kit-sessions",
+    "dep:canonic-mcp-kit",
+    "dep:serde_json",
+    "dep:tempfile",
+    "canonic-agent-kit-opencode-client?/sessions",
+]
+opencode = ["dep:canonic-agent-kit-opencode-client", "canonic-agent-kit-opencode-client/relay"]
+
+[dependencies]
+canonic-agent-kit-opencode-client = { workspace = true, optional = true }
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-mcp-kit = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[lints]
+workspace = true

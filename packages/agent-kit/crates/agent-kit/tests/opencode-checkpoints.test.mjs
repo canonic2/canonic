@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { checkpoints } from "../src/opencode/sdk/checkpoints.mjs"
+import { checkpoints } from "../../agent-kit-opencode/src/opencode/sdk/checkpoints.mjs"
 
 const setup = {
   namespace: "host", build: "v1", maxBytes: 1024, maxBlobBytes: 8,

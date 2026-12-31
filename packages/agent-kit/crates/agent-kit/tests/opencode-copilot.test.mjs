@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { copilot } from "../src/opencode/sdk/copilot.mjs"
+import { copilot } from "../../agent-kit-opencode/src/opencode/sdk/copilot.mjs"
 
 function fixture(extra) {
   const calls = []

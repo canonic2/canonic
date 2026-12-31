@@ -1,0 +1,40 @@
+[package]
+name = "canonic-agent-kit-codex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Codex app-server operations, account and thread control"
+
+[features]
+relay = [
+    "dep:canonic-agent-kit-usage",
+    "dep:canonic-agent-kit-context",
+    "dep:canonic-agent-kit-files",
+    "dep:canonic-agent-kit-protocol",
+    "canonic-agent-kit-usage/relay",
+    "dep:canonic-mcp-kit",
+    "dep:getrandom",
+    "dep:sha2",
+]
+control = []
+sessions = ["dep:canonic-agent-kit-sessions"]
+codex-mcp = ["relay", "dep:url"]
+
+[dependencies]
+canonic-agent-kit-context = { workspace = true, optional = true }
+canonic-agent-kit-files = { workspace = true, optional = true }
+canonic-agent-kit-protocol = { workspace = true, optional = true }
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-agent-kit-usage = { workspace = true, optional = true }
+canonic-mcp-kit = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[lints]
+workspace = true

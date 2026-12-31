@@ -1,0 +1,31 @@
+[package]
+name = "canonic-agent-kit-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Native terminal observations, output and input encoding"
+
+[features]
+runtime = ["dep:vt100"]
+
+[dependencies]
+canonic-agent-kit-files.workspace = true
+dirs.workspace = true
+memchr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml_edit.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+vt100 = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

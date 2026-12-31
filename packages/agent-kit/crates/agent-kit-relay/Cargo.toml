@@ -1,0 +1,60 @@
+[package]
+name = "canonic-agent-kit-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Foreground relays, process supervision and connected control"
+
+[features]
+relay = [
+    "dep:canonic-agent-kit-codex",
+    "canonic-agent-kit-registration/relay",
+    "dep:canonic-agent-kit-acp",
+    "canonic-agent-kit-codex/relay",
+    "dep:canonic-agent-kit-protocol",
+    "dep:canonic-mcp-kit",
+    "dep:getrandom",
+]
+runtime = [
+    "relay",
+    "canonic-agent-kit-registration/runtime",
+    "nix/process",
+    "nix/signal",
+    "nix/poll",
+    "dep:pty-process",
+]
+control = [
+    "canonic-agent-kit-codex/control",
+    "nix/user",
+    "nix/process",
+    "nix/signal",
+    "nix/poll",
+    "dep:thiserror",
+    "dep:toml_edit",
+]
+
+[dependencies]
+canonic-agent-kit-acp = { workspace = true, optional = true }
+canonic-agent-kit-codex = { workspace = true, optional = true }
+canonic-agent-kit-protocol = { workspace = true, optional = true }
+canonic-agent-kit-registration = { workspace = true, features = ["terminal"] }
+canonic-agent-kit-usage.workspace = true
+canonic-mcp-kit = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror = { workspace = true, optional = true }
+toml_edit = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+pty-process = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

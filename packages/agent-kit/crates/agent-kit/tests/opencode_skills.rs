@@ -241,6 +241,13 @@ fn mcp_file_reads_require_a_reviewed_version_and_verify_bytes_and_identity() {
             id == view.versioned()
         });
         assert!(asked);
+        client.notify("notifications/resources/list_changed");
+        assert!(
+            view.read(&mut client, uri, &ctx, "build", |_| panic!(
+                "stale approval"
+            ))
+            .is_err()
+        );
         if valid {
             assert_eq!(result.unwrap(), text.as_bytes());
         } else {

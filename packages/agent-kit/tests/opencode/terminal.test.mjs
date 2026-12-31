@@ -3,7 +3,7 @@ import { EventEmitter, once } from "node:events"
 import { test } from "node:test"
 import * as codec from "@opencode/client/solid"
 import WebSocket, { WebSocketServer } from "ws"
-import { bind, bindLocal } from "../../crates/agent-kit/src/opencode/api/terminal/port.mjs"
+import { bind, bindLocal } from "../../crates/agent-kit-opencode-client/src/opencode/api/terminal/port.mjs"
 
 const size = { cols: 110, rows: 36 }
 const attached = { type: "attached", info: { size }, role: "controller", inputProtocol: 1 }

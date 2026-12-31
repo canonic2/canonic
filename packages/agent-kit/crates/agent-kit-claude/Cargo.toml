@@ -1,0 +1,47 @@
+[package]
+name = "canonic-agent-kit-claude"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Claude Code conversation, task and transcript adapters"
+
+[features]
+relay = [
+    "dep:canonic-agent-kit-dispatch",
+    "dep:canonic-agent-kit-files",
+    "dep:canonic-agent-kit-protocol",
+    "dep:canonic-mcp-kit",
+    "dep:getrandom",
+    "dep:sha2",
+    "dep:tempfile",
+]
+control = ["dep:canonic-agent-kit-usage", "dep:memchr", "nix/user"]
+sessions = ["dep:canonic-agent-kit-sessions"]
+
+[dependencies]
+canonic-agent-kit-dispatch = { workspace = true, optional = true }
+canonic-agent-kit-files = { workspace = true, optional = true }
+canonic-agent-kit-protocol = { workspace = true, optional = true }
+canonic-agent-kit-registration.workspace = true
+canonic-agent-kit-sessions = { workspace = true, optional = true }
+canonic-agent-kit-usage = { workspace = true, optional = true }
+canonic-mcp-kit = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+memchr = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

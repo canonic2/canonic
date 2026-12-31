@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { randomUUID } from "node:crypto"
-import { history, open as connect } from "../src/cursor/sdk.mjs"
+import { history, open as connect } from "../../agent-kit-plugins/src/cursor/sdk.mjs"
 
 const entry = process.env.AGENT_KIT_CURSOR_MODULES
 const test = entry ? run : run.skip

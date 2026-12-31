@@ -1,6 +1,6 @@
 // An isolated application server. The wire contract in the generated
 // client uses JSON Schema. This peer uses executable validators.
-import { registry } from "../../src/plugin/rpc.mjs"
+import { registry } from "../../../agent-kit-plugins/src/plugin/rpc.mjs"
 
 function schema(valid) {
   return { "~standard": { validate: value => valid(value) ? { value } : { issues: [{}] } } }

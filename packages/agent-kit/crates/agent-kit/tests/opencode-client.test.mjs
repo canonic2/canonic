@@ -21,7 +21,7 @@ assert.equal(metadata.name, "@opencode/client")
 assert.equal(metadata.version, "2.7.0")
 const exported = metadata.exports["."].import
 assert.ok(exported.startsWith("./") && !exported.includes(".."))
-const bridge = fileURLToPath(new URL("../src/opencode/sdk/bridge.mjs", import.meta.url))
+const bridge = fileURLToPath(new URL("../../agent-kit-opencode/src/opencode/sdk/bridge.mjs", import.meta.url))
 const fetch = fileURLToPath(new URL("./fixtures/opencode-fetch.mjs", import.meta.url))
 
 async function launch(t, proxy = false) {
@@ -61,7 +61,7 @@ async function launch(t, proxy = false) {
 }
 
 if (effect) test("a shared Effect scope owns plugins and aborts an idle stream", { timeout: 20000 }, async () => {
-  const { scoped } = await import("../src/opencode/sdk/effect.mjs")
+  const { scoped } = await import("../../agent-kit-opencode/src/opencode/sdk/effect.mjs")
   const { pathToFileURL } = await import("node:url")
   const sdk = await import(pathToFileURL(effect).href)
   const { Effect, Stream } = sdk
@@ -121,7 +121,7 @@ if (definition) test("the published RPC client calls a scoped plugin and selects
 })
 
 test("proxy bounds uploads, pending requests and unread response chunks", async () => {
-  const { transport } = await import("../src/opencode/sdk/http.mjs")
+  const { transport } = await import("../../agent-kit-opencode/src/opencode/sdk/http.mjs")
   const http = transport(1, 1024)
   const abort = new AbortController()
   const url = "https://example.invalid/files"

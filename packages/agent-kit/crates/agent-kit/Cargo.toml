@@ -7,83 +7,141 @@ publish.workspace = true
 license-file.workspace = true
 repository.workspace = true
 readme = "../../README.md"
-description = "Owned native agent registration and configuration editing"
+description = "Native agent setup, coding agent runtimes and model sessions"
 
 [features]
-full = ["native-mcp", "terminal", "control", "lint", "skills", "runtime", "sessions", "opencode", "history-zstd", "history-sqlite", "workflow-sqlite", "opencode-ai", "opencode-web", "opencode-execute", "opencode-images", "opencode-search", "opencode-projects", "codex-mcp", "t3-links", "t3-attachments", "t3-inbox", "mcp-webhooks"]
-t3-attachments = ["workflow-sqlite", "dep:url"]
-t3-inbox = ["relay", "dep:unicode-segmentation"]
-opencode-projects = ["opencode", "relay", "dep:ring", "dep:tokio"]
-opencode-search = ["opencode", "dep:rusqlite", "dep:time", "dep:unicode-normalization"]
-mcp-webhooks = ["relay", "dep:ring", "dep:time", "dep:url"]
-workflow-sqlite = ["relay", "dep:rusqlite"]
-t3-links = ["relay", "dep:url", "dep:percent-encoding", "dep:pulldown-cmark"]
-codex-mcp = ["relay", "dep:url"]
-opencode-execute = ["opencode", "relay", "dep:rquickjs", "dep:url"]
-opencode-web = ["opencode", "dep:html5gum", "dep:url"]
-opencode-images = ["opencode", "dep:image"]
-opencode-ai = ["opencode", "dep:opencode-ai", "dep:tokio"]
-history-sqlite = ["relay", "dep:rusqlite"]
-history-zstd = ["relay", "dep:zstd"]
-opencode = ["dep:jsonc-parser", "dep:base64", "dep:percent-encoding", "dep:semver", "dep:time", "dep:url", "serde_json/preserve_order"]
-runtime = ["relay", "nix/process", "nix/signal", "nix/poll", "dep:pty-process", "dep:vt100"]
-native-mcp = ["dep:anyhow", "nix/process", "nix/signal", "serde_json/preserve_order"]
-terminal = ["dep:memchr"]
-control = ["terminal", "nix/user", "nix/process", "nix/signal", "nix/poll"]
+full = [
+    "native-mcp",
+    "terminal",
+    "control",
+    "lint",
+    "skills",
+    "runtime",
+    "sessions",
+    "opencode",
+    "history-zstd",
+    "history-sqlite",
+    "workflow-sqlite",
+    "opencode-ai",
+    "opencode-web",
+    "opencode-execute",
+    "opencode-images",
+    "opencode-search",
+    "opencode-projects",
+    "codex-mcp",
+    "t3-links",
+    "t3-attachments",
+    "t3-inbox",
+    "mcp-webhooks",
+]
+native-mcp = ["canonic-agent-kit-registration/native-mcp"]
+terminal = ["canonic-agent-kit-registration/terminal"]
+control = [
+    "dep:canonic-agent-kit-claude",
+    "dep:canonic-agent-kit-codex",
+    "dep:canonic-agent-kit-relay",
+    "terminal",
+    "canonic-agent-kit-relay/control",
+    "canonic-agent-kit-claude/control",
+    "canonic-agent-kit-codex/control",
+]
 lint = ["dep:canonic-agent-kit-lint"]
 skills = ["dep:canonic-agent-kit-skills"]
-relay = ["terminal", "dep:base64", "dep:canonic-mcp-kit", "dep:getrandom", "dep:unicode-general-category", "dep:unicode-normalization"]
-sessions = ["dep:canonic-agent-kit-sessions", "dep:tokio"]
+sessions = [
+    "dep:canonic-agent-kit-sessions",
+    "canonic-agent-kit-acp?/sessions",
+    "canonic-agent-kit-claude?/sessions",
+    "canonic-agent-kit-codex?/sessions",
+    "canonic-agent-kit-dispatch?/sessions",
+    "canonic-agent-kit-history?/sessions",
+    "canonic-agent-kit-mcp?/sessions",
+    "canonic-agent-kit-opencode?/sessions",
+    "canonic-agent-kit-plugins?/sessions",
+    "canonic-agent-kit-t3?/sessions",
+]
+relay = [
+    "terminal",
+    "dep:canonic-agent-kit-acp",
+    "canonic-agent-kit-claude/relay",
+    "canonic-agent-kit-codex/relay",
+    "dep:canonic-agent-kit-dispatch",
+    "dep:canonic-agent-kit-history",
+    "dep:canonic-agent-kit-mcp",
+    "dep:canonic-agent-kit-plugins",
+    "canonic-agent-kit-registration/relay",
+    "canonic-agent-kit-relay/relay",
+    "dep:canonic-agent-kit-t3",
+    "canonic-agent-kit-usage/relay",
+    "dep:canonic-mcp-kit",
+    "canonic-agent-kit-opencode?/relay",
+]
+runtime = ["relay", "canonic-agent-kit-relay/runtime", "canonic-agent-kit-t3/runtime", "dep:vt100"]
+history-zstd = ["relay", "canonic-agent-kit-history/history-zstd", "dep:zstd"]
+history-sqlite = ["relay", "canonic-agent-kit-history/history-sqlite", "dep:rusqlite"]
+workflow-sqlite = [
+    "relay",
+    "canonic-agent-kit-dispatch/workflow-sqlite",
+    "canonic-agent-kit-t3/workflow-sqlite",
+    "dep:rusqlite",
+]
+t3-links = ["relay", "canonic-agent-kit-t3/t3-links", "canonic-agent-kit-usage/t3-links"]
+t3-attachments = ["workflow-sqlite", "canonic-agent-kit-t3/t3-attachments"]
+t3-inbox = ["relay", "canonic-agent-kit-t3/t3-inbox"]
+codex-mcp = ["relay", "canonic-agent-kit-codex/codex-mcp"]
+mcp-webhooks = ["relay", "canonic-agent-kit-mcp/mcp-webhooks"]
+opencode = ["dep:canonic-agent-kit-opencode", "canonic-agent-kit-plugins?/opencode"]
+opencode-execute = ["opencode", "relay", "canonic-agent-kit-opencode/opencode-execute"]
+opencode-web = ["opencode", "canonic-agent-kit-opencode/opencode-web"]
+opencode-projects = ["opencode", "relay", "canonic-agent-kit-opencode/opencode-projects"]
+opencode-search = ["opencode", "canonic-agent-kit-opencode/opencode-search"]
+opencode-images = ["opencode", "canonic-agent-kit-opencode/opencode-images", "dep:image"]
+opencode-ai = ["opencode", "canonic-agent-kit-opencode/opencode-ai"]
 
 [dependencies]
-anyhow = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
-canonic-agent-kit-core = { workspace = true, features = ["cli"] }
+canonic-agent-kit-acp = { workspace = true, optional = true }
+canonic-agent-kit-claude = { workspace = true, optional = true }
+canonic-agent-kit-codex = { workspace = true, optional = true }
+canonic-agent-kit-dispatch = { workspace = true, optional = true }
+canonic-agent-kit-files.workspace = true
+canonic-agent-kit-history = { workspace = true, optional = true }
 canonic-agent-kit-lint = { workspace = true, optional = true }
+canonic-agent-kit-mcp = { workspace = true, optional = true }
+canonic-agent-kit-opencode = { workspace = true, optional = true }
+canonic-agent-kit-plugins = { workspace = true, optional = true }
+canonic-agent-kit-registration.workspace = true
+canonic-agent-kit-relay = { workspace = true, optional = true }
 canonic-agent-kit-sessions = { workspace = true, optional = true }
 canonic-agent-kit-skills = { workspace = true, optional = true }
+canonic-agent-kit-t3 = { workspace = true, optional = true }
+canonic-agent-kit-usage.workspace = true
+canonic-agent-kit-worktree.workspace = true
 canonic-mcp-kit = { workspace = true, optional = true }
-canonic-tui-kit.workspace = true
-clap.workspace = true
-dirs.workspace = true
-getrandom = { workspace = true, optional = true }
-html5gum = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
-memchr = { workspace = true, optional = true }
-opencode-ai = { workspace = true, optional = true }
-percent-encoding = { workspace = true, optional = true }
-pulldown-cmark = { workspace = true, optional = true }
-ring = { workspace = true, optional = true }
-rquickjs = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
-semver = { workspace = true, optional = true }
-serde.workspace = true
-serde-saphyr.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-tempfile.workspace = true
-thiserror.workspace = true
-time = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["sync"], optional = true }
-toml_edit.workspace = true
-unicode-general-category = { workspace = true, optional = true }
-unicode-normalization = { workspace = true, optional = true }
-unicode-segmentation = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
-jsonc-parser = { workspace = true, optional = true }
-nix.workspace = true
-pty-process = { workspace = true, optional = true }
 vt100 = { workspace = true, optional = true }
+
+[dev-dependencies]
+base64.workspace = true
+dirs.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+toml_edit.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+nix.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-futures-util.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
 
 [[example]]
 name = "opencode_routes"

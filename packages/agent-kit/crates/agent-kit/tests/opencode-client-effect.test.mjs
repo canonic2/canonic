@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
-import { scoped } from "../src/opencode/sdk/effect.mjs"
+import { scoped } from "../../agent-kit-opencode/src/opencode/sdk/effect.mjs"
 import fetch from "./fixtures/opencode-fetch.mjs"
 
 test("Effect directly encodes session locations and omits the five binary methods", async t => {

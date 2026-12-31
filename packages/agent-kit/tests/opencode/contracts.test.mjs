@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { Schema } from "effect"
 import { HttpApi } from "effect/http-api"
 import { ClientApi } from "@opencode/protocol/client"
-import { contracts } from "../../crates/agent-kit/src/opencode/sdk/contracts.mjs"
+import { contracts } from "../../crates/agent-kit-opencode/src/opencode/sdk/contracts.mjs"
 
 const index = contracts({ HttpApi, Schema, api: ClientApi })
 const operations = JSON.parse(readFileSync(new URL("operations.json", import.meta.url), "utf8"))
