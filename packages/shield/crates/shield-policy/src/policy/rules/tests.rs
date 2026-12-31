@@ -4156,3 +4156,83 @@ fn diff_accepts_only_the_null_device_as_an_empty_input() {
         );
     }
 }
+
+#[test]
+fn session_temp_root_and_argument_path_opt_in_are_declared_and_bounded() {
+    let grammar = json!({"kind":"options","prefix":["test"],"flags":[],"values":["--config"],"operands":true});
+    let selection = json!({"path":{"within":{"root":"project"}},"kind":"file","accept":"verified_session_temp"});
+    let row = |selection: &Value| {
+        json!({"id":"yarn-test","decision":"allow","conditions":{"domain":"argv","executable":"yarn",
+            "arguments":{"kind":"any"}},"requirements":{"argument_paths":{"grammar":grammar,
+            "options":{"--config":selection}}},"on_unmet":{"decision":"ask"}})
+    };
+    let mut source = document(&[row(&selection)]).unwrap();
+    let caps = source["capabilities"].as_array().unwrap();
+    assert!(caps.contains(&json!("session-temp-root-v1")), "{caps:?}");
+    assert!(
+        !caps.contains(&json!("argument-path-git-file-v1")),
+        "{caps:?}"
+    );
+    assert!(!caps.contains(&json!("access-paths-v1")), "{caps:?}");
+    assert!(CustomRules::from_yaml(&source.to_string()).is_ok());
+    source["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|cap| cap != "session-temp-root-v1");
+    assert!(CustomRules::from_yaml(&source.to_string()).is_err());
+
+    // Standalone `root: session_temp` (including `exact`) requires `session-temp-root-v1` + `location-v1`, not `access-paths-v1`.
+    for direct in [
+        json!({"id":"session-config","decision":"allow",
+            "conditions":{"domain":"file","action":"read"},
+            "requirements":{"sources":{"all":{"within":{"root":"session_temp"}}}},
+            "on_unmet":{"decision":"ask"}}),
+        json!({"id":"session-exact-source","decision":"allow",
+            "conditions":{"domain":"file","action":"read"},
+            "requirements":{"sources":{"all":{"exact":{"root":"session_temp","path":"vitest.config.mjs"}}}},
+            "on_unmet":{"decision":"ask"}}),
+        json!({"id":"session-exact-cwd","decision":"allow",
+            "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["check"]},
+                "cwd":{"exact":{"root":"session_temp"}}}}),
+    ] {
+        let mut direct_doc = document(&[direct]).unwrap();
+        let direct_caps = direct_doc["capabilities"].as_array().unwrap();
+        assert!(
+            direct_caps.contains(&json!("session-temp-root-v1")),
+            "{direct_caps:?}"
+        );
+        assert!(
+            direct_caps.contains(&json!("location-v1")),
+            "{direct_caps:?}"
+        );
+        assert!(
+            !direct_caps.contains(&json!("access-paths-v1")),
+            "{direct_caps:?}"
+        );
+        assert!(CustomRules::from_yaml(&direct_doc.to_string()).is_ok());
+        direct_doc["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|cap| cap != "session-temp-root-v1");
+        assert!(CustomRules::from_yaml(&direct_doc.to_string()).is_err());
+    }
+    // `trust_execution` also accepts the narrower `session_temp` writable scope.
+    let trusted_session = json!({"id":"trusted-session-script","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"node","arguments":{"kind":"exact","values":["check.mjs"]},
+            "cwd":{"within":{"root":"session_temp"}}}});
+    assert!(document(&[trusted_session]).is_ok());
+
+    // `accept: verified_session_temp` requires bare `path.within: {root: project}`.
+    for invalid in [
+        json!({"path":{"within":{"root":"write"}},"accept":"verified_session_temp"}),
+        json!({"path":{"within":{"root":"project","path":"config"}},"accept":"verified_session_temp"}),
+        json!({"path":{"outside":{"root":"project"}},"accept":"verified_session_temp"}),
+        json!({"path":{"exact":{"root":"project"}},"accept":"verified_session_temp"}),
+        json!({"path":{"within":{"root":"project"}},"accept":"session_temp"}),
+    ] {
+        assert!(document(&[row(&invalid)]).is_err(), "{invalid}");
+    }
+    // `recursive: true` and `exclude` / `match` are allowed with `accept: verified_session_temp`.
+    let extended = json!({"path":{"within":{"root":"project"},"exclude":[{"root":"project","path":".shield"}],"match":{"glob":"*.mjs"}},"recursive":true,"accept":"verified_session_temp"});
+    assert!(document(&[row(&extended)]).is_ok());
+}

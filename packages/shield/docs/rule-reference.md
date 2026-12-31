@@ -174,8 +174,13 @@ Use a structured rule to include reviewed argument variants. The `exact_request`
 form binds the complete normalized input and context for a deliberate exception.
 
 Path predicates use `exact`, `within`, `outside`, or `reaches`. References use `project`,
-`absolute`, `read`, or `write` roots. Read/write roots require
-`access-paths-v1`. Each union holds the project, verified Hub worktrees and
+`absolute`, `read`, `write`, or `session_temp` roots. Read/write roots require
+`access-paths-v1`. `session_temp` requires `session-temp-root-v1` and matches
+only temporary folders Shield verifies belong to the requesting session, never
+shared system temporary directories or external `access_paths` write roots;
+when no verified session temporary root is observed (such as in offline
+previews), the check reports unavailable evidence instead of falling back to
+`write`. Each `read`/`write` union holds the project, verified Hub worktrees and
 applicable working folders, plus the declared grants. See
 [additional access paths](project-review.md#additional-access-paths).
 The four `access_paths` lists that add and exclude folders, `read`, `write`,
@@ -201,7 +206,9 @@ path operands without claiming a complete model of the tool's effects. An
 argument path selection for a Git directory option, such as `--git-dir`, can
 set `accept: verified_main_checkout` to resolve a worktree's Git file and check
 every repository folder it reads, accepting folders in a Hub workspace's
-verified main checkout; see
+verified main checkout. A `within: {root: project}` selection can set
+`accept: verified_session_temp` (requiring `session-temp-root-v1`) to also
+accept a resolved path inside a verified session-owned temporary folder; see
 [check paths in command arguments](policy-rules.md#check-paths-in-command-arguments).
 See [path restrictions and supported operations](policy-rules.md#restrict-paths)
 and [web rules](policy-rules.md#allow-searches-and-documentation-fetches).
@@ -667,6 +674,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `field-path-main-checkout-v1` | `accept: verified_main_checkout` on a `/project` field path. |
 | `argument-path-folder-v1` | `relative_to` on an argument path selection, naming the options that set its folder. |
 | `argument-path-git-file-v1` | `accept: verified_main_checkout` on an argument path selection that names a Git directory or worktree Git file. |
+| `session-temp-root-v1` | Path references using `root: session_temp`, or `argument_paths` selections using `accept: verified_session_temp`. |
 | `glob-v1`, `regex-v1` | Their respective text selectors. |
 | `location-v1` | Path references/predicates, cwd, file domains, or targets. |
 | `access-paths-v1` | `read` or `write` root unions. |

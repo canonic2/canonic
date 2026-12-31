@@ -1,7 +1,7 @@
 //! Source predicate admission, domain inventory and path-reference syntax.
 use super::{
-    Error, Mismatch, VERIFIED_MAIN_CHECKOUT, argument_rules, command_environment,
-    executable_blake3, selectors,
+    Error, Mismatch, VERIFIED_MAIN_CHECKOUT, VERIFIED_SESSION_TEMP, argument_rules,
+    command_environment, executable_blake3, selectors,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -437,15 +437,30 @@ fn argument_path(value: &Value) -> Result<(), Error> {
     if value.get("recursive").is_some_and(|v| !v.is_boolean()) {
         return Err(Error::Syntax);
     }
-    // A Git directory argument names one repository, not a tree to walk.
-    if value.get("accept").is_some_and(|accept| {
-        accept != VERIFIED_MAIN_CHECKOUT
-            || value["recursive"] == true
-            || value.get("kind").is_some()
-    }) {
-        return Err(Error::Contract(
-            "an argument path accepting a verified main checkout names one nonrecursive Git directory",
-        ));
+    if let Some(accept) = value.get("accept") {
+        match accept.as_str() {
+            // A Git directory argument names one repository, not a tree to walk.
+            Some(VERIFIED_MAIN_CHECKOUT) => {
+                if value["recursive"] == true || value.get("kind").is_some() {
+                    return Err(Error::Contract(
+                        "an argument path accepting a verified main checkout names one nonrecursive Git directory",
+                    ));
+                }
+            }
+            // Session-temp opt-in extends a bare project containment check.
+            Some(VERIFIED_SESSION_TEMP) => {
+                if value["path"]["within"]["root"] != "project"
+                    || value["path"]["within"].get("path").is_some()
+                {
+                    return Err(Error::Contract(
+                        "an argument path accepting verified_session_temp requires path.within with bare root: project",
+                    ));
+                }
+            }
+            _ => {
+                return Err(Error::Contract("unsupported argument path accept value"));
+            }
+        }
     }
     if value
         .get("kind")
@@ -510,7 +525,7 @@ fn reference(value: &Value) -> Result<(), Error> {
         selectors::literal(path, true)?;
     }
     match value["root"].as_str() {
-        Some("project" | "read" | "write")
+        Some("project" | "read" | "write" | "session_temp")
             if path.is_none_or(|s| {
                 !std::path::Path::new(s).is_absolute()
                     && !std::path::Path::new(s).components().any(|c| {

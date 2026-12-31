@@ -297,19 +297,7 @@ fn state_component(part: &std::ffi::OsStr) -> bool {
         .any(|name| native_name(part, std::ffi::OsStr::new(name)))
 }
 
-/// The index of a default authoring bundle's directory in `parts`: `.shield`,
-/// or `shield` directly under `.config`.
-fn bundle_index(parts: &[&std::ffi::OsStr]) -> Option<usize> {
-    parts.iter().enumerate().find_map(|(index, part)| {
-        if native_name(part, std::ffi::OsStr::new(".shield")) {
-            return Some(index);
-        }
-        (index > 0
-            && native_name(part, std::ffi::OsStr::new("shield"))
-            && native_name(parts[index - 1], std::ffi::OsStr::new(".config")))
-        .then_some(index)
-    })
-}
+use crate::layout::bundle_index;
 
 /// Whether `path` is one of the explicit selection's policy files, or within
 /// its bundle's pack cache.
@@ -355,7 +343,7 @@ pub(super) fn group(submitted: &str, cwd: &Path, guard: Guard<'_>) -> &'static s
     }
     if guard
         .working_files
-        .is_some_and(|scope| scope.write.contains(&path) || scope.skills.contains(&path))
+        .is_some_and(|scope| scope.roots(false).any(|root| *root == path))
     {
         return "working-root";
     }
@@ -1639,13 +1627,9 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
         return Protection::Blocked;
     }
     if matches!(access, Access::Write | Access::Restore)
-        && guard.working_files.is_some_and(|scope| {
-            scope
-                .write
-                .iter()
-                .chain(&scope.skills)
-                .any(|root| root == path)
-        })
+        && guard
+            .working_files
+            .is_some_and(|scope| scope.roots(false).any(|root| root == path))
     {
         return Protection::Blocked;
     }
@@ -1726,8 +1710,7 @@ fn agent_home_protection(path: &Path, guard: Guard<'_>, access: Access) -> Prote
     let writes = matches!(access, Access::Write | Access::Restore);
     if guard.working_files.is_some_and(|scope| {
         scope
-            .skills
-            .iter()
+            .creatable_roots()
             .any(|root| resolve_existing(root) == *root && path.starts_with(root))
             || !writes
                 && scope
@@ -2388,13 +2371,9 @@ pub(super) fn removal(path: &Path, root: &Path, guard: Guard<'_>) -> bool {
     };
     locked(&path)
         || user_state_root().is_some_and(|private| private.starts_with(&path))
-        || guard.working_files.is_some_and(|scope| {
-            scope
-                .write
-                .iter()
-                .chain(&scope.skills)
-                .any(|root| root.starts_with(&path))
-        })
+        || guard
+            .working_files
+            .is_some_and(|scope| scope.roots(false).any(|root| root.starts_with(&path)))
         || guard.working_files.is_some_and(|scope| {
             scope.protected.iter().any(|root| {
                 let root = resolve_existing(root);

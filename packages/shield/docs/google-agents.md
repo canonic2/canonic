@@ -253,7 +253,9 @@ Antigravity keeps each conversation's files in
 workspace, conversation ID, artifact directory and transcript layout, then lets
 the agent read its current conversation's folder. In the `scratch/` folder
 inside it, the agent can also create, edit and remove files, for example to
-prepare a commit message. Ordinary command and file policy still applies there.
+prepare a commit message. That verified `scratch/` folder also supplies the
+`session_temp` policy root (and satisfies `accept: verified_session_temp` on
+`argument_paths`). Ordinary command and file policy still applies there.
 The rest of the conversation folder stays read-only. Commands still run from the
 project or another approved folder, so they name scratch files by absolute path.
 

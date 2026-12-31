@@ -260,8 +260,13 @@ impl AgentAdapter for Antigravity {
         ];
         if let Some(config) = config {
             if let Some(root) = artifacts::root(host, project, &config) {
-                // The agent keeps its scratch files here; the host owns the rest.
-                candidates.push((root.clone(), "scratch"));
+                // The agent keeps its session scratch files here; the host owns the rest.
+                scope
+                    .session_temp
+                    .extend(super::working_files::skill_directories([(
+                        root.clone(),
+                        "scratch",
+                    )]));
                 scope.read.push(root);
             }
             scope.read.extend(tool_schemas(config.clone()));

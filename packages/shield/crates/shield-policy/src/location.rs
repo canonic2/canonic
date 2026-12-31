@@ -42,6 +42,7 @@ mod windows;
 pub use windows::entry as windows_entry_identity;
 mod read_access;
 pub use read_access::{ReadAccess, resolve_existing};
+mod session_temp;
 mod working_files;
 mod writers;
 pub use working_files::{FileChangeCause, FileSearch, StdinSource, WorkingFiles};
@@ -176,11 +177,12 @@ fn reported(path: &Path, cwd: &Path) -> Option<String> {
 }
 
 /// Whether a predicate's `match` selector accepts `path` relative to one of
-/// `roots` or, when given, relative to the verified main checkout `main`.
+/// `roots` or, when given, relative to an accepted root (such as a verified
+/// Hub main checkout or verified session temporary folder).
 fn path_matches(
     selector: &Value,
     roots: &[ReferenceRoot],
-    main: Option<&Path>,
+    accepted: Option<&Path>,
     path: &Path,
     patterns: &dyn Provider,
 ) -> Result<bool, Error> {
@@ -205,7 +207,7 @@ fn path_matches(
             return Ok(true);
         }
     }
-    match main.and_then(|main| path.strip_prefix(main).ok().and_then(normalized)) {
+    match accepted.and_then(|root| path.strip_prefix(root).ok().and_then(normalized)) {
         Some(relative) => selectors::matches(selector, &relative, patterns),
         None => Ok(false),
     }
@@ -936,16 +938,8 @@ impl Observer {
                 }
                 if let Some(scope) = &self.working_files {
                     for root in scope.roots(read) {
-                        let base = self.observed(root, true)?;
-                        let path = self.observed(&root.join(suffix), follow)?;
-                        let directory = scope.skills.contains(root)
-                            && self.present(&base) == Ok(false)
-                            || self.directory(&base)?;
-                        if base != *root || !directory || !path.starts_with(root) {
-                            self.unverified.set(true);
-                            return None;
-                        }
-                        roots.push(path.into());
+                        let creatable = scope.creatable_roots().any(|r| r == root);
+                        roots.push(self.working_root(root, suffix, follow, creatable)?);
                     }
                 }
                 let additional = self
@@ -981,6 +975,7 @@ impl Observer {
                 }
                 roots
             }
+            "session_temp" => self.verified_session_temp_roots(suffix, follow)?,
             _ => return None,
         };
         // Verify all configured roots before testing their union. An existing
@@ -1115,13 +1110,7 @@ impl Observer {
             .chain(request_files.cloned())
             .chain(crate::layout::explicit_policy_files())
         {
-            let Some(resolved) = self.observed(&excluded, true) else {
-                return Ok(Some("evidence_unavailable"));
-            };
-            if path.starts_with(&excluded) || path.starts_with(&resolved) {
-                return Ok(Some("location_excluded"));
-            }
-            match self.same_entry(&path, &resolved) {
+            match self.held_by(&path, &excluded, false) {
                 Ok(true) => return Ok(Some("location_excluded")),
                 Ok(false) => {}
                 Err(()) => return Ok(Some("evidence_unavailable")),
@@ -1174,7 +1163,7 @@ impl Observer {
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
         Ok(self
-            .check_path(predicate, target, patterns, None)?
+            .check_path(predicate, target, patterns, None, false)?
             .map(PathCheckFailure::code))
     }
 
@@ -1184,6 +1173,7 @@ impl Observer {
         target: &Target,
         patterns: &dyn Provider,
         git_dir_main: Option<&VerifiedMain>,
+        accept_session_temp: bool,
     ) -> Result<Option<PathCheckFailure>, Error> {
         use PathCheckFailure::{Mismatch, Unavailable};
         let Some(path) = self.observed(&target.path, target.follow) else {
@@ -1201,7 +1191,25 @@ impl Observer {
         ) else {
             return Ok(Some(Unavailable("roots_unverified")));
         };
-        let inside = roots.iter().any(|root| root.relative(&path).is_some())
+        let direct_inside = roots.iter().any(|root| root.relative(&path).is_some());
+        // Admission allows `accept: verified_session_temp` only on a bare
+        // `within: {root: project}` predicate.
+        let session_root = if accept_session_temp && !direct_inside {
+            match self.accepted_session_root(&path) {
+                Ok(root) => root,
+                Err(()) => return Ok(Some(Unavailable("roots_unverified"))),
+            }
+        } else {
+            None
+        };
+        let in_session_temp = session_root.is_some()
+            || direct_inside && reference["root"] == "session_temp" && kind != "reaches";
+        let excluded = in_session_temp
+            && match self.session_temp_protected(&path, target.recursive) {
+                Ok(excluded) => excluded,
+                Err(()) => return Ok(Some(Unavailable("exclusion_identity_unverified"))),
+            };
+        let inside = !excluded && (direct_inside || session_root.is_some())
             || (target.role == "gate-mcp-project"
                 && matches!(kind, "within" | "outside")
                 && reference["root"] == "read"
@@ -1216,7 +1224,7 @@ impl Observer {
                     && main.holds(&path)
             });
         let matched = match kind {
-            "exact" => roots.iter().any(|root| root.path == path),
+            "exact" => !excluded && roots.iter().any(|root| root.path == path),
             "within" => inside,
             "outside" => !inside,
             "reaches" => {
@@ -1229,22 +1237,50 @@ impl Observer {
             _ => false,
         };
         if !matched {
+            if excluded && matches!(kind, "within" | "exact") {
+                return Ok(Some(Mismatch("location_excluded")));
+            }
             if let Some(evidence) = self.location_evidence.borrow_mut().as_mut() {
                 *evidence = outside_evidence(target, &path, kind, reference, &roots, predicate);
             }
             return Ok(Some(Mismatch("location_outside")));
         }
+        if let Some(failure) = self.check_path_exclusions(&path, target, predicate) {
+            return Ok(Some(failure));
+        }
+        if let Some(selector) = predicate.get("match") {
+            // A repository folder accepted only through the verified main
+            // checkout matches relative to that checkout, as it would from a
+            // root. A folder an ordinary root holds keeps that root's match.
+            let extra = git_dir_main
+                .filter(|main| kind == "within" && main.holds(&path) && !direct_inside)
+                .map(|main| main.path.as_path())
+                .or(session_root.as_deref());
+            if !path_matches(selector, &roots, extra, &path, patterns)? {
+                return Ok(Some(Mismatch("predicate_mismatch")));
+            }
+        }
+        Ok(None)
+    }
+
+    fn check_path_exclusions(
+        &self,
+        path: &Path,
+        target: &Target,
+        predicate: &Value,
+    ) -> Option<PathCheckFailure> {
+        use PathCheckFailure::{Mismatch, Unavailable};
         for reference in predicate["exclude"].as_array().into_iter().flatten() {
-            let Some(exclusions) = self.reference(reference, target.follow, true, Some(&path))
+            let Some(exclusions) = self.reference(reference, target.follow, true, Some(path))
             else {
-                return Ok(Some(Unavailable("exclusions_unverified")));
+                return Some(Unavailable("exclusions_unverified"));
             };
             for ReferenceRoot { path: excluded, .. } in exclusions {
                 let reached = target.recursive
-                    && excluded.starts_with(&path)
+                    && excluded.starts_with(path)
                     && match target.descendants {
                         Descendants::All => true,
-                        Descendants::Visible => !excluded.strip_prefix(&path).is_ok_and(|relative| {
+                        Descendants::Visible => !excluded.strip_prefix(path).is_ok_and(|relative| {
                             relative.components().any(|part| matches!(part, Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")))
                         }),
                         // Only what exists now counts, also when an earlier
@@ -1253,35 +1289,20 @@ impl Observer {
                         // operation bringing in outside content is decided on its own.
                         Descendants::Present => match self.present(&excluded) {
                             Ok(present) => present,
-                            Err(()) => return Ok(Some(Unavailable("exclusions_unverified"))),
+                            Err(()) => return Some(Unavailable("exclusions_unverified")),
                         },
                     };
                 if path.starts_with(&excluded) || reached {
-                    return Ok(Some(Mismatch("location_excluded")));
+                    return Some(Mismatch("location_excluded"));
                 }
-                match self.same_entry(&path, &excluded) {
-                    Ok(true) => return Ok(Some(Mismatch("location_excluded"))),
-                    Err(()) => return Ok(Some(Unavailable("exclusion_identity_unverified"))),
+                match self.same_entry(path, &excluded) {
+                    Ok(true) => return Some(Mismatch("location_excluded")),
+                    Err(()) => return Some(Unavailable("exclusion_identity_unverified")),
                     Ok(false) => {}
                 }
             }
         }
-        if let Some(selector) = predicate.get("match") {
-            // A repository folder accepted only through the verified main
-            // checkout matches relative to that checkout, as it would from a
-            // root. A folder an ordinary root holds keeps that root's match.
-            let main = git_dir_main
-                .filter(|main| {
-                    kind == "within"
-                        && main.holds(&path)
-                        && !roots.iter().any(|root| root.relative(&path).is_some())
-                })
-                .map(|main| main.path.as_path());
-            if !path_matches(selector, &roots, main, &path, patterns)? {
-                return Ok(Some(Mismatch("predicate_mismatch")));
-            }
-        }
-        Ok(None)
+        None
     }
     fn present(&self, path: &Path) -> Result<bool, ()> {
         #[cfg(any(unix, windows))]
@@ -1602,9 +1623,21 @@ impl crate::policy::rules::resources::Resources for Observer {
             let Some(path) = path.to_str() else {
                 return Ok(Some("evidence_unavailable"));
             };
-            return self.argument_path(path, predicate, recursive, false, patterns);
+            let options = crate::policy::rules::resources::ArgumentPathOptions {
+                recursive,
+                ..Default::default()
+            };
+            return self.argument_path(path, predicate, options, patterns);
         }
-        self.argument_path(path, predicate, recursive, false, patterns)
+        self.argument_path(
+            path,
+            predicate,
+            crate::policy::rules::resources::ArgumentPathOptions {
+                recursive,
+                ..Default::default()
+            },
+            patterns,
+        )
     }
     fn predicate_evidence(&self, key: &str) -> Option<Value> {
         if key == "argument_paths" {
@@ -1699,7 +1732,7 @@ impl crate::policy::rules::resources::Resources for Observer {
         // The original predicate already observed these paths. Reuse its
         // request-local observations to identify which check failed.
         let unavailable = |selector: &Value, target: &Target| match self
-            .check_path(selector, target, patterns, None)
+            .check_path(selector, target, patterns, None, false)
             .ok()?
         {
             Some(PathCheckFailure::Unavailable(code)) => Some(code),
@@ -1733,21 +1766,20 @@ impl crate::policy::rules::resources::Resources for Observer {
         &self,
         path: &str,
         predicate: &Value,
-        recursive: bool,
-        existing_file: bool,
+        options: crate::policy::rules::resources::ArgumentPathOptions,
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
         if path.is_empty() || path == "-" || path.contains('\0') {
             return Ok(Some("evidence_unavailable"));
         }
         let written = self.known_written_files();
-        if existing_file && self.filesystem_unknown() && written.is_none() {
+        if options.existing_file && self.filesystem_unknown() && written.is_none() {
             return Ok(Some("evidence_unavailable"));
         }
         let Some(path) = self.observed(Path::new(path), true) else {
             return Ok(Some("evidence_unavailable"));
         };
-        if existing_file {
+        if options.existing_file {
             if !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
                 return Ok(Some("evidence_unavailable"));
             }
@@ -1758,18 +1790,22 @@ impl crate::policy::rules::resources::Resources for Observer {
                 return Ok(Some("evidence_unavailable"));
             }
         }
-        self.path(
-            predicate,
-            &Target {
-                action: "read",
-                role: "argument",
-                path,
-                recursive,
-                descendants: Descendants::All,
-                follow: true,
-            },
-            patterns,
-        )
+        Ok(self
+            .check_path(
+                predicate,
+                &Target {
+                    action: "read",
+                    role: "argument",
+                    path,
+                    recursive: options.recursive,
+                    descendants: Descendants::All,
+                    follow: true,
+                },
+                patterns,
+                None,
+                options.accept_session_temp,
+            )?
+            .map(PathCheckFailure::code))
     }
     fn git_dir_argument(
         &self,
@@ -1800,6 +1836,7 @@ impl crate::policy::rules::resources::Resources for Observer {
                 },
                 patterns,
                 main,
+                false,
             )
             .map(|failure| failure.map(PathCheckFailure::code))
         };
@@ -1867,7 +1904,12 @@ impl crate::policy::rules::resources::Resources for Observer {
         let Some(absolute) = absolute.to_str() else {
             return Ok(Some("evidence_unavailable"));
         };
-        self.argument_path(absolute, predicate, false, false, patterns)
+        self.argument_path(
+            absolute,
+            predicate,
+            crate::policy::rules::resources::ArgumentPathOptions::default(),
+            patterns,
+        )
     }
     fn executable(&self, reference: &Value) -> Option<&'static str> {
         Self::executable(self, reference)
@@ -2595,6 +2637,7 @@ mod tests {
 
     #[cfg(unix)]
     mod git_dir;
+    mod session_temp;
 
     /// A pattern provider for predicates that use no text selectors.
     struct NoPatterns;
@@ -2735,9 +2778,8 @@ mod tests {
                 .argument_path(
                     project.join(".shield").to_str().unwrap(),
                     &excluding,
-                    false,
-                    false,
-                    &patterns
+                    crate::policy::rules::resources::ArgumentPathOptions::default(),
+                    &patterns,
                 )
                 .unwrap(),
             Some("location_excluded")
@@ -2805,7 +2847,12 @@ mod tests {
         .with_access_paths(&paths);
         let build = serde_json::json!({"within":{"root":"project","path":"build"}});
         let decision = observer
-            .argument_path(target.to_str().unwrap(), &build, false, false, &NoPatterns)
+            .argument_path(
+                target.to_str().unwrap(),
+                &build,
+                crate::policy::rules::resources::ArgumentPathOptions::default(),
+                &NoPatterns,
+            )
             .unwrap();
         assert_ne!(
             decision, None,

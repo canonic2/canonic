@@ -32,6 +32,21 @@ pub const GROUPED_BUNDLE: &str = ".config/shield";
 /// The local files beside the selected shared configuration.
 pub const LOCAL_FILES: [&str; 3] = ["config.local.yml", "rules.local.yml", "shield.local.lock"];
 
+/// The index of a default authoring bundle's directory in `parts`: `.shield`,
+/// or `shield` directly under `.config`.
+#[must_use]
+pub fn bundle_index(parts: &[&std::ffi::OsStr]) -> Option<usize> {
+    parts.iter().enumerate().find_map(|(index, part)| {
+        if crate::location::native_name(part, std::ffi::OsStr::new(SHIELD)) {
+            return Some(index);
+        }
+        (index > 0
+            && crate::location::native_name(part, std::ffi::OsStr::new("shield"))
+            && crate::location::native_name(parts[index - 1], std::ffi::OsStr::new(".config")))
+        .then_some(index)
+    })
+}
+
 /// Where the selected shared configuration came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {

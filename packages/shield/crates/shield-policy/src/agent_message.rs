@@ -322,6 +322,7 @@ pub fn location_failure(explanation: &Value) -> Option<String> {
         Some("project") => "the rule's `project` root",
         Some("read") => "the rule's `read` roots",
         Some("write") => "the rule's `write` roots",
+        Some("session_temp") => "the rule's verified session temporary folder",
         Some("absolute") => "the rule's configured absolute path",
         _ => {
             return Some(format!(
@@ -1171,6 +1172,24 @@ mod tests {
         for omitted in ["private", "forged", "/acme/docs"] {
             assert!(!message.contains(omitted), "{message}");
         }
+        explanation["requirement_checks"][0]["evidence"]["location"] = json!({"path":"/tmp/other.mjs","relation":"within","root":"session_temp",
+            "roots":["/acme/scratch"]});
+        let session_message = location_failure(&explanation).unwrap();
+        assert!(
+            session_message.contains("`/acme/scratch`"),
+            "{session_message}"
+        );
+        assert!(
+            !session_message.contains("access_paths"),
+            "{session_message}"
+        );
+        explanation["requirement_checks"][0]["evidence"]["location"] = json!({"path":"/tmp/other.mjs","relation":"within","root":"session_temp",
+            "roots":null});
+        let session_fallback = location_failure(&explanation).unwrap();
+        assert!(
+            session_fallback.contains("verified session temporary folder"),
+            "{session_fallback}"
+        );
         explanation["requirement_checks"]
             .as_array_mut()
             .unwrap()

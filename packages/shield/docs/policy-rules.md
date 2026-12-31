@@ -552,6 +552,38 @@ argument_paths:
       accept: verified_main_checkout
 ```
 
+When a command option may point to a file either in the project or in a
+temporary folder Shield verifies belongs to the requesting session (such as an
+executable test configuration passed to `--config`), set
+`accept: verified_session_temp` on a bare `within: {root: project}` selection.
+This requires `session-temp-root-v1` and works with `kind: file`, `exclude`,
+and `match`. Antigravity's verified conversation `scratch/` folder currently
+supplies this root (see
+[session files and MCP tool schemas](google-agents.md#session-files-and-mcp-tool-schemas));
+other agents currently supply none, so the selection accepts only project paths
+there. Shared temporary folders (`/tmp`, `/var/tmp`), external
+`access_paths.write` roots, symlinks resolving outside the verified scope, and
+protected paths still fail the check. When no session temporary observation is
+available (such as in offline previews), project files still pass while paths
+outside the project fail cleanly instead of falling back to `write`. Any path
+predicate can also target verified session temporary folders directly with
+`{root: session_temp}`.
+
+```yaml
+argument_paths:
+  grammar:
+    kind: options
+    prefix: [test]
+    flags: []
+    values: [--config]
+    operands: true
+  options:
+    --config:
+      path: {within: {root: project}}
+      kind: file
+      accept: verified_session_temp
+```
+
 For GNU Make, Shield also checks directory changes in command-line order. Each
 relative `-C` or `--directory` value resolves from the previous directory. Shield
 checks other selected paths, such as `-f` makefiles and `-I` include directories,
