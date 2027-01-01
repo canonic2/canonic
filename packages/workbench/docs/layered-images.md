@@ -12,7 +12,9 @@ One file can also hold
 each of its sizes. When it has to travel with its photos and fonts, keep it as
 [a folder or one archive file](#keep-it-in-a-folder-or-send-it-as-one-file).
 Workbench can [change its layers](#change-layers) for you, and
-[undo](#undo-redo-and-compare-versions) what it changed.
+[undo](#undo-redo-and-compare-versions) what it changed. A layered image can
+also list [the files it ships](#export-the-files-a-layered-image-ships), so
+one command writes them all.
 
 ## Draw your first cover
 
@@ -247,6 +249,7 @@ A file that says `"version": 2` at its top can also use these:
 | `origin` | The point the layer rotates, skews and flips about: one of the `anchor` names, or `[across, down]` as shares of its box, so `[0, 0]` is its top left corner and `[1, 1]` its bottom right. It changes nothing on a layer that does none of the three | `center` |
 | `name` | What you call the layer, up to 200 characters. The `id` stays its address | none |
 | `locked` | `true` marks a layer that should stay as it is. It draws like any layer, and [`image layer edit`](#locked-layers) refuses to change it until it is unlocked | `false` |
+| `export` | The files [`image export`](#export-the-files-a-layered-image-ships) writes of this layer alone. It changes nothing about how the layer draws | none |
 
 A layer is scaled first, from its anchor, then flipped, skewed and rotated
 about its origin. This layer is a parallelogram that leans to the right, twice
@@ -450,7 +453,8 @@ artboards, in place of one `canvas` and its `layers`:
   optional `name` and its `artboards`.
 - An **artboard** is a canvas of its own: an `id`, an optional `name`, a
   `width`, a `height`, an optional `colour` and its `layers`, bottom to top.
-  Its layers count `x` and `y` from its top left corner.
+  Its layers count `x` and `y` from its top left corner. It can also list
+  the files it is [exported](#export-the-files-a-layered-image-ships) as.
 - Every page, artboard and layer in the file has an `id` no other has, so
   one id always means one thing. A page's and an artboard's `id` and `name`
   are at most 200 characters each.
@@ -538,6 +542,175 @@ letters, which macOS and Windows take for one file name.
 The result lists the boxes of the first 16 layers, each with its `name` when
 it has one. Name others with `--layers title,badge-text`, or
 [list every layer](#list-an-artboards-layers).
+
+## Export the files a layered image ships
+
+`image compose` draws what one command asks for. When a layered image is the
+source of files you ship, such as an icon at three sizes or a cover in every
+format a site needs, write those files into the layered image itself as
+**export settings**. `image export` then writes all of them in one go, and
+anyone who runs it gets the same files.
+
+A file with export settings says `"version": 2`. An artboard and a layer
+each take `export`, a list with one entry for each file:
+
+```json
+{
+  "version": 2,
+  "pages": [
+    {
+      "id": "brand",
+      "artboards": [
+        {
+          "id": "icons",
+          "width": 96,
+          "height": 48,
+          "layers": [
+            {
+              "id": "logo",
+              "x": 8,
+              "y": 8,
+              "shape": { "ellipse": { "width": 32, "height": 32 }, "colour": "#1b3a6b" },
+              "export": [
+                { "format": "png" },
+                { "format": "png", "scale": 2 },
+                { "format": "webp", "width": 256, "quality": 90 }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Save it as `brand.design.json`, then write the files:
+
+```sh
+workbench image export brand.design.json --out public/brand/
+```
+
+Workbench writes `logo.png` (32 × 32), `logo@2x.png` (64 × 64) and
+`logo-256w.webp` (256 × 256) into `public/brand/`, creating the folder when
+it is missing, and lists each file with its size.
+
+### What a setting says
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `format` | `png`, `jpeg`, `webp`, `avif`, `gif`, `ico`, `tiff` or `bmp` | required |
+| `scale` | The file's pixels for each pixel of the artboard, from 1/64 to 64 | `1` |
+| `width`, `height` | One side of the file in pixels, from 1 to 16,384; the other side keeps the shape | none |
+| `name` | The file's name, in place of the layer's or artboard's id | the id |
+| `suffix` | What follows the name | `@2x` for a scale other than 1, `-640w` for a width, `-480h` for a height |
+| `quality` | 0 to 100, for JPEG, lossy WebP and AVIF | 85, 80 and 70 |
+| `lossless` | `true` writes WebP without loss | `false` |
+| `colours` | A PNG palette of 2 to 256 colours, for a smaller file | full colour |
+| `effort` | 0 to 6, for PNG and AVIF: more effort, smaller file, more time | the format's own |
+| `background` | The colour behind transparency in a JPEG | `#ffffff` |
+
+A setting gives `scale`, `width` or `height`, never two of them. Layers are
+drawn at the file's size, so a `scale` of 4 is as sharp as the shapes are,
+not an enlarged picture.
+
+A `name` and a `suffix` are plain text for a file name: no `/` or `\`, and
+none of `: * ? " < > |`, so the same file can be written on macOS, Linux and
+Windows. The format gives the extension.
+
+### What each file shows
+
+- **An artboard's setting** writes the whole artboard, with its colour, as
+  `image compose` draws it.
+- **A layer's setting** writes that layer alone on a transparent ground,
+  cut to what it draws: a 32 × 32 logo gives a 32 × 32 file at a scale of 1,
+  wherever it sits on its artboard. A `stroke` counts, since half of the
+  line lies outside the shape: the same logo with a line 4 wide around it
+  gives a 36 × 36 file. The layer keeps its own clip, opacity
+  and transforms and those of its groups. A group is written with
+  everything in it.
+- A **hidden** layer with settings is still written. That is how you keep
+  the states of an icon in one file and ship each of them.
+
+Only the part of a layer that lies on its artboard is written. A layer that
+lies wholly off its artboard has nothing to write: the export stops with an
+error that names the layer, and writes no file. Move the layer onto the
+artboard or take its settings off.
+
+### How the files are named
+
+A layer's file is named after its `id` and an artboard's after its own. A
+file written as one `canvas` has no artboard id, so its canvas is named
+after the file: `night-drive.png` for `night-drive.design.json`. A setting's
+`name` replaces that, and its suffix follows.
+
+An id goes into a name as it is when it has only letters, digits, `-`, `_`
+and `.`; any other character is written as `~` and its code in hexadecimal,
+as when [saving a picture](#save-the-picture).
+
+Two settings that would write the same file are an error that names both,
+before anything is written. That happens when two layers share a `name`, or
+when names differ only by capital letters. Give one of them a `name` or a
+`suffix` of its own.
+
+Windows keeps a few names for its devices and cannot hold a file called by
+one: `con`, `prn`, `aux`, `nul`, and `com` or `lpt` followed by one digit,
+in capitals or not, whatever comes after the first dot. An export that would
+write such a file, `aux.png` for a layer with the id `aux`, is an error on
+every system, so the files can be checked out everywhere. Give that setting
+a `name` or a `suffix`: `aux@2x.png` and `aux-icon.png` are fine.
+
+### Write some of the files, or see them first
+
+```sh
+# Only one artboard's files, its layers' included
+workbench image export brand.design.json --out public/brand/ --artboard icons
+
+# Only these layers' files, and those of the layers inside them
+workbench image export brand.design.json --out public/brand/ --layer logo --layer wordmark
+
+# List the files without writing or drawing any
+workbench image export brand.design.json --out public/brand/ --dry-run
+```
+
+`--dry-run` lists each file with the layer or artboard and the setting that
+writes it. It also tells you about a clash of names, and about files that
+are already there. It does not draw, so it gives no sizes. Without `--out`
+it lists the names alone.
+
+Files that exist are kept unless you add `--replace`. An export draws every
+file before it puts any in the folder: when a file cannot be drawn, or the
+command is stopped or runs out of time while drawing, the folder is left as
+it was. Putting the files in place is the last step. If that fails part of
+the way, for example because the disk fills, the error lists the files that
+were written and those that were not. Files from an earlier export that the
+layered image no longer names are not removed.
+
+Agents use the `image_export` tool with `file`, `out`, `artboard`, `layers`,
+`dryRun`, `replace` and `ifRevision`. `ifRevision` takes the `revision` an
+earlier result gave and refuses to export a file that changed since, with
+`document_changed`. The result lists the first 100 files and says how many
+there are; one call writes up to 1,000.
+
+A layered image without export settings is not an error: the result has no
+files and a note that says how to add a setting.
+
+### Add a setting with a command
+
+[`image layer edit`](#change-layers) sets a layer's `export` like any other
+property. It replaces the layer's whole list, and `null` takes it off:
+
+```sh
+workbench image layer edit brand.design.json --operations '[
+  {"set": {"layer": "logo", "properties": {"export": [
+    {"format": "png"},
+    {"format": "png", "scale": 3}
+  ]}}}
+]'
+```
+
+An artboard's `export` is written in the file, beside its `width` and
+`height`. A file with one `canvas` writes it inside `canvas`.
 
 ## Find and look at layers
 
@@ -699,7 +872,8 @@ workbench image compose covers/night-drive.json --layer title --scale 2 --out re
 - `--layer` draws one layer alone, over nothing, where it lies on the
   artboard. A group is drawn with its layers, and a hidden layer is shown.
   The layer keeps its own clip and opacity and those of the groups it is in.
-  The picture is the part of the artboard the layer covers. A layer that
+  The picture is the part of the artboard the layer covers, to the edge of
+  its shapes and of any line around them. A layer that
   covers nothing there, such as an empty group or a layer that lies wholly
   off the artboard, is refused. In a folder its
   file adds `+` and the layer's id: `review/night-drive+title.png` here, or
@@ -1395,6 +1569,11 @@ and `distribute` up to 64 layers each. A file's
 [history](#what-the-history-keeps-and-where) keeps up to 100 versions and
 128 MiB.
 
+An artboard or a layer has up to 16
+[export settings](#export-the-files-a-layered-image-ships). One export
+writes up to 1,000 files and takes up to 64 layers to narrow it; a file with
+more settings than that is exported an artboard or a few layers at a time.
+
 An archive holds at most 4,096 files, each at most 64 MiB, and 1 GiB
 together. Workbench reads ZIP archives whose files are stored or deflated,
 and says what it found for one it does not read, such as an encrypted
@@ -1409,7 +1588,7 @@ number: `"1"`, `1.5` and `null` are errors.
 | Version | What it adds |
 | --- | --- |
 | 1 | One `canvas` with its `layers`: images, colours, text, shapes, groups and clips |
-| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, and room for more layers |
+| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, and room for more layers |
 
 Write the lowest version that covers what the file uses. A version 2 field
 in a file that says version 1, or says none, is an error that names the field
