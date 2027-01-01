@@ -208,27 +208,34 @@ fn agy_copilot_and_opencode_start_detached_and_mcp_terminals() {
         (
             "gemini",
             "gemini",
-            "gemini-2.5-pro",
+            Some("gemini-2.5-pro"),
             "--prompt-interactive=",
         ),
-        ("agy", "agy", "gemini-4-neon-high", "--prompt-interactive="),
+        (
+            "agy",
+            "agy",
+            Some("gemini-4-neon-high"),
+            "--prompt-interactive=",
+        ),
         (
             "copilot-cli",
             "copilot",
-            "claude-sonnet-5.5",
+            Some("claude-sonnet-5.5"),
             "--interactive=",
         ),
-        (
-            "opencode",
-            "opencode",
-            "github-copilot/claude-haiku-4.5",
-            "--prompt=",
-        ),
+        // OpenCode 2 has no model flag, so its model is chosen in the terminal.
+        ("opencode", "opencode", None, "--prompt="),
     ] {
-        let started = client.call(
-            "agent_start",
-            json!({"kind": kind, "model": model, "prompt": "Check adapter"}),
-        );
+        let mut request = json!({"kind": kind, "prompt": "Check adapter"});
+        let mut detached_start = vec![kind, "--prompt", "Detached check"];
+        if let Some(model) = model {
+            request["model"] = json!(model);
+            detached_start.extend(["--model", model]);
+        } else {
+            let refused = client.call("agent_start", json!({"kind":kind, "model":"acme/large"}));
+            assert_eq!(refused["error"]["code"], "agent_capability", "{refused}");
+        }
+        let started = client.call("agent_start", request);
         assert_eq!(
             started["data"]["outcome"], "terminal_started",
             "{kind}: {started}"
@@ -237,15 +244,13 @@ fn agy_copilot_and_opencode_start_detached_and_mcp_terminals() {
         let execution = started["data"]["execution"].as_str().unwrap();
         await_agent_terminal_page(&mut client, execution, |page| {
             terminal_output_contains(page, &format!("program: {binary}"))
-                && terminal_output_contains(page, &format!("argument: --model={model}"))
+                && model.is_none_or(|model| {
+                    terminal_output_contains(page, &format!("argument: --model={model}"))
+                })
                 && terminal_output_contains(page, &format!("argument: {prompt_flag}Check adapter"))
         });
 
-        let detached = cli_agent_start(
-            &runtime,
-            &path,
-            &[kind, "--model", model, "--prompt", "Detached check"],
-        );
+        let detached = cli_agent_start(&runtime, &path, &detached_start);
         assert_eq!(
             detached["data"]["outcome"], "terminal_started",
             "{kind}: {detached}"
@@ -504,6 +509,56 @@ fn agent_list_reports_live_agent_terminals_to_every_caller_until_they_end() {
     }
     assert!(client.close().success());
     runtime.wait(|status| status["state"] == "stopped");
+}
+
+/// A batch stops the terminals its connection started, as single calls do.
+/// Another connection's terminal keeps running and keeps its stop action.
+#[test]
+fn agent_stop_batch_ends_only_the_terminals_its_connection_started() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let env = [("PATH", path.as_str())];
+    let connect = || Client::start_with_env(&runtime.manager.root, &runtime.manager.checkout, &env);
+    let start = |client: &mut Client, kind: &str| {
+        let reply = client.call("agent_start", json!({"kind":kind}));
+        assert_eq!(reply["data"]["outcome"], "terminal_started", "{reply}");
+        reply["data"]["execution"].as_str().unwrap().to_owned()
+    };
+    let mut client = connect();
+    let mut other = connect();
+    let first = start(&mut client, "claude");
+    let foreign = start(&mut other, "codex");
+    let last = start(&mut client, "codex");
+
+    let stopped = client.call("agent_stop", json!({"agents":[first, foreign, last]}));
+    let data = &stopped["data"];
+    assert_eq!(data["total"], 3, "{stopped}");
+    assert_eq!(data["succeeded"], 2, "{stopped}");
+    assert_eq!(data["failed"], 1, "{stopped}");
+    for (index, execution) in [(0, &first), (2, &last)] {
+        let result = &data["results"][index];
+        assert_eq!(result["item"], execution.as_str(), "{stopped}");
+        assert_eq!(result["ok"], true, "{stopped}");
+    }
+    let kept = &data["results"][1];
+    assert_eq!(kept["item"], foreign.as_str(), "{stopped}");
+    assert_eq!(kept["error"]["code"], "agent_terminal_stop", "{stopped}");
+    let action = &kept["error"]["context"]["stop_tool"];
+    assert_eq!(action["tool"], "process_stop", "{stopped}");
+    runtime.wait(|status| {
+        status["commands"]["active"]
+            .as_array()
+            .is_some_and(|active| {
+                active.len() == 1 && active[0]["execution_id"] == foreign.as_str()
+            })
+    });
+
+    // The returned action stops what the batch left running.
+    let ended = client.call("process_stop", action["arguments"].clone());
+    assert_eq!(ended["ok"], true, "{ended}");
+    runtime.wait(|status| status["state"] == "stopped");
+    assert!(client.close().success());
+    assert!(other.close().success());
 }
 
 fn inspect_and_stop_agent_terminal(runtime: &Runtime, other: &mut Client, execution: &str) {

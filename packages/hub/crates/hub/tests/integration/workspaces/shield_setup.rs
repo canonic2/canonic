@@ -7,12 +7,14 @@ use super::*;
 /// `shield.log` beside the project, and `--json status` reports a repair
 /// until `--json ... setup` has run in the folder. A `shield-refuse` file
 /// beside the project makes setup refuse as Shield does under `--json` when a
-/// person must review its changes.
+/// person must review its changes. A `shield-slow` file there makes one status
+/// outlast the limit Hub gives a status it only reports.
 fn fixture_tools(project: &Path) -> (std::ffi::OsString, PathBuf) {
     let tools = project.with_file_name("tools");
     fs::create_dir(&tools).unwrap();
     let log = project.with_file_name("shield.log");
     let refuse = project.with_file_name("shield-refuse");
+    let slow = project.with_file_name("shield-slow");
     let shield = format!(
         r#"#!/bin/sh
 echo "shield $* in $PWD" >> '{log}'
@@ -33,6 +35,7 @@ case "$*" in
     touch .shield-fixture-ready
     echo '{{"schema_version":1,"enforcement":"enabled"}}' ;;
   "--json status")
+    if [ -f '{slow}' ]; then rm '{slow}'; sleep 6; fi
     if [ -f .shield-fixture-ready ]; then repair=false hooks=configured; else repair=true hooks=needs_attention; fi
     echo "{{\"schema_version\":1,\"enforcement\":\"enabled\",\"repair_needed\":$repair,\"policy_files\":{{\"digest\":\"sha256:acme\"}},\"enforcement_evidence\":{{\"published_hooks\":\"$hooks\"}}}}" ;;
   *) exit 2 ;;
@@ -40,6 +43,7 @@ esac
 "#,
         log = log.display(),
         refuse = refuse.display(),
+        slow = slow.display(),
     );
     fs::write(tools.join("shield"), shield).unwrap();
     fs::set_permissions(tools.join("shield"), fs::Permissions::from_mode(0o700)).unwrap();
@@ -521,10 +525,14 @@ fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is
     let shown = client.call("workspace_show", json!({"workspace":"shielded"}));
     assert_eq!(shown["data"]["shield"]["status"], "configured", "{shown}");
 
+    // Shield compiles a changed policy before it answers. The launch waits.
+    let slow = project.with_file_name("shield-slow");
+    fs::write(&slow, "").unwrap();
     let started = client.call(
         "agent_start",
         json!({"kind":"claude","workspace":"shielded"}),
     );
+    assert!(!slow.exists(), "the launch asked for no Shield status");
     assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
     assert_eq!(started["data"]["permission_mode"], "auto", "{started}");
     let deadline = Instant::now() + Duration::from_secs(10);

@@ -107,7 +107,6 @@ fn terminal_commands_never_contain_prompts_and_refuse_generic_models() {
         ("gemini", "gemini", "gemini-2.5-pro"),
         ("agy", "agy", "gemini-4-neon-high"),
         ("copilot-cli", "copilot", "claude-sonnet-5.5"),
-        ("opencode", "opencode", "github-copilot/claude-haiku-4.5"),
     ] {
         let command =
             terminal_command(kind, "acme#api", root, checkout, None, Some(model)).unwrap();
@@ -116,11 +115,15 @@ fn terminal_commands_never_contain_prompts_and_refuse_generic_models() {
             "{kind}: {command}"
         );
     }
-    assert_eq!(
-        terminal_command("qwen", "acme#api", root, checkout, None, Some("x"))
-            .unwrap_err()
-            .code,
-        "agent_capability"
+    // OpenCode 2's interactive command has no model flag either.
+    for kind in ["qwen", "opencode"] {
+        let refused = terminal_command(kind, "acme#api", root, checkout, None, Some("x"));
+        assert_eq!(refused.unwrap_err().code, "agent_capability", "{kind}");
+    }
+    assert!(
+        terminal_command("opencode", "acme#api", root, checkout, None, None)
+            .unwrap()
+            .ends_with("-- opencode")
     );
     assert!(
         terminal_command("qwen", "acme#api", root, checkout, None, None)
@@ -311,7 +314,6 @@ fn local_terminal_invocations_use_catalog_executables_and_interactive_prompts() 
         assert_eq!(empty.pending_prompt, None, "{kind}");
         assert!(empty.argv.len() <= 2, "{kind}: {:?}", empty.argv);
     }
-    // First-class adapters all support model flags and detached terminals.
     for (kind, expected_argv) in [
         (
             "gemini",
@@ -319,10 +321,6 @@ fn local_terminal_invocations_use_catalog_executables_and_interactive_prompts() 
         ),
         ("agy", vec!["agy", "--model=gemini-4-neon-high"]),
         ("copilot-cli", vec!["copilot", "--model=claude-sonnet-5.5"]),
-        (
-            "opencode",
-            vec!["opencode", "--model=github-copilot/claude-haiku-4.5"],
-        ),
     ] {
         let model = expected_argv
             .last()
@@ -344,12 +342,14 @@ fn local_terminal_invocations_use_catalog_executables_and_interactive_prompts() 
     }
     let selected = terminal_invocation("kiro", Some("example-model"), None).unwrap();
     assert_eq!(selected.argv, ["kiro-cli", "chat", "--model=example-model"]);
-    assert_eq!(
-        terminal_invocation("amp", Some("example-model"), None)
-            .err()
+    for kind in ["amp", "opencode"] {
+        let refused = terminal_invocation(kind, Some("example-model"), None);
+        assert_eq!(refused.err().unwrap().code, "agent_capability", "{kind}");
+    }
+    assert!(
+        super::adapter("opencode")
             .unwrap()
-            .code,
-        "agent_capability"
+            .supports_detached_terminal()
     );
 }
 

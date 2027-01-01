@@ -160,6 +160,10 @@ impl AgentAdapter {
             );
         }
         if let Some(model) = model {
+            // Refuse a model the agent's interactive command can't take.
+            let id = provider.id();
+            canonic_agent_kit::terminal::terminal_invocation(id, Some(model), None, usize::MAX)
+                .map_err(|error| Error::new(error.code, error.message))?;
             command.push_str(" --model ");
             command.push_str(&shell(model));
         }

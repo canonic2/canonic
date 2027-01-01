@@ -375,6 +375,41 @@ pub(crate) fn envelope(outcomes: Vec<ItemOutcome>) -> Value {
     })
 }
 
+/// Replaces each `selected` result of a settled batch with the outcome in the
+/// envelope `settle` returns for its error context, and counts the batch again.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn settle_again(
+    batch: &mut Value,
+    selected: impl Fn(&Value) -> bool,
+    settle: impl Fn(&Value) -> Value + Sync,
+) {
+    let Some(results) = batch["results"].as_array_mut() else {
+        return;
+    };
+    let chosen = results.iter_mut().filter(|result| selected(result));
+    parallel_map(None, chosen.collect(), |result: &mut Value| {
+        let item = result["item"].as_str().unwrap_or_default().to_owned();
+        let envelope = settle(&result["error"]["context"]);
+        let outcome = if envelope["ok"] == true {
+            ItemOutcome::success(item, envelope["data"].clone())
+        } else {
+            let error = &envelope["error"];
+            let context = &error["context"];
+            ItemOutcome::failure(
+                item,
+                error["code"].as_str().unwrap_or("internal"),
+                context["message"].as_str().unwrap_or_default(),
+                context,
+            )
+        };
+        *result = outcome.into_json();
+    });
+    let total = results.len();
+    let succeeded = results.iter().filter(|item| item["ok"] == true).count();
+    batch["succeeded"] = json!(succeeded);
+    batch["failed"] = json!(total - succeeded);
+}
+
 pub(crate) fn workspace_count(count: u64) -> String {
     let noun = if count == 1 {
         "workspace"
@@ -611,6 +646,49 @@ mod tests {
         assert!(text.contains("1/2 succeeded, 1 failed"));
         assert!(text.contains("[ok] a: proj#a"));
         assert!(text.contains("[failed] b: not_found: missing"));
+    }
+
+    #[test]
+    fn settling_results_again_keeps_the_others_their_order_and_the_counts() {
+        let failure = |item: &str, code: &str| {
+            let context = json!({"code":code,"execution":item});
+            ItemOutcome::failure(item.into(), code, "fixture refusal", &context)
+        };
+        let mut data = envelope(vec![
+            failure("a", "owned"),
+            failure("b", "other"),
+            ItemOutcome::success("c".into(), json!({"stopped":true})),
+            failure("d", "owned"),
+        ]);
+        let kept = (data["results"][1].clone(), data["results"][2].clone());
+
+        settle_again(
+            &mut data,
+            |result| result["error"]["code"] == "owned",
+            |context| {
+                if context["execution"] == "a" {
+                    json!({"ok":true,"data":{"stopped":"a"}})
+                } else {
+                    json!({"ok":false,"error":{"code":"late",
+                        "context":{"code":"late","message":"fixture is gone"}}})
+                }
+            },
+        );
+
+        assert_eq!(
+            data["results"][0],
+            json!({"item":"a","ok":true,"data":{"stopped":"a"}})
+        );
+        assert_eq!(
+            (&data["results"][1], &data["results"][2]),
+            (&kept.0, &kept.1)
+        );
+        assert_eq!(data["results"][3]["item"], "d");
+        assert_eq!(data["results"][3]["error"]["code"], "late");
+        assert_eq!(data["results"][3]["error"]["message"], "fixture is gone");
+        assert_eq!(data["total"], 4);
+        assert_eq!(data["succeeded"], 2);
+        assert_eq!(data["failed"], 2);
     }
 
     #[cfg(any(unix, windows))]

@@ -773,6 +773,13 @@ impl Server {
             let stop = &envelope["error"]["context"]["stop_tool"]["arguments"];
             return self.stop(self.cli(stop), root, stop, public, context);
         }
+        #[cfg(target_os = "macos")]
+        if name == "agent_stop"
+            && envelope["data"]["batch"] == true
+            && let Ok(root) = Self::state_root(&self.cli(arguments))
+        {
+            self.stop_owned_terminals(&root, &mut envelope["data"]);
+        }
         if name == "workspace_show" && envelope["data"]["batch"] != true && context.supports_apps()
         {
             apps::augment(&self.cli(arguments), &mut envelope);
@@ -849,6 +856,32 @@ impl Server {
             Ok(data) => envelopes::success(2, data),
             Err(error) => envelopes::workspace_error(&error),
         }
+    }
+
+    /// Stops the terminals in an `agent_stop` batch that this connection
+    /// started. Any other terminal keeps its `process_stop` action.
+    #[cfg(target_os = "macos")]
+    fn stop_owned_terminals(&self, root: &std::path::Path, batch: &mut Value) {
+        crate::interface::batch::settle_again(
+            batch,
+            |result| {
+                result["error"]["code"] == "agent_terminal_stop"
+                    && result["error"]["context"]["execution"]
+                        .as_str()
+                        .is_some_and(|id| self.agent_terminals.owns(root, id))
+            },
+            |context| {
+                let stop = &context["stop_tool"]["arguments"];
+                let Some(command) = commands::command("process_stop", stop) else {
+                    return unknown("process_stop");
+                };
+                let cli = Cli {
+                    command,
+                    ..self.cli(stop)
+                };
+                executions::stop(&self.owners, root, &cli, stop)
+            },
+        );
     }
 
     /// Keep self-stop's execution-owner release on both confirmation paths.

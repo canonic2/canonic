@@ -74,8 +74,9 @@ environment of the client that starts the agent does not.
 
 Hub also returns `pending_prompt` when the prompt and its launcher flag exceed
 the 32 KiB limit for one argument. Attach and enter the prompt in the agent.
-A requested model must have a supported interactive flag. If Hub rejects the
-model option, omit it and select the model in the terminal.
+A requested model must have a supported interactive flag. `amp`, `augment-cli`,
+`droid` and `opencode` have none, so Hub refuses a model for them with
+`agent_capability`. Omit it and select the model in the terminal.
 
 Hub trusts a workspace checkout it created for each Codex launch it makes
 there, through Codex's `-c projects=...` option, so Codex does not ask about
@@ -260,9 +261,10 @@ session or thread.
 If the agent fails during startup and Hub records the execution
 failure, `agent_run` and `agent_start` return `agent_execution_failed` with
 the execution ID, the recorded failure message, and a `detail` explanation and
-exit code when available. If Hub can't connect to the agent's terminal within
-10 seconds and no failure is recorded, they return `terminal_unopened` with the
-execution ID. Use `hub process list` in the workspace to inspect that execution.
+exit code when available. Hub waits up to a minute for the agent's terminal to
+open, because a start can be slow on a busy machine. If it doesn't open and no
+failure is recorded, they return `terminal_unopened` with the execution ID. Use
+`hub process list` in the workspace to inspect that execution.
 
 When Claude Code exits before sending any output to `agent_run`, `detail` can
 explain a launcher usage limit or a refusal to bypass permissions as root.
@@ -586,7 +588,7 @@ which can also return a manual launch command.
 - `--prompt TEXT` or `--prompt-file FILE` (UTF-8) supplies the first prompt.
   Without one, an agent that Hub can start begins with no turn.
 - `--model MODEL` is passed to the host, which otherwise uses its default. A
-  kind that cannot apply a model, such as the generic shell, refuses with
+  kind that cannot apply a model at launch, such as `opencode`, refuses with
   `agent_capability`.
 - `--host HOST` names a running host for adapters that connect to one, such as
   Codex's `unix:///absolute/path/control.sock`. Hub never guesses a socket.
@@ -704,7 +706,7 @@ without asking you. This applies to `agent_start`, `hub agent start` and
 - `hub setup` published Shield's hooks for Claude Code there, including the
   `PreToolUse` hook that decides each tool call, and they are still in place.
 - `shield --json status`, run there, reports enforcement enabled, no repair
-  needed and policy files without errors, within five seconds.
+  needed and policy files without errors, within 30 seconds.
 - Your Claude Code settings let the checkout's hooks run (see below).
 
 New managed workspaces run Shield's setup before checkout hooks, and
@@ -1301,7 +1303,8 @@ This works from any session or terminal of the same user in the project, so
 you can stop an agent whose starting session you no longer have.
 
 `agent_stop` with an execution ID stops the terminal directly only on the MCP
-connection that started it. Other connections, calls with host request
+connection that started it, whether you pass one ID in `agent` or several in
+`agents`. Other connections, calls with host request
 controls and `hub agent stop` stop nothing: they return `agent_terminal_stop`
 with the project-scoped `stop_command` and `stop_tool` for `process_stop`. Follow the process stop confirmation if
 Hub requests one. If stop returns a pending operation, use `hub operation

@@ -70,7 +70,6 @@ fn terminal_launch_preserves_explicit_executables_and_prompt_boundaries() {
             "copilot-cli",
             vec!["copilot", "--model=x", "--interactive=-hello"],
         ),
-        ("opencode", vec!["opencode", "--model=x", "--prompt=-hello"]),
     ] {
         let prompt = Some("-hello");
         let limit = expected.last().unwrap().len();
@@ -90,11 +89,17 @@ fn terminal_launch_preserves_explicit_executables_and_prompt_boundaries() {
         assert_eq!(launch.argv, [program]);
         assert_eq!(launch.pending_prompt, Some("hello"));
     }
-    let droid = terminal_invocation("droid", None, Some("-hello"), 100).unwrap();
-    assert_eq!(droid.argv, ["droid", "--", "-hello"]);
-    assert!(droid.pending_prompt.is_none());
-    for id in ["amp", "augment-cli", "droid"] {
-        assert!(terminal_invocation(id, Some("x"), None, 100).is_err());
+    for (id, expected) in [
+        ("droid", vec!["droid", "--", "-hello"]),
+        ("opencode", vec!["opencode", "--prompt=-hello"]),
+    ] {
+        let launch = terminal_invocation(id, None, Some("-hello"), 100).unwrap();
+        assert_eq!(launch.argv, expected);
+        assert!(launch.pending_prompt.is_none());
+    }
+    for id in ["amp", "augment-cli", "droid", "opencode"] {
+        let refused = terminal_invocation(id, Some("x"), None, 100).err().unwrap();
+        assert_eq!(refused.code, "agent_capability", "{id}");
     }
     assert!(terminal_invocation("cursor", None, None, 100).is_err());
 }
