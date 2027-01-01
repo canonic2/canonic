@@ -51,12 +51,23 @@ pub(crate) fn system_leaf(executable: &str) -> &str {
 /// starts a program. The others have options that do, so their arguments must
 /// be known and stay inside the modeled forms.
 pub(super) fn inspects_only(executable: &str, arguments: Option<&[String]>) -> bool {
+    // An installed program only describes itself here. A script named by its path
+    // might not know the option.
+    if let Some([only]) = arguments
+        && matches!(only.as_str(), "--version" | "--help")
+        && !system_leaf(executable).contains('/')
+    {
+        return true;
+    }
     match (system_leaf(executable), arguments) {
         (
             "cat" | "head" | "tail" | "wc" | "tr" | "ls" | "grep" | "[" | "test" | "uptime"
-            | "sleep" | "whoami" | "id" | "uname",
+            | "sleep" | "whoami" | "id" | "uname" | "du" | "which",
             _,
         ) => true,
+        ("awk" | "gawk" | "mawk" | "nawk", Some(arguments)) => super::inspect::awk(arguments),
+        ("file", Some(arguments)) => super::inspect::file(arguments),
+        ("sqlite3", Some(arguments)) => super::inspect::sqlite(arguments),
         ("date", Some(arguments)) => super::inspect::date(arguments),
         ("hostname", Some(arguments)) => super::inspect::hostname(arguments),
         ("ps", Some(arguments)) => super::inspect::ps(arguments),
@@ -74,6 +85,8 @@ pub(super) fn inspects_only(executable: &str, arguments: Option<&[String]>) -> b
                         && super::gate::inspects_only(arguments)
                 }
                 Some("rustfmt") => super::inspect::rustfmt(executable, arguments),
+                Some("cargo") => super::inspect::cargo(executable, arguments),
+                Some("hub") => super::inspect::hub(executable, arguments),
                 _ => false,
             }
         }

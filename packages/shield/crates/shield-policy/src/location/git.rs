@@ -32,13 +32,17 @@ pub(super) fn inspects_only(arguments: &[String]) -> bool {
     let mut rest = arguments.iter().map(String::as_str);
     let command = loop {
         match rest.next() {
-            Some("-C") => {
+            Some("-C" | "--git-dir" | "--work-tree") => {
                 rest.next();
             }
             Some("-P" | "--no-pager" | "--no-optional-locks") => {}
+            Some(word) if word.starts_with("--git-dir=") || word.starts_with("--work-tree=") => {}
             command => break command,
         }
     };
+    if command == Some("branch") {
+        return lists_branches(rest);
+    }
     let is_grep = command == Some("grep");
     let writes = |word: &str| {
         word.starts_with("--ou")
@@ -66,6 +70,34 @@ pub(super) fn inspects_only(arguments: &[String]) -> bool {
     ) && !rest
         .take_while(|word| !(is_grep && *word == "--"))
         .any(writes)
+}
+
+/// Whether `git branch` only lists. It creates a branch for a name given
+/// without an option that selects the list mode.
+fn lists_branches<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    let mut lists = false;
+    let mut names = false;
+    while let Some(word) = words.next() {
+        match word.split_once('=').map_or(word, |(name, _)| name) {
+            "--list" | "--show-current" | "--contains" | "--no-contains" | "--merged"
+            | "--no-merged" | "--points-at" => lists = true,
+            "--sort" | "--format" => {
+                if !word.contains('=') {
+                    words.next();
+                }
+            }
+            "--all" | "--remotes" | "--verbose" | "--ignore-case" | "--column" | "--no-column"
+            | "--color" | "--no-color" | "--abbrev" | "--no-abbrev" => {}
+            _ if !word.starts_with('-') => names = true,
+            _ => {
+                if !word[1..].bytes().all(|flag| b"alriv".contains(&flag)) {
+                    return false;
+                }
+                lists |= word.contains('l');
+            }
+        }
+    }
+    lists || !names
 }
 
 /// Git opens each named file during option parsing. Resolve relative output
@@ -464,6 +496,40 @@ mod tests {
             &["grep", "-nO", "test"],
             &["grep", "--open-files-in-pager=vim", "test"],
             &["grep", "--open-files-in-pager", "vim", "test"],
+        ] {
+            assert!(!inspects_only(&words(rejected)), "{rejected:?}");
+        }
+    }
+
+    #[test]
+    fn git_inspects_only_through_repository_options_and_branch_listings() {
+        let words = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        for allowed in [
+            &["--git-dir", "acme/.git", "log", "-1"][..],
+            &["--git-dir=acme/.git", "--work-tree=acme", "status"],
+            &["--work-tree", "acme", "--no-pager", "diff"],
+            &["branch"],
+            &["branch", "-avv"],
+            &["branch", "--show-current"],
+            &["branch", "--list", "acme/*"],
+            &["branch", "-rl", "acme/*"],
+            &["branch", "--contains", "HEAD", "--sort", "-committerdate"],
+            &["branch", "--format=%(refname)", "--merged", "main"],
+        ] {
+            assert!(inspects_only(&words(allowed)), "{allowed:?}");
+        }
+        for rejected in [
+            &["--git-dir", "acme/.git", "fetch"][..],
+            &["--git-dir=acme/.git", "diff", "--output=out.diff"],
+            &["--git-dir", "log", "fetch"],
+            &["-c", "diff.external=./acme", "diff"],
+            &["branch", "acme"],
+            &["branch", "-v", "acme"],
+            &["branch", "--sort", "refname", "acme"],
+            &["branch", "-d", "acme"],
+            &["branch", "-m", "acme", "other"],
+            &["branch", "--list", "--delete", "acme"],
+            &["branch", "--set-upstream-to=origin/main"],
         ] {
             assert!(!inspects_only(&words(rejected)), "{rejected:?}");
         }

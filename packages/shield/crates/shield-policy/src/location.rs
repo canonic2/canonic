@@ -600,9 +600,9 @@ pub fn text_read_only(executable: &str, arguments: &[&str]) -> bool {
     )
 }
 
-/// Whether a file read, listing, search or Git inspection leaves every file in
-/// place, so later commands see the files that exist now. `None` arguments are
-/// unknown.
+/// Whether a command that only reads, lists, searches, checks or prints leaves
+/// every file in place, so later commands see the files that exist now. `None`
+/// arguments are unknown.
 pub(crate) fn inspects_only(executable: &str, arguments: Option<&[String]>) -> bool {
     targets::inspects_only(executable, arguments)
 }

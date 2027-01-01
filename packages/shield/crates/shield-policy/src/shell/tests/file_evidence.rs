@@ -38,7 +38,7 @@ impl Fixture {
 
         let rules = crate::policy::rules::document(&[
             json!({"id":"allow-commands","decision":"allow","conditions":{"domain":"argv",
-                "executable":{"one_of":["date","uptime","sleep","whoami","id","hostname","uname","ps","[","test","gate","git","true","echo","mkdir","cargo","touch","ln","head"]},
+                "executable":{"one_of":["date","uptime","sleep","whoami","id","hostname","uname","ps","[","test","gate","git","true","echo","mkdir","cargo","touch","ln","head","awk","file","du","which","sqlite3","hub","acme"]},
                 "arguments":{"kind":"any"}}}),
             json!({"id":"read-project","decision":"allow","conditions":{"domain":"argv",
                 "executable":{"one_of":["ls","wc","sed","grep","rg"]},
@@ -300,6 +300,79 @@ fn rustfmt_check_preserves_wildcards_and_literal_file_checks_while_write_mode_do
             let message = Fixture::message(&result);
             assert!(
                 message.contains("an earlier `rustfmt`"),
+                "{dialect}: {source}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inspection_and_check_commands_keep_wildcards_scripts_and_missing_paths() {
+    let fixture = Fixture::new();
+    for dialect in ["posix", "bash"] {
+        for command in [
+            "awk 'NR<3' README.md",
+            "awk '$8>\"21:20:00\"{print $8,$NF}' README.md",
+            "gate worktree list",
+            "git --git-dir=.git log -1",
+            "git --git-dir .git --work-tree . status",
+            "git branch --show-current",
+            "git branch -a --list 'acme/*'",
+            "which node",
+            "acme --version",
+            "acme --help",
+            "hub mcp serve --help",
+            "file README.md",
+            "file docs/*.md",
+            "du -sh docs",
+            "sqlite3 -readonly acme.db 'SELECT name FROM orders'",
+            "cargo fmt --all --check",
+            "cargo deny check",
+            "hub config check",
+        ] {
+            for source in [
+                format!("{command}; wc -l docs/*.md"),
+                format!("{command} | head; wc -l docs/*.md"),
+                format!("{command}; node tools/check.mjs"),
+                format!("{command}; grep -n x docs/missing.md"),
+            ] {
+                let result = fixture.eval(&source, dialect);
+                assert_eq!(
+                    Fixture::decision(&result),
+                    "allow",
+                    "{dialect}: {source}: {result}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_forms_of_inspection_and_check_commands_invalidate_evidence() {
+    let fixture = Fixture::new();
+    for dialect in ["posix", "bash"] {
+        for (command, blocker) in [
+            ("awk '{print > \"docs/new.md\"}' README.md", "awk"),
+            ("awk 'BEGIN{system(\"id\")}'", "awk"),
+            ("awk -f prog.awk README.md", "awk"),
+            ("gate worktree add ../acme", "gate"),
+            ("git --git-dir=.git fetch", "git"),
+            ("git branch acme", "git"),
+            ("acme --version build", "acme"),
+            ("hub setup", "hub"),
+            ("file -C -m magic", "file"),
+            ("file \"$FLAG\"", "file"),
+            ("sqlite3 acme.db 'SELECT name FROM orders'", "sqlite3"),
+            ("sqlite3 -readonly acme.db '.output docs/new.md'", "sqlite3"),
+            ("cargo fmt --all", "cargo"),
+            ("cargo deny check --graph docs", "cargo"),
+        ] {
+            let source = format!("{command}; wc -l docs/*.md");
+            let result = fixture.eval(&source, dialect);
+            assert_ne!(Fixture::decision(&result), "allow", "{dialect}: {source}");
+            let message = Fixture::message(&result);
+            assert!(
+                command.contains("$FLAG") || message.contains(&format!("an earlier `{blocker}`")),
                 "{dialect}: {source}: {message}"
             );
         }

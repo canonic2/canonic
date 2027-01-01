@@ -130,6 +130,15 @@ pub fn inspect<'a>(arguments: &[&'a str]) -> Option<(Effect, &'a str, Vec<&'a st
 /// without changing files.
 pub(super) fn inspects_only(arguments: &[String]) -> bool {
     let words: Vec<_> = arguments.iter().map(String::as_str).collect();
+    if matches!(
+        words.strip_prefix(&["--json"]).unwrap_or(&words),
+        ["worktree", "list" | "status", ..]
+            | ["branch", "list", ..]
+            | ["remote", "list" | "show" | "get-url", ..]
+            | ["doctor", ..]
+    ) {
+        return true;
+    }
     let Some((Effect::Metadata | Effect::Read, _, _)) = inspect(&words) else {
         return false;
     };
@@ -259,6 +268,11 @@ mod tests {
             &["explain", "--", "README.md"],
             &["diff", "--stat"],
             &["discard", "--dry-run", "--", "a.txt"],
+            &["worktree", "list"],
+            &["--json", "worktree", "status"],
+            &["branch", "list", "-r", "public"],
+            &["remote", "show", "-r", "public", "origin"],
+            &["doctor"],
         ] {
             assert!(inspects_only(&words(allowed)), "{allowed:?}");
         }
@@ -267,6 +281,10 @@ mod tests {
             &["commit", "-r", "public", "-m", "msg"],
             &["diff", "--output=out.diff"],
             &["status", "--project=other"],
+            &["worktree", "add", "../acme"],
+            &["worktree", "remove", "../acme"],
+            &["branch", "remove", "-r", "public", "list"],
+            &["remote", "add", "-r", "public", "origin", "../acme.git"],
         ] {
             assert!(!inspects_only(&words(rejected)), "{rejected:?}");
         }
