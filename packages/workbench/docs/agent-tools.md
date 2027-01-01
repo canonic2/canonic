@@ -420,7 +420,8 @@ recipe can live beside its images.
 
 To build a picture from several photos, colours, text and shapes, write a
 [layered image](layered-images.md) and draw it with `image_compose` or
-`workbench image compose`. A revision changes one layer of the file. A file
+`workbench image compose`. A revision changes one layer of the file, by hand
+or with [`image_layer_edit`](#change-a-layered-images-layers). A file
 that holds
 [several artboards](layered-images.md#keep-several-artboards-in-one-file) is
 drawn one artboard a call: `artboard` (`--artboard`) names it by its id.
@@ -456,7 +457,48 @@ again without it. `image_layer_show` answers up to 256 KiB of layers in one
 call: past that it fails with `limit_exceeded` and says how many of the
 layers you named fit.
 
-`image_layer_list`, `image_layer_show`, and `image_compose` with `layer`,
+<a id="change-a-layered-images-layers"></a>
+To change layers without rewriting the file's JSON, give `image_layer_edit`
+(`workbench image layer edit`) a list of
+[operations](layered-images.md#change-layers):
+
+```sh
+workbench image layer edit covers/launch.design.json --operations '[
+  {"move": {"layer": "wide-photo", "by": [0, -20]}},
+  {"set": {"layer": "wide-photo", "properties": {"opacity": 0.8}}}
+]'
+```
+
+The operations are `add`, `remove`, `reorder`, `duplicate`, `group`,
+`ungroup`, `set`, `move`, `resize`, `rotate`, `align` and `distribute`. They
+name layers by id and run in order on one artboard, all of them or none.
+`move`, `align` and `distribute` take places and distances in the artboard's
+pixels; `add`, `set` and `resize` write what the file writes. The tool
+writes the changed JSON over the layered image's own, a file or a folder,
+and returns the layers that changed, the file's new `revision` and a picture
+of the artboard before and after. It is the one image tool that changes a
+file without `out`:
+
+- `dryRun` (`--dry-run`) returns the same result and picture and writes
+  nothing.
+- `ifRevision` (`--if-revision`) takes the `revision` an earlier result
+  gave. If the file has changed since, the call fails with
+  `document_changed` and nothing is written.
+- A layer with `"locked": true`, and every layer inside a locked group,
+  stops the edit with `layer_locked` until an operation of its own unlocks
+  it: `{"set": {"layer": "logo", "properties": {"locked": false}}}`. A
+  [locked clip](layered-images.md#locked-layers) is unlocked the same way,
+  through the layer it shapes.
+- An archive is not edited in place: unpack it, edit the folder and pack it
+  again. A read-only file is not written either.
+- A call that is cancelled or runs out of time before the file is written
+  writes nothing. When a call ends without a result for another reason,
+  such as a dropped connection, read the file's `revision` before repeating
+  it: the edit may have been written, and a `move` with `by` would apply a
+  second time.
+
+`image_layer_list`, `image_layer_show`, `image_layer_edit`, and
+`image_compose` with `layer`,
 `region`, `scale` or `marks`, need the project's Workbench manager to be the
 version you run. When an earlier one is still running they fail with
 `manager_upgrade_required`; stop it with `workbench manager stop` and call
