@@ -48,7 +48,9 @@ fails, the summary names the cause, `repair_needed` is `true`, and
 `next_action` gives the fix, such as freeing disk space. The `state_storage`
 check leads `checks` with the same detail. `repair_route` names the fix too,
 unless an agent integration also needs repair, in which case it keeps that
-integration route.
+integration route. A write that a sandbox around doctor blocks says nothing
+about the hooks, so doctor only notes that it couldn't check. See
+[Sandboxed commands](troubleshooting.md#a-sandboxed-command-cannot-inspect-everything).
 
 Status and doctor can inspect a validated historical checkpoint without saving
 its conversion. `checkpoint_upgrade_pending: true` reports that the upgrade is

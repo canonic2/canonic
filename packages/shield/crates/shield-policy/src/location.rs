@@ -20,6 +20,7 @@ mod git;
 pub(crate) mod glob;
 pub use git::{noop_editor as git_noop_editor, restore_operands as git_restore_operands};
 mod inspect;
+pub mod mkdir;
 mod node;
 mod policy_paths;
 mod shell_check;

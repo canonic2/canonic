@@ -1301,8 +1301,7 @@ fn inspect_recorded(
             if fields
                 .keys()
                 .all(|key| ["executable", "arguments", "cwd", "project"].contains(&key.as_str()))
-                && let Some(finding) = touch_request(value, cwd, context.cwd_known, guard)
-                    .or_else(|| shell_syntax_check_request(value, cwd, context.cwd_known, guard))
+                && let Some(finding) = modeled_request(value, cwd, context.cwd_known, guard)
             {
                 return finding;
             }
@@ -1445,8 +1444,7 @@ fn recorded_words_finding(
     let literals: Option<Vec<_>> = words.iter().map(|word| word["literal"].as_str()).collect();
     let words = literals?;
     let (executable, arguments) = words.split_first()?;
-    touch_paths(executable, arguments, cwd, cwd_known, guard)
-        .or_else(|| shell_syntax_check_paths(executable, arguments, cwd, cwd_known, guard))
+    modeled_paths(executable, arguments, cwd, cwd_known, guard)
 }
 
 fn checked_environment_paths(operation: &Value, cwd: &Path, guard: Guard<'_>) -> Finding {
@@ -1472,7 +1470,7 @@ fn checked_environment_paths(operation: &Value, cwd: &Path, guard: Guard<'_>) ->
     )
 }
 
-fn shell_syntax_check_request(
+fn modeled_request(
     request: &Value,
     cwd: &Path,
     cwd_known: bool,
@@ -1484,7 +1482,20 @@ fn shell_syntax_check_request(
         .iter()
         .map(Value::as_str)
         .collect();
-    shell_syntax_check_paths(executable, &arguments?, cwd, cwd_known, guard)
+    modeled_paths(executable, &arguments?, cwd, cwd_known, guard)
+}
+
+/// Commands whose every operand has a known effect.
+fn modeled_paths(
+    executable: &str,
+    arguments: &[&str],
+    cwd: &Path,
+    cwd_known: bool,
+    guard: Guard<'_>,
+) -> Option<Finding> {
+    touch_paths(executable, arguments, cwd, cwd_known, guard)
+        .or_else(|| mkdir_paths(executable, arguments, cwd, cwd_known, guard))
+        .or_else(|| shell_syntax_check_paths(executable, arguments, cwd, cwd_known, guard))
 }
 
 fn shell_syntax_check_paths(
@@ -1505,21 +1516,6 @@ fn shell_syntax_check_paths(
         ]
         .into_iter(),
     ))
-}
-
-fn touch_request(
-    request: &Value,
-    cwd: &Path,
-    cwd_known: bool,
-    guard: Guard<'_>,
-) -> Option<Finding> {
-    let executable = request["executable"].as_str()?;
-    let arguments: Option<Vec<_>> = request["arguments"]
-        .as_array()?
-        .iter()
-        .map(Value::as_str)
-        .collect();
-    touch_paths(executable, &arguments?, cwd, cwd_known, guard)
 }
 
 fn touch_paths(
@@ -1556,6 +1552,36 @@ fn touch_paths(
                     .into_iter()
                     .map(|path| inspect_path(path, cwd, guard, Access::Write)),
             ),
+    ))
+}
+
+/// Creating a folder changes nothing already in it, so an approved working
+/// folder can be created, or named again once it exists. Every other guard on
+/// writing there still applies.
+fn mkdir_paths(
+    executable: &str,
+    arguments: &[&str],
+    cwd: &Path,
+    cwd_known: bool,
+    guard: Guard<'_>,
+) -> Option<Finding> {
+    let footprint = crate::location::mkdir::parse(executable, arguments)?;
+    let located = cwd_known
+        || footprint
+            .destinations
+            .iter()
+            .all(|path| Path::new(path).is_absolute());
+    if !footprint.complete || !located {
+        return None;
+    }
+    Some(strictest(
+        std::iter::once(inspect_path(executable, cwd, guard, Access::Write)).chain(
+            footprint.destinations.into_iter().map(|path| {
+                inspect_operand(path, cwd, |path| {
+                    classify_inside(path, guard, Access::Write)
+                })
+            }),
+        ),
     ))
 }
 
@@ -1608,15 +1634,15 @@ fn inspect_path(s: &str, cwd: &Path, guard: Guard<'_>, access: Access) -> Findin
             .into_iter()
             .flatten()
             .filter(|s| !s.is_empty())
-            .map(|s| {
-                let level = classify(&absolute(s, cwd), guard, access).max(classify(
-                    &resolve_existing(&submitted_path(s, cwd)),
-                    guard,
-                    access,
-                ));
-                (level, Some(s.to_owned()))
-            }),
+            .map(|s| inspect_operand(s, cwd, |path| classify(path, guard, access))),
     )
+}
+
+/// The stricter protection of a path as submitted and as its links resolve.
+fn inspect_operand(s: &str, cwd: &Path, level: impl Fn(&Path) -> Protection) -> Finding {
+    let submitted = level(&absolute(s, cwd));
+    let resolved = level(&resolve_existing(&submitted_path(s, cwd)));
+    (submitted.max(resolved), Some(s.to_owned()))
 }
 
 fn denied_read(path: &Path, guard: Guard<'_>, descendants: bool) -> Finding {
@@ -1678,6 +1704,18 @@ pub(super) fn recursive_read(path: &str, cwd: &Path, guard: Guard<'_>, search: &
 // The shared read rule decides reads inside approved read roots. The fixed
 // protections own changes to policy and settings and reads outside them.
 fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
+    if matches!(access, Access::Write | Access::Restore)
+        && guard
+            .working_files
+            .is_some_and(|scope| scope.roots(false).any(|root| root == path))
+    {
+        return Protection::Blocked;
+    }
+    classify_inside(path, guard, access)
+}
+
+/// [`classify`] without the refusal to change a working folder's own root.
+fn classify_inside(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     if access.reads_content()
         && guard
             .project_reads
@@ -1703,13 +1741,6 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     if guard.explicit_access()
         && (guard.cache.is_some_and(|cache| within(path, cache))
             || (project_runtime_path(path) && !temporary_outside_project(path, guard)))
-    {
-        return Protection::Blocked;
-    }
-    if matches!(access, Access::Write | Access::Restore)
-        && guard
-            .working_files
-            .is_some_and(|scope| scope.roots(false).any(|root| root == path))
     {
         return Protection::Blocked;
     }

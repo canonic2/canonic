@@ -181,8 +181,11 @@ This example permits two exact commands from the project root:
 Copy the returned `apply_arguments` unchanged to `session_grant_approve`. Shield
 shows its confirmation form to the person. Accepting a tool-call permission,
 a chat message, or an automatic command review does not accept this form.
-If forms are unavailable, the person can review the candidate in their terminal.
-The agent must not run the operator approval command itself.
+If forms are unavailable, the proposal stays open and the result's
+`operator_route` holds the command the person can run in their terminal to
+review it: `shield session grant approve PROPOSAL_ID`. When Shield knows that the
+host can't show its forms, the proposal's `next_action` names that command at
+once. The agent must not run the operator approval command itself.
 
 After acceptance, submit covered native commands normally. No grant ID is added
 to commands. Shield checks the recorded host conversation, current policy and

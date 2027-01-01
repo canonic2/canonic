@@ -143,6 +143,11 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
             "Shield cannot use this MCP server's entry.",
             &[problem.recovery()],
         ),
+        Error::McpConfiguration { .. } => Report::detailed(
+            "MCP configuration is unreadable",
+            "Shield could not read one of the agent's MCP configuration files.",
+            &[crate::failure_cause::OUTSIDE_SANDBOX],
+        ),
         Error::CommandCoverage { .. } | Error::Superseded { .. } | Error::RuleLayer { .. } => {
             invalid(command, &error.to_string())
         }
@@ -709,6 +714,13 @@ fn io_report(error: &io::Error) -> Report {
         );
     }
     match error.kind() {
+        io::ErrorKind::PermissionDenied if crate::failure_cause::sandboxed(error) => {
+            Report::detailed(
+                "Shield could not access a file",
+                "The operating system did not permit it, as in a sandboxed command.",
+                &[crate::failure_cause::OUTSIDE_SANDBOX],
+            )
+        }
         io::ErrorKind::PermissionDenied => Report::detailed(
             "Shield could not access a file",
             "The current user lacks the required filesystem access.",

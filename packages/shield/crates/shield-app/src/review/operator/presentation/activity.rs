@@ -177,6 +177,12 @@ fn advisories(coverage: &Value) -> String {
     for advisory in coverage["advisories"].as_array().into_iter().flatten() {
         let _ = writeln!(output, "Note: {}", label(advisory));
     }
+    for row in coverage["mcp_connections"].as_array().into_iter().flatten() {
+        if row["configuration"] == crate::review::integrations::INSPECTION_RESTRICTED {
+            let _ = writeln!(output, "Note: {}", label(&row["diagnostic"]));
+            let _ = writeln!(output, "  {}", label(&row["configuration_next_action"]));
+        }
+    }
     output
 }
 
@@ -186,7 +192,18 @@ fn diagnostics(value: &Value) -> String {
     for diagnostic in coverage["diagnostics"].as_array().into_iter().flatten() {
         let _ = writeln!(output, "Problem: {}", label(diagnostic));
     }
+    // The diagnostic above is the same for every agent; the row names the file.
+    for row in coverage["mcp_connections"].as_array().into_iter().flatten() {
+        if row["configuration"] == "discovery unavailable" && row["diagnostic"].is_string() {
+            let _ = writeln!(output, "Problem: {}", label(&row["diagnostic"]));
+        }
+    }
     output.push_str(&advisories(coverage));
+    let storage = &value["state_storage"];
+    if storage["detail"].is_string() && storage["writable"].is_null() {
+        let _ = writeln!(output, "Note: {}", label(&storage["detail"]));
+        let _ = writeln!(output, "  {}", label(&storage["repair"]));
+    }
     for check in value["checks"].as_array().into_iter().flatten() {
         // The summary and next action already state these.
         if check["check"] == "policy" && value["policy_files"]["error"].is_string()
@@ -603,6 +620,27 @@ mod tests {
         for doctor in [false, true] {
             assert!(status(&value, doctor).contains(&format!("Note: {UNPUBLISHED}\n")));
         }
+        value["coverage"]["mcp_connections"] = json!([{"agent":"agy","mode":"automatic",
+            "configuration":crate::review::integrations::INSPECTION_RESTRICTED,
+            "diagnostic":"Acme file was not read.","configuration_next_action":"Use a terminal."}]);
+        for doctor in [false, true] {
+            assert!(
+                status(&value, doctor)
+                    .contains("Note: Acme file was not read.\n  Use a terminal.\n")
+            );
+        }
+        // A write a sandbox refused is a limit of doctor, not an issue.
+        value["state_storage"] =
+            json!({"writable":null,"detail":"Acme state was not checked.","repair":"Use a shell."});
+        let text = status(&value, true);
+        assert!(text.starts_with("✓ No configuration issues found."));
+        assert!(
+            text.contains("Note: Acme state was not checked.\n  Use a shell.\n"),
+            "{text}"
+        );
+        value["coverage"]["mcp_connections"] = json!([{"agent":"agy","mode":"automatic",
+            "configuration":"discovery unavailable","diagnostic":"Acme file is unreadable."}]);
+        assert!(status(&value, true).contains("Problem: Acme file is unreadable.\n"));
         value["coverage"]["policy_inspection"]["availability"] = json!("unchecked");
         assert!(status(&value, false).contains(&format!("Note: {UNCOMPARED}\n")));
         // Doctor must not send a person back to doctor.

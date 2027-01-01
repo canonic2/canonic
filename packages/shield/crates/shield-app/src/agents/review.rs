@@ -58,3 +58,16 @@ pub(crate) fn for_context(context: &crate::review::Context) -> &'static dyn Revi
         resolve(context.agent.as_deref())
     }
 }
+
+/// Whether this connection's host can't show Shield's confirmation form,
+/// whatever it advertises.
+pub(crate) fn forms_unavailable(context: &crate::review::Context) -> bool {
+    for_context(context).confirmation() == Confirmation::Terminal
+        || context
+            .agent
+            .as_deref()
+            .and_then(super::find)
+            .is_some_and(|adapter| {
+                adapter.native_forms_unavailable(context.host_version.as_deref())
+            })
+}

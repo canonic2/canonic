@@ -26,7 +26,7 @@ pub(super) use policy::{
 };
 pub(crate) use reconsider::reconsider;
 pub(super) use registration::preserve_integration;
-pub(crate) use view::{confirmation, revoke_confirmation, show};
+pub(crate) use view::{confirmation, for_host, revoke_confirmation, show, terminal_approval};
 
 /// How long a closed record and an idle conversation context stay readable.
 /// A pending offer waits for its answer without a deadline.

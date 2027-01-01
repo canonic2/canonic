@@ -3,6 +3,18 @@
 //! that resolves it. Hook refusals and doctor share these words.
 use std::io::{self, ErrorKind};
 
+/// Whether the operating system refused access as a process sandbox does.
+/// Ordinary file permissions fail with `EACCES`; a macOS sandbox fails with
+/// `EPERM`, which says nothing about the file or the project's setup.
+pub(crate) fn sandboxed(error: &io::Error) -> bool {
+    const EPERM: i32 = 1;
+    cfg!(unix) && error.raw_os_error() == Some(EPERM)
+}
+
+/// What to do when [`sandboxed`] holds for a command. Hooks and the MCP server
+/// run outside an agent's sandbox, so their refusals don't say this.
+pub(crate) const OUTSIDE_SANDBOX: &str = "In a sandboxed agent session, use Shield's MCP tools or a terminal outside the sandbox. Otherwise restore access to the file, then retry.";
+
 /// The part of a decision, or of doctor's probe, that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {

@@ -341,6 +341,12 @@ fn session_grants_transport_decline_and_missing_forms_issue_nothing() {
             },
             "{result}"
         );
+        let error = &result["result"]["structuredContent"]["error"];
+        if forms {
+            assert!(error["operator_route"].is_null(), "{result}");
+        } else {
+            assert_terminal_route(error, &args["proposal_id"]);
+        }
         let row = crate::review::session_grants::show(
             &context,
             &json!({"proposal_id":args["proposal_id"]}),
@@ -352,6 +358,85 @@ fn session_grants_transport_decline_and_missing_forms_issue_nothing() {
             if forms { "declined" } else { "pending" }
         );
     }
+}
+
+/// An unavailable form names the terminal command for the open proposal.
+fn assert_terminal_route(error: &Value, proposal_id: &Value) {
+    let route = format!(
+        "shield session grant approve {}",
+        proposal_id.as_str().unwrap()
+    );
+    assert_eq!(error["operator_route"], route, "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains(&route),
+        "{error}"
+    );
+}
+
+/// Antigravity advertises forms it never shows. Its proposals name the
+/// terminal command at once, and an approval attempt leaves them open.
+#[test]
+fn session_grants_antigravity_routes_an_open_proposal_to_the_terminal() {
+    let (root, context, reference) = crate::review::session_grants::native_fixture_for_agent("agy");
+    let transport = Transport::start(Server::for_review(context.clone()).unwrap());
+    let mut messages = initialize(
+        &json!({"elicitation":{"form":{},"url":{}}}),
+        "antigravity-client",
+    );
+    messages[0]["params"]["clientInfo"]["version"] = json!("v1.0.0");
+    for message in messages {
+        transport.send(&message);
+    }
+    assert!(transport.receive()["result"].is_object());
+    let proposed = transport.call(
+        json!(2),
+        "session_grant_propose",
+        &json!({"session_ref":reference,"idempotency_key":"terminal","scope":scope()}),
+    );
+    let data = &proposed["result"]["structuredContent"]["data"];
+    let proposal = &data["proposal_id"];
+    let command = format!(
+        "shield session grant approve {}",
+        proposal.as_str().unwrap()
+    );
+    let shown = transport.call(
+        json!(3),
+        "session_grant_show",
+        &json!({"proposal_id":proposal}),
+    );
+    for next in [
+        &data["next_action"],
+        &shown["result"]["structuredContent"]["data"]["next_action"],
+    ] {
+        let next = next.as_str().unwrap();
+        // The proposal's own limits stay beside the route.
+        assert!(next.contains("covers Ask only"), "{next}");
+        assert!(next.contains(&command), "{next}");
+    }
+
+    let refused = transport.call(json!(4), "session_grant_approve", &data["apply_arguments"]);
+    let error = &refused["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "approval_unavailable", "{refused}");
+    assert_terminal_route(error, proposal);
+    let row =
+        crate::review::session_grants::show(&context, &json!({"proposal_id":proposal})).unwrap();
+    assert_eq!(row["proposal_status"], "pending");
+    assert!(row["grant_id"].is_null());
+
+    // A proposal nobody can usefully approve keeps its own next step.
+    let mut host = context.clone();
+    host.host_version = Some("v1.0.0".into());
+    let for_host = |row: &Value| crate::review::session_grants::for_host(&host, row.clone());
+    assert_ne!(for_host(&row), row);
+    for (field, value) in [
+        ("apply_arguments", Value::Null),
+        ("newer_shield", json!({})),
+    ] {
+        let mut row = row.clone();
+        row[field] = value;
+        assert_eq!(for_host(&row), row);
+    }
+    drop(root);
 }
 
 /// A form the host cancelled, or never showed, is not the person's decline:

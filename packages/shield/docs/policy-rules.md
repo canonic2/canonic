@@ -559,7 +559,7 @@ executable test configuration passed to `--config`), set
 This requires `session-temp-root-v1` and works with `kind: file`, `exclude`,
 and `match`. Antigravity's verified conversation `scratch/` folder currently
 supplies this root (see
-[session files and MCP tool schemas](google-agents.md#session-files-and-mcp-tool-schemas));
+[Antigravity's session files](google-agents.md#session-files-mcp-tool-schemas-and-built-in-skills));
 other agents currently supply none, so the selection accepts only project paths
 there. Shared temporary folders (`/tmp`, `/var/tmp`), external
 `access_paths.write` roots, symlinks resolving outside the verified scope, and

@@ -26,6 +26,20 @@ remain available when you choose to use them directly.
 | The hook says Codex cannot request approval | [In-session approval connection](#the-hook-says-codex-cannot-request-approval) |
 | Shield says state is briefly locked | [Concurrent updates](#shield-says-state-is-briefly-locked) |
 | Shield is slow, or you need details for an issue | [Diagnostic logs](#record-diagnostic-logs) |
+| A command in an agent's sandbox reports that access was not permitted | [Sandboxed commands](#a-sandboxed-command-cannot-inspect-everything) |
+
+## A sandboxed command cannot inspect everything
+
+An agent's terminal sandbox can stop `shield` from reading the agent's MCP
+configuration or writing the project's Shield state. The files and the setup can
+still be fine. `shield status` and `shield doctor` print a note for each, and
+don't count it in `repair_needed`. In JSON, a configuration file's row in
+`coverage.mcp_connections` has `configuration: "inspection restricted"`, and
+doctor's `state_storage.writable` is `null`.
+
+Ask the agent to use Shield's MCP tools, which run outside the sandbox, or run
+the command in your own terminal. If the same message appears there, restore
+your access to the named file.
 
 ## Shield says state is briefly locked
 

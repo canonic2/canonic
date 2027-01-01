@@ -98,7 +98,9 @@ pub(crate) fn integration_ids() -> impl Iterator<Item = &'static str> {
 }
 pub(in crate::review) mod project_sources;
 pub(in crate::review) mod setup;
-pub(in crate::review) use connections::next_action as connection_next_action;
+pub(in crate::review) use connections::{
+    INSPECTION_RESTRICTED, next_action as connection_next_action,
+};
 pub(crate) use connections::{mcp_projection, resolve_mcp_token};
 mod agent_outputs;
 pub(super) mod files;

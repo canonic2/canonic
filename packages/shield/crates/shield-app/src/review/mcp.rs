@@ -1514,6 +1514,9 @@ fn invalid_input_message(error: &Error) -> String {
             "{error}. Ask the user to restore an edited Shield entry, rename a different server, or remove only an obsolete entry. Then retry setup."
         ),
         Error::McpBinding { problem, .. } => format!("{error}. {}", problem.recovery()),
+        Error::McpConfiguration { .. } => {
+            format!("{error}. Ask the user to restore access to the file, then retry.")
+        }
         // A Shield-issued proposal ID and a fixed next step.
         Error::Superseded { .. } => format!("Invalid input: {error}"),
         Error::CommandCoverage { .. } | Error::StateFormat { .. } | Error::StateCorrupt { .. } | Error::RuleLayer { .. } => {
@@ -1775,10 +1778,17 @@ fn dispatch(
             }
         }
         "session_grant_show" | "session_grant_list" => {
-            Ok(super::session_grants::show(context, args)?)
+            let shown = super::session_grants::show(context, args)?;
+            Ok(super::session_grants::for_host(context, shown))
         }
-        "session_grant_propose" => Ok(super::session_grants::propose(context, args)?),
-        "session_grant_reconsider" => Ok(super::session_grants::reconsider(context, args)?),
+        "session_grant_propose" => {
+            let proposed = super::session_grants::propose(context, args)?;
+            Ok(super::session_grants::for_host(context, proposed))
+        }
+        "session_grant_reconsider" => {
+            let proposed = super::session_grants::reconsider(context, args)?;
+            Ok(super::session_grants::for_host(context, proposed))
+        }
         "session_grant_revoke" => {
             super::session_grants::revoke(context, args, confirmed).map_err(|error| match error {
                 Error::ApprovalRequired => Failure::Refused(&SESSION_REVOCATION_CONFIRMATION),
