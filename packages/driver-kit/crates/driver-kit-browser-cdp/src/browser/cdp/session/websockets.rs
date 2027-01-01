@@ -30,7 +30,7 @@ impl Worker {
         clippy::too_many_lines,
         reason = "one match over every WebSocket event phase"
     )]
-    pub(super) fn websocket_event(&mut self, event: &Event) {
+    pub(super) fn websocket_event(&mut self, event: &Event, payload_encoded_bytes: Option<usize>) {
         let phase = match event.method.as_str() {
             "Network.webSocketCreated" => "created",
             "Network.webSocketHandshakeResponseReceived" => "opened",
@@ -68,6 +68,7 @@ impl Worker {
                         sent: event.method == "Network.webSocketFrameSent",
                         opcode: p["response"]["opcode"].as_u64().unwrap_or(1),
                         data: p["response"]["payloadData"].as_str().unwrap_or(""),
+                        truncated: payload_encoded_bytes.is_some(),
                     },
                 ),
                 "error" => self
@@ -114,6 +115,7 @@ impl Worker {
         let mut data = json!({"webSocketId":socket.id,"url":socket.url,"initialEventMissing":socket.missing,"phase":phase,"worker":worker,"sourceTimestamp":p["timestamp"],"interception":false});
         if phase == "frame" {
             let payload = p["response"]["payloadData"].as_str().unwrap_or("");
+            let encoded_bytes = payload_encoded_bytes.unwrap_or(payload.len());
             let (text, truncated) = diagnostics::text(payload);
             data["direction"] = json!(if event.method == "Network.webSocketFrameSent" {
                 "sent"
@@ -126,9 +128,9 @@ impl Worker {
             } else {
                 "base64"
             });
-            data["payloadEncodedBytes"] = json!(payload.len());
+            data["payloadEncodedBytes"] = json!(encoded_bytes);
             data["text"] = json!(text);
-            data["textTruncated"] = json!(truncated);
+            data["textTruncated"] = json!(truncated || encoded_bytes > payload.len());
         }
         if phase == "opened" {
             data["status"] = p["response"]["status"].clone();

@@ -376,3 +376,180 @@ async fn assert_submit_batch_completes_once(session: &Session, page: Reference) 
     assert_eq!(batch["results"][1]["dispatchCompleted"], true);
     assert_eq!(batch["results"][3]["value"]["value"], 1);
 }
+
+#[tokio::test]
+async fn transport_loss_updates_status_before_queued_events_drain_or_next_request() {
+    let (mut worker, mut peer, _root, _context, _page) = investigation::owned_page().await;
+    let (session, _ordinary, _executions, _responses, _controls) =
+        execution_concurrency::client(&worker);
+    let transport = worker.connection.clone().unwrap();
+
+    // Overflow the critical event queue without draining `worker.events`.
+    for i in 0..=crate::browser::cdp::MAX_CRITICAL_EVENTS {
+        super::send(
+            &mut peer,
+            json!({
+                "method": "Target.targetDestroyed",
+                "params": {"targetId": format!("foreign-{i}")},
+            }),
+        )
+        .await;
+    }
+    assert_eq!(
+        tokio::time::timeout_at(deadline(), transport.lost())
+            .await
+            .unwrap(),
+        crate::browser::cdp::Loss::EventCapacity
+    );
+
+    // Status and submission reflect transport loss immediately, before the
+    // supervisor drains queued events or a caller sends a failing request.
+    let status = session.status();
+    assert_eq!(status["phase"], "lost");
+    assert_eq!(status["failure"], "BACKEND_LOST");
+    assert_eq!(status["transportLoss"], "event_capacity");
+    crate::schema::validate(&contract::schemas()["status"], &status).unwrap();
+
+    let compact = session.compact_status(3);
+    assert_eq!(compact["phase"], "lost");
+    assert_eq!(compact["transportLoss"], "event_capacity");
+
+    assert_eq!(
+        session
+            .submit(Uuid::new_v4(), Request::PageList {}, 5000)
+            .unwrap_err()
+            .code,
+        "SESSION_NOT_READY"
+    );
+
+    // Worker-side observation drops the closed event stream so buffered events
+    // cannot overwrite BACKEND_LOST with BACKEND_PROTOCOL, and tears down index.
+    assert!(worker.observe_transport_loss().await);
+    assert!(worker.events.is_none());
+    assert!(worker.index.list(Kind::Page).is_empty());
+    assert_eq!(session.status()["failure"], "BACKEND_LOST");
+    assert_eq!(session.status()["transportLoss"], "event_capacity");
+    worker.close(deadline()).await.unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn delayed_process_exit_refreshes_from_running_to_exit_code() {
+    let (mut worker, mut peer, root, _ctx, _page) = investigation::owned_page().await;
+    let (session, _ord, _exec, _resp, _ctrl) = execution_concurrency::client(&worker);
+    let profile = Process::profile_path(root.path());
+    std::fs::create_dir(&profile).unwrap();
+    let (mut process, _pid) = Process::spawn_test_shell(profile, "sleep 0.15; exit 7");
+    process.observe().await.unwrap();
+    worker.process = Some(process);
+
+    let transport = worker.connection.clone().unwrap();
+    peer.close(None).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout_at(deadline(), transport.lost())
+            .await
+            .unwrap(),
+        crate::browser::cdp::Loss::Eof
+    );
+    assert!(worker.observe_transport_loss().await);
+    assert_eq!(session.status()["processExit"], json!({"state": "running"}));
+    assert!(worker.process_exit_pending());
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while worker.process_exit_pending() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            worker.refresh_process_exit();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        session.status()["processExit"],
+        json!({"state": "exited", "exitCode": 7})
+    );
+    crate::schema::validate(&contract::schemas()["status"], &session.status()).unwrap();
+    worker.close(deadline()).await.unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn process_exit_is_reported_on_transport_eof_without_affecting_sibling_session() {
+    for signaled in [false, true] {
+        let (mut lost_worker, mut lost_peer, lost_root, _ctx1, _page1) =
+            investigation::owned_page().await;
+        let (lost_session, _ord1, _exec1, _resp1, _ctrl1) =
+            execution_concurrency::client(&lost_worker);
+        let (mut healthy_worker, mut healthy_peer, _healthy_root, _ctx2, page2) =
+            investigation::owned_page().await;
+        let (healthy_session, _ord2, mut healthy_execs, _resp2, _ctrl2) =
+            execution_concurrency::client(&healthy_worker);
+
+        let profile = Process::profile_path(lost_root.path());
+        std::fs::create_dir(&profile).unwrap();
+        let (mut process, pid) =
+            Process::spawn_test_shell(profile, if signaled { "sleep 30" } else { "exit 42" });
+        process.observe().await.unwrap();
+        lost_worker.process = Some(process);
+
+        if signaled {
+            let pid = libc::pid_t::try_from(pid).unwrap();
+            // SAFETY: Sends SIGKILL to this test's own unreaped direct child.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        }
+        let transport = lost_worker.connection.clone().unwrap();
+        lost_peer.close(None).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout_at(deadline(), transport.lost())
+                .await
+                .unwrap(),
+            crate::browser::cdp::Loss::Eof
+        );
+        assert!(lost_worker.observe_transport_loss().await);
+
+        let lost_status = lost_session.status();
+        assert_eq!(lost_status["phase"], "lost");
+        assert_eq!(lost_status["failure"], "BACKEND_LOST");
+        assert_eq!(lost_status["transportLoss"], "eof");
+        if signaled {
+            assert_eq!(
+                lost_status["processExit"],
+                json!({"state": "signaled", "signal": libc::SIGKILL, "signalName": "SIGKILL"})
+            );
+        } else {
+            assert_eq!(
+                lost_status["processExit"],
+                json!({"state": "exited", "exitCode": 42})
+            );
+        }
+        crate::schema::validate(&contract::schemas()["status"], &lost_status).unwrap();
+
+        let compact = lost_session.compact_status(3);
+        assert_eq!(compact["processExit"], lost_status["processExit"]);
+
+        // Sibling session remains ready and serves commands cleanly.
+        assert_eq!(healthy_session.status()["phase"], "ready");
+        let eval = healthy_session
+            .submit(Uuid::new_v4(), evaluate(page2, "7"), 5000)
+            .unwrap();
+        let cmd = healthy_execs.try_recv().unwrap();
+        let run = tokio::spawn(async move {
+            healthy_worker.perform(cmd).await;
+            healthy_worker
+        });
+        let call = command(&mut healthy_peer, "Runtime.callFunctionOn").await;
+        reply(
+            &mut healthy_peer,
+            &call,
+            json!({"result": {"type": "object", "value": {"n": 7}}}),
+        )
+        .await;
+        assert_eq!(
+            successful(&healthy_session, eval).await["value"]["value"],
+            7
+        );
+        let mut healthy_worker = run.await.unwrap();
+
+        lost_worker.close(deadline()).await.unwrap();
+        healthy_worker.close(deadline()).await.unwrap();
+    }
+}

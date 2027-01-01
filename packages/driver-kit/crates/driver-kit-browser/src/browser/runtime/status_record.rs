@@ -97,6 +97,7 @@ pub(super) fn compact(row: &mut Value, limit: usize) {
                     | "selectedPage"
                     | "failure"
                     | "transportLoss"
+                    | "processExit"
                     | "operations"
             )
         });
@@ -144,7 +145,7 @@ pub(super) fn selection(browser: &Value) -> Value {
         return Value::Null;
     }
     let mut selection = json!({"connectionId":browser["connectionId"],"phase":browser["phase"],"selectedPage":browser["selectedPage"]});
-    for key in ["failure", "transportLoss"] {
+    for key in ["failure", "transportLoss", "processExit"] {
         if !browser[key].is_null() {
             selection[key] = browser[key].clone();
         }

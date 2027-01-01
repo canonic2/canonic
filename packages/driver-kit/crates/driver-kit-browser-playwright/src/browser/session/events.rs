@@ -155,10 +155,12 @@ impl Host {
                 let socket = match method.as_str() {
                     "open" => Some(crate::browser::har::SocketEvent::Open { status: None }),
                     "frameSent" | "frameReceived" => {
+                        let data = params["data"].as_str().unwrap_or("");
                         Some(crate::browser::har::SocketEvent::Frame {
                             sent: method == "frameSent",
                             opcode: params["opcode"].as_u64().unwrap_or(1),
-                            data: params["data"].as_str().unwrap_or(""),
+                            data,
+                            truncated: false,
                         })
                     }
                     "socketError" => Some(crate::browser::har::SocketEvent::Error),

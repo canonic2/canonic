@@ -1543,7 +1543,12 @@ async fn native_webmcp_debug_keeps_ack_completion_and_private_results_separate()
     reply(&mut peer, &enable, json!({})).await;
     let (mut worker, result) = enabling.await.unwrap();
     result.unwrap();
-    worker.apply(EventItem::Gap { dropped: 1 }).unwrap();
+    worker
+        .apply(EventItem::Gap {
+            dropped: 1,
+            scope: GapScope::ALL,
+        })
+        .unwrap();
     assert_eq!(
         worker
             .webmcp_debug_operation(
@@ -3461,7 +3466,7 @@ async fn network_response_details_are_private_scoped_and_map_native_cache_and_co
             if cached { 1000.0 } else { 3.0 }
         );
         assert_eq!(ended["complete"], true);
-        worker.diagnostics.source_gap(1, vec![]);
+        worker.diagnostics.source_gap(1, GapScope::ALL, vec![]);
         assert_eq!(
             worker
                 .network_read(
@@ -4985,7 +4990,12 @@ async fn native_trace_late_completion_retains_stream_without_repeating_end() {
         assert_eq!(result.unwrap_err().code, "TRACE_FINALIZATION_PENDING");
         assert_eq!(worker.trace_status()["traceId"], original);
         if source_loss {
-            worker.apply(EventItem::Gap { dropped: 1 }).unwrap();
+            worker
+                .apply(EventItem::Gap {
+                    dropped: 1,
+                    scope: GapScope::ALL,
+                })
+                .unwrap();
         }
         worker.apply(EventItem::Event(Event{method:"Tracing.tracingComplete".into(),session_id:Some("session-acme".into()),params:json!({"dataLossOccurred":false,"stream":"stream-acme","traceFormat":"json","streamCompression":"none"})})).unwrap();
         let stop = tokio::spawn(async move {

@@ -13,6 +13,7 @@ pub enum SocketEvent<'a> {
         sent: bool,
         opcode: u64,
         data: &'a str,
+        truncated: bool,
     },
     Error,
     Closed,
@@ -87,11 +88,17 @@ impl Capture {
                 *first = Some(first.unwrap_or(time));
                 record.value["time"] = json!(time - first.unwrap_or(time));
             }
-            SocketEvent::Frame { sent, opcode, data } => {
+            SocketEvent::Frame {
+                sent,
+                opcode,
+                data,
+                truncated,
+            } => {
                 let messages = record.value["_webSocketMessages"]
                     .as_array()
                     .map_or(0, Vec::len);
                 if messages >= MAX_MESSAGES
+                    || *truncated
                     || data.len() > MAX_BODY
                     || self.metadata_bytes + self.payload_bytes + data.len() > MAX_BYTES
                 {
@@ -155,6 +162,7 @@ mod tests {
                 sent: true,
                 opcode: 1,
                 data: "secret",
+                truncated: false,
             },
         );
         let entry = &omitted.entries.values().next().unwrap().value;
@@ -183,6 +191,7 @@ mod tests {
                 sent: true,
                 opcode: 1,
                 data: "Acme hello",
+                truncated: false,
             },
         );
         full.socket_event(
@@ -191,6 +200,18 @@ mod tests {
                 sent: false,
                 opcode: 2,
                 data: "AP8=",
+                truncated: false,
+            },
+        );
+        // A compacted oversized frame carries a short prefix with `truncated: true`.
+        // HAR must count it as dropped rather than embedding a truncated payload.
+        full.socket_event(
+            "a",
+            &SocketEvent::Frame {
+                sent: false,
+                opcode: 2,
+                data: "AAAA",
+                truncated: true,
             },
         );
         for _ in 0..MAX_MESSAGES {
@@ -200,6 +221,7 @@ mod tests {
                     sent: false,
                     opcode: 1,
                     data: "x",
+                    truncated: false,
                 },
             );
         }
@@ -216,7 +238,7 @@ mod tests {
         assert_eq!(messages[0]["data"], "Acme hello");
         assert_eq!(messages[1]["type"], "receive");
         assert_eq!(messages[1]["opcode"], 2);
-        assert_eq!(entry["_testrunDroppedMessages"], 2);
+        assert_eq!(entry["_testrunDroppedMessages"], 3);
         let archive: Value =
             serde_json::from_slice(&full.archive().unwrap().encode().unwrap()).unwrap();
         let entries = archive["log"]["entries"].as_array().unwrap();

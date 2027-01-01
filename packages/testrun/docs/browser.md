@@ -1780,21 +1780,47 @@ read loses the connection's authority; disconnect it to finish owned cleanup.
 
 History holds up to 8,192 records and 16 MiB per browser connection across contexts;
 request lookup retains up to 4,096 identities. Chrome's upstream event queue also
-holds up to 8,192 events and 16 MiB, so bursts can be collected before a read.
-Status reports counts and cursors, not message content. Reads report evicted records and forgotten
-request identities; an expired cursor or sequence returns `invalid_cursor`.
+holds up to 8,192 events and 16 MiB, with a 1 MiB per-event limit and an 8 MiB
+CDP transport message limit, so bursts can be collected before a read.
+Status reports counts and cursors, not message content. Reads report:
+
+- `dropped`: total records dropped by ring-buffer eviction or upstream source loss
+  in this capture.
+- `oldestSequence`: highest sequence number evicted from the bounded ring buffer
+  (`0` until eviction occurs).
+- `latestSequence`: latest sequence number recorded, including source gaps.
+- `gapThroughSequence`: sequence number of the latest upstream source gap
+  affecting the queried diagnostic kind(s) (`0` when none affected the queried
+  scope); cursors and `diagnostics_wait` queries starting at or after this
+  sequence remain valid.
+- `historyLossObserved`: `true` when eviction or a source gap affected the queried
+  diagnostic kind(s), and `false` when the queried scope has no missing records
+  (for example, reading `kind: "console"` after an unrelated network drop or
+  network-only ring eviction).
+
+Reads also report forgotten request and WebSocket identities; an expired cursor or
+sequence returns `invalid_cursor`.
 An oversized requested record returns bounded matching fields with
 `detailsTruncatedForRead:true` and advances the cursor. This read projection does
 not change the record's retained history or imply source-event loss.
 `diagnostics_stop` stops collection for that context and preserves bounded history.
 Chrome transport loss while no diagnostic context is active does not increment
 the capture's `dropped` count or expire stopped history. During active collection,
-source loss fences earlier cursors and clears request correlation; reads and
-status report that loss. Retention limits still apply to long or large captures.
+upstream drops beyond the 1 MiB per-event limit or queue bounds record a scoped
+source gap: already-captured records stay readable, unrelated kinds (such as
+`console` and `page_error` during a network drop) keep their cursors and waits
+valid, and affected kinds report `historyLossObserved: true`, fence pre-gap
+cursors and waits, and clear request correlation. Retention limits still apply to
+long or large captures.
 Closing a context ends its subscription. WebSocket observation is reported as
 `web_socket` events with `webSocketId`, phase, direction, opcode, payload encoding
-and encoded byte count. Filter reads or waits with `webSocketId`. Payload prefixes
-follow `includeText`; `textTruncated` marks incomplete text or base64. These
+and `payloadEncodedBytes`. WebSocket frames over 1 MiB (up to the 8 MiB transport
+message limit) are compacted in place rather than dropped as a source gap: they
+stay in history with their direction, opcode, exact `payloadEncodedBytes`, a
+bounded prefix when `includeText: true`, and `textTruncated: true`, while HAR
+captures count them in `_testrunDroppedMessages` instead of embedding truncated
+payloads. Filter reads or waits with `webSocketId`. Payload prefixes follow
+`includeText`; `textTruncated` marks incomplete text or base64. These
 events observe traffic and do not intercept it. Forgotten socket identities are
 reported separately. HAR callback replay is described below; native Chrome
 tracing is described under investigation evidence.
@@ -4396,13 +4422,27 @@ leave browsers open. Status does not change any lifetime.
 Chrome can drop diagnostic events during a burst of network activity. Status
 reports the loss and affected evidence may be incomplete; target attachment and
 startup continue because their events are retained separately from eviction.
-Critical-event overflow still loses the connection. A failed Chrome method
-includes `backendFailure` with its numeric CDP `code`, `source: "cdp-reply"`
-and `dispatch: "replied"` in the operation result. A connection loss reports
-`browser.transportLoss` and any in-flight CDP command reports the method,
-transport reason and `dispatch` as `not_dispatched` or `possibly_dispatched` in
-`backendFailure`. For a batch, inspect the completed steps and the failed
-step's `partial`. Remote stacks and data stay private.
+Critical-event overflow still loses the connection with
+`browser.transportLoss: "event_capacity"`. That happens when more than 2,048
+unconsumed critical lifecycle or control events (target attachment/detachment,
+execution contexts, dialogs, Fetch pauses, or navigation frame lifecycle events)
+accumulate, or when a single critical event exceeds 1 MiB. To avoid
+`event_capacity`, resolve pending dialogs, routes and debugger pauses promptly,
+close unused tabs instead of letting pages continuously churn frames or workers,
+and disconnect idle browsers you no longer need.
+
+A connection loss is reflected immediately in `browser_status` (`phase: "lost"`
+and `browser.transportLoss`), before another request is sent. When an owned
+Chrome browser process exits or is terminated on transport loss,
+`browser.processExit` reports the observed state (`"exited"` with `exitCode`,
+`"signaled"` with `signal` and `signalName`, or `"running"` if the process is
+still alive after transport EOF, refreshing automatically if it exits shortly
+thereafter). A failed Chrome method includes `backendFailure` with
+its numeric CDP `code`, `source: "cdp-reply"` and `dispatch: "replied"` in the
+operation result. Any in-flight CDP command during a connection loss reports the
+method, transport reason and `dispatch` as `not_dispatched` or
+`possibly_dispatched` in `backendFailure`. For a batch, inspect the completed
+steps and the failed step's `partial`. Remote stacks and data stay private.
 
 `WAIT_EXPIRED` from a status poll leaves the operation running. If a dispatched
 Chrome evaluation that returns a value reaches its own deadline, it settles

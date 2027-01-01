@@ -129,6 +129,7 @@ async fn fixture(mode: Mode) -> (Worker, tempfile::TempDir, Uuid) {
     let mut worker = Worker {
         shared: Arc::new(Shared {
             state: Mutex::new(state),
+            connection: Mutex::new(None),
             resources: Mutex::new(json!([])),
             details: Mutex::new(json!({})),
             control: Default::default(),
@@ -138,6 +139,8 @@ async fn fixture(mode: Mode) -> (Worker, tempfile::TempDir, Uuid) {
         process: None,
         fixture_stage: None,
         connection: None,
+        transport_loss_observed: false,
+        process_exit_until: None,
         events: None,
         index: Index::new(connection),
         journal: Journal::create(&private, connection).unwrap(),

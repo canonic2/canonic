@@ -15,7 +15,7 @@ pub mod wire;
 
 pub use bootstrap::{Bootstrap, Identity};
 pub use connection::{Connection, Dispatch, Error, Lane, Loss, SettledReply, Status};
-pub use events::{Event, EventItem, Events};
+pub use events::{Event, EventItem, Events, GapScope};
 pub use resources::{Index, Kind, ResourceError, Route};
 pub use schema::Error as SchemaError;
 pub use wire::RemoteError;
@@ -30,7 +30,7 @@ pub const MAX_PENDING: usize = 64;
 pub const MAX_RETIRED_CALLS: usize = 4096;
 pub const CONTROL_RESERVE: usize = 8;
 pub const MAX_EVENTS: usize = 8192;
-pub const MAX_CRITICAL_EVENTS: usize = 256;
+pub const MAX_CRITICAL_EVENTS: usize = 2048;
 pub const MAX_EVENT_BYTES: usize = 1024 * 1024;
 pub const MAX_EVENTS_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RETAINED_BYTES: usize = 16 * 1024 * 1024;

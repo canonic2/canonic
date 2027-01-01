@@ -828,7 +828,7 @@ async fn diagnostics_cannot_evict_critical_events_and_report_loss() {
     buffer.close();
     assert!(matches!(
         events.next().await,
-        Some(EventItem::Gap { dropped: 1 })
+        Some(EventItem::Gap { dropped: 1, .. })
     ));
     assert!(
         matches!(events.next().await, Some(EventItem::Event(Event { method, .. })) if method == "Target.targetDestroyed")

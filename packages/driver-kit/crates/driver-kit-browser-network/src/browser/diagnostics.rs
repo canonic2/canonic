@@ -29,7 +29,7 @@ pub const SUBSCRIPTIONS: &[&str] = &[
     "requestFailed",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticKind {
     Console,
@@ -39,6 +39,24 @@ pub enum DiagnosticKind {
     RequestFinished,
     RequestFailed,
     WebSocket,
+}
+
+impl DiagnosticKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Console,
+        Self::PageError,
+        Self::Request,
+        Self::Response,
+        Self::RequestFinished,
+        Self::RequestFailed,
+        Self::WebSocket,
+    ];
+    pub const NETWORK: &'static [Self] = &[
+        Self::Request,
+        Self::Response,
+        Self::RequestFinished,
+        Self::RequestFailed,
+    ];
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -287,6 +305,8 @@ pub struct Diagnostics {
     bytes: usize,
     sequence: u64,
     evicted_through: u64,
+    evicted_by_kind: BTreeMap<DiagnosticKind, u64>,
+    source_gap_by_kind: BTreeMap<DiagnosticKind, u64>,
     dropped: u64,
     requests: HashMap<ObjectRef, (Uuid, bool)>,
     request_ids: HashMap<Uuid, ObjectRef>,
@@ -311,14 +331,36 @@ struct RequestState {
 }
 
 impl Diagnostics {
-    /// An upstream gap has no reliable position among queued records. Fence all
-    /// earlier cursors rather than allowing a wait to claim complete history.
+    /// Record an upstream drop affecting all diagnostic kinds without deleting
+    /// already-captured records. Affected cursors and waits are fenced at the gap.
     pub fn source_gap(&mut self, dropped: u64) {
+        self.source_gap_for_kinds(dropped, DiagnosticKind::ALL);
+    }
+    /// Record an upstream drop scoped to the affected diagnostic kinds. Retained
+    /// records stay readable, and unrelated kinds keep their cursors valid.
+    pub fn source_gap_for_kinds(&mut self, dropped: u64, kinds: &[DiagnosticKind]) {
         self.sequence += 1;
-        self.evicted_through = self.sequence;
         self.dropped = self.dropped.saturating_add(dropped);
-        self.events.clear();
-        self.bytes = 0;
+        for &kind in kinds {
+            self.source_gap_by_kind.insert(kind, self.sequence);
+        }
+    }
+    pub(super) fn gap_through(&self, kinds: &[DiagnosticKind]) -> u64 {
+        kinds
+            .iter()
+            .filter_map(|kind| self.source_gap_by_kind.get(kind).copied())
+            .max()
+            .unwrap_or(0)
+    }
+    pub(super) fn evicted_through_kinds(&self, kinds: &[DiagnosticKind]) -> u64 {
+        kinds
+            .iter()
+            .filter_map(|kind| self.evicted_by_kind.get(kind).copied())
+            .max()
+            .unwrap_or(0)
+    }
+    pub(super) fn loss_observed(&self, kinds: &[DiagnosticKind]) -> bool {
+        self.evicted_through_kinds(kinds) > 0 || self.gap_through(kinds) > 0
     }
     pub fn forget_requests(&mut self, count: usize) {
         self.forgotten_requests = self.forgotten_requests.saturating_add(count as u64);
@@ -485,11 +527,18 @@ impl Diagnostics {
                 break;
             };
             self.bytes -= serde_json::to_vec(&oldest).expect("Diagnostic JSON").len();
-            self.evicted_through = oldest["sequence"].as_u64().expect("Sequence");
+            let seq = oldest["sequence"].as_u64().expect("Sequence");
+            self.evicted_through = seq;
+            if let Ok(evicted_kind) =
+                serde_json::from_value::<DiagnosticKind>(oldest["kind"].clone())
+            {
+                self.evicted_by_kind.insert(evicted_kind, seq);
+            }
             self.dropped += 1;
         }
         if bytes > MAX_BYTES {
             self.evicted_through = self.sequence;
+            self.evicted_by_kind.insert(kind, self.sequence);
             self.dropped += 1;
             return;
         }
@@ -545,13 +594,36 @@ impl Diagnostics {
     }
 
     pub fn read(&self, context: Reference, query: &Query) -> Result<Value, &'static str> {
+        let kinds = query
+            .kind
+            .as_ref()
+            .map_or(DiagnosticKind::ALL, std::slice::from_ref);
+        self.read_for_kinds(context, query, kinds)
+    }
+
+    pub fn read_for_kinds(
+        &self,
+        context: Reference,
+        query: &Query,
+        kinds: &[DiagnosticKind],
+    ) -> Result<Value, &'static str> {
+        self.read_with_gap(context, query, kinds)
+    }
+
+    fn read_with_gap(
+        &self,
+        context: Reference,
+        query: &Query,
+        kinds: &[DiagnosticKind],
+    ) -> Result<Value, &'static str> {
+        let gap = self.gap_through(kinds);
         query.validate()?;
         let after = query
             .sequence
             .map(|sequence| sequence - 1)
             .or(query.after)
             .unwrap_or(self.evicted_through);
-        if after < self.evicted_through {
+        if after < self.evicted_through || (query.after.is_some() && after < gap) {
             return Err("DIAGNOSTIC_CURSOR_EXPIRED");
         }
         if query
@@ -615,11 +687,11 @@ impl Diagnostics {
             cursor = through;
         }
         Ok(
-            json!({"context":context,"events":events,"nextCursor":cursor,"hasMore":more,"oldestCursor":self.evicted_through,"latestCursor":self.sequence,"observedRange":{"after":after,"through":through},"latestOnly":query.latest,"dropped":self.dropped,"forgottenRequestIdentities":self.forgotten_requests,"forgottenWebSocketIdentities":self.forgotten_sockets,"active":self.active(context),"subscriptionPending":self.pending.contains(&context),"textIncluded":query.include_text,"bodiesIncluded":false,"headersIncluded":false,"correlation":if query.correlation.is_some(){"source-identity-or-unproven-candidates"}else{"exact-network-identity-only"}}),
+            json!({"context":context,"events":events,"nextCursor":cursor,"hasMore":more,"oldestCursor":self.evicted_through,"latestCursor":self.sequence,"gapThroughSequence":gap,"observedRange":{"after":after,"through":through},"latestOnly":query.latest,"dropped":self.dropped,"historyLossObserved":self.loss_observed(kinds),"forgottenRequestIdentities":self.forgotten_requests,"forgottenWebSocketIdentities":self.forgotten_sockets,"active":self.active(context),"subscriptionPending":self.pending.contains(&context),"textIncluded":query.include_text,"bodiesIncluded":false,"headersIncluded":false,"correlation":if query.correlation.is_some(){"source-identity-or-unproven-candidates"}else{"exact-network-identity-only"}}),
         )
     }
     pub fn summary(&self) -> Value {
-        json!({"activeContexts":self.active,"pendingContexts":self.pending,"records":self.events.len(),"bytes":self.bytes,"dropped":self.dropped,"oldestCursor":self.evicted_through,"latestCursor":self.sequence,"forgottenRequestIdentities":self.forgotten_requests,"forgottenWebSocketIdentities":self.forgotten_sockets})
+        json!({"activeContexts":self.active,"pendingContexts":self.pending,"records":self.events.len(),"bytes":self.bytes,"dropped":self.dropped,"historyLossObserved":self.loss_observed(DiagnosticKind::ALL),"oldestCursor":self.evicted_through,"latestCursor":self.sequence,"forgottenRequestIdentities":self.forgotten_requests,"forgottenWebSocketIdentities":self.forgotten_sockets})
     }
 }
 
