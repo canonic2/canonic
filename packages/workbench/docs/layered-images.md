@@ -479,6 +479,10 @@ the file has, so you can see what else there is to draw.
 [`image artboard list`](#list-the-artboards) lists them all.
 An id the file does not have is refused with the ids it does have.
 
+You do not have to write artboards and pages by hand:
+[`image artboard edit`](#change-artboards-and-pages) adds, copies, resizes
+and reorders them, and turns a file with one `canvas` into one with pages.
+
 [On the canvas](#see-it-on-the-canvas), a file with pages shows its first
 artboard.
 
@@ -709,20 +713,22 @@ workbench image layer edit brand.design.json --operations '[
 ]'
 ```
 
-An artboard's `export` is written in the file, beside its `width` and
-`height`. A file with one `canvas` writes it inside `canvas`.
+[`image artboard edit`](#change-artboards-and-pages) sets an artboard's
+`export` the same way, with `artboard` in place of `layer`. In a file with
+one `canvas`, leave `artboard` out: the settings are written inside
+`canvas`.
 
 ## Find and look at layers
 
 A file with several artboards and many layers is long to read, and it says
-where a layer is written, not where it ends up on the picture. Three commands
+where a layer is written, not where it ends up on the picture. Four commands
 answer both without drawing anything, and `image compose` can draw only the
 part you want to look at. None of them changes the file; `image compose`
 saves a picture only with `--out`.
 
-Agents use the tools of the same words: `image_artboard_list`,
-`image_layer_list`, `image_layer_show` and `image_compose`, with each flag as
-an argument of its name.
+Agents use the tools of the same words: `image_page_list`,
+`image_artboard_list`, `image_layer_list`, `image_layer_show` and
+`image_compose`, with each flag as an argument of its name.
 
 Every result names the file's `revision`, a long code that changes whenever
 the file's JSON does. Two results with the same revision describe the same
@@ -755,6 +761,22 @@ This command reads only the JSON, so it works outside a project and for a
 file whose photos are missing. It still checks the JSON as the other
 commands do: a file they refuse, such as one that gives two layers the same
 id, is refused here with the same message.
+
+### List the pages
+
+```sh
+workbench image page list covers/launch.design.json
+```
+
+```text
+  Page    Name             Artboards
+  launch  Launch campaign  2
+```
+
+**Artboards** counts the artboards on the page, which can be none: a page
+you have just added is listed here and has nothing for `artboard list` to
+show. A file written as one `canvas` has no pages. Like `artboard list`,
+this command reads only the JSON.
 
 ### List an artboard's layers
 
@@ -1178,12 +1200,194 @@ such as one that adds an image layer for a file that is not there.
 | `timeout` | Another Workbench command or agent was writing a layered image until this edit stopped waiting | Run the edit again |
 | `history_unavailable` | Workbench could not keep a copy of the version the edit would write over, so it wrote nothing | The message says why. See [what the history keeps](#what-the-history-keeps-and-where) |
 
+## Change artboards and pages
+
+`image layer edit` changes the layers of one artboard. `image artboard edit`
+changes the artboards themselves and the pages they are on: it adds, copies,
+removes, renames, resizes and reorders them. You name artboards and pages by
+id, as you name layers.
+
+```sh
+workbench image artboard edit covers/launch.design.json --operations '[
+  {"resize": {"artboard": "wide", "height": 690, "anchor": "center"}},
+  {"reorder": {"artboard": "wide", "before": "square"}}
+]'
+```
+
+In the [campaign file](#keep-several-artboards-in-one-file), this makes the
+link preview 60 pixels taller and puts it first on its page. The result says
+that the file was written, gives its new `revision` and lists each artboard
+that changed:
+
+```text
+  Artboard  Change   Page    Size        What changed
+  wide      changed  launch  1200 × 690  height, layers, was artboard 1
+```
+
+**What changed** names what the artboard now writes differently, with
+`layers` when its layers were moved, then where the artboard was: the id it
+had, its place on its page counted from 0, and the page when it came from
+another. Here the photo was moved 30 pixels down, so it sits where it did
+from the artboard's centre.
+
+Pages that changed are listed the same way in a second table. Agents use the
+`image_artboard_edit` tool with `file` and `operations`.
+
+An artboard edit works as [a layer edit does](#how-an-edit-works): the
+operations run in order, all of them or none; `--dry-run` shows the result
+without writing; `--if-revision` holds the edit to
+[the version you looked at](#edit-the-version-you-looked-at); it takes a file
+or a folder, not an archive; and
+[`image history undo`](#undo-redo-and-compare-versions) takes it back. Up to
+100 operations fit in one edit, and `--operations` takes `@` and a JSON or
+YAML file. Three things differ:
+
+- **It changes the whole file,** so there is no `--artboard`.
+- **It draws nothing.** It reads only the JSON, so it runs outside a project
+  and on a file whose photos are missing, and its result has no picture. To
+  see an artboard afterwards, [draw it](#keep-several-artboards-in-one-file)
+  or [compare the two versions](#compare-two-versions).
+- **Locks do not hold artboards.** `locked` protects a layer from layer
+  edits. An artboard you remove, copy or resize takes its locked layers with
+  it.
+
+### The artboard and page operations
+
+| Operation | What you give | What it does |
+| --- | --- | --- |
+| `add` | `artboard`, and at most one of `page`, `before`, `after` | Adds an artboard written as [the file writes one](#keep-several-artboards-in-one-file), with an `id` of its own and any `layers`. It goes at the end of the page `page` names, right before or after the artboard `before` or `after` names, or at the end of the last page |
+| `remove` | `artboard` | Removes the artboard and its layers |
+| `duplicate` | `artboard`, optionally `as` | Adds a copy right after the artboard. The copy's id is `as`, or the artboard's id with `-copy`, then `-copy-2`. Its layers get new ids the same way |
+| `reorder` | `artboard`, and one of `before`, `after`, `page` | Moves the artboard right before or after another one, on whichever page that one is, or to the end of a page |
+| `set` | `artboard`, `properties` | Changes what the file writes for the artboard: its `id`, `name`, `width`, `height`, `colour` and `export`. A value replaces one and `null` removes it, as for [a layer's `set`](#the-operations). It does not take `layers` |
+| `resize` | `artboard`, `width`, `height` or both, optionally `anchor` | Sets the size in whole pixels and keeps the layers in place, as [below](#resize-an-artboard) |
+| `add-page` | `id`, optionally `name`, and at most one of `before`, `after` | Adds a page without artboards, after the last page or beside another |
+| `remove-page` | `page` | Removes the page and every artboard on it |
+| `duplicate-page` | `page`, optionally `as` | Adds a copy right after the page, with new ids for the page, its artboards and their layers |
+| `reorder-page` | `page`, and `before` or `after` | Moves the page right before or after another one |
+| `set-page` | `page`, `properties` | Changes the page's `id` and `name` |
+| `paginate` | `page`, `artboard` | Turns a file with one `canvas` into a file with pages, as [below](#turn-one-canvas-into-pages) |
+| `set-document` | `properties` | Changes what the file writes beside its canvas, layers and pages, such as `version`, `colour_space` and `fonts` |
+
+When `set` or `set-page` gives a new `id`, the operations after it use that
+id. Every page, artboard and layer needs an id no other has: an edit that
+would give two of them the same id is refused.
+
+To add [export settings](#export-the-files-a-layered-image-ships) to an
+artboard, set its `export`:
+
+```sh
+workbench image artboard edit covers/launch.design.json --operations '[
+  {"set": {"artboard": "wide", "properties": {"export": [
+    {"format": "png"},
+    {"format": "webp", "scale": 2}
+  ]}}}
+]'
+```
+
+### Resize an artboard
+
+`resize` changes the artboard's size and leaves its picture alone. `anchor`
+names the point that stays where it is against the layers, and the artboard
+grows or is cut on the other sides:
+
+| `anchor` | Where the artboard grows or is cut |
+| --- | --- |
+| `top-left`, the default | On the right and at the bottom. No layer is rewritten |
+| `top`, `bottom` | Equally on the left and the right, and at the bottom or the top |
+| `left`, `right` | Equally at the top and the bottom, and on the right or the left |
+| `center` | Equally on all four sides |
+| `top-right`, `bottom-left`, `bottom-right` | On the two sides away from that corner |
+
+Workbench moves the artboard's layers to keep them in place: their `x` and
+`y` count from the artboard's top left corner, which moves unless the anchor
+is `top-left`. Layers inside a group move with their group. Nothing is
+removed: a layer that a smaller artboard no longer shows is still in the
+file.
+
+A `width` or `height` given to `set` changes the size as `resize` from the
+top left corner does.
+
+### Turn one canvas into pages
+
+A file with one `canvas` is one artboard without an id. `set` and `resize`
+work on it without `artboard`:
+
+```sh
+workbench image artboard edit covers/night-drive.json \
+  --operations '[{"resize": {"width": 1600, "anchor": "center"}}]'
+```
+
+`set-document` works on it too. Every other operation needs pages, and
+`paginate` makes them: the canvas becomes an artboard with the id you give,
+holding the file's layers, on a page with the id you give.
+
+```sh
+workbench image artboard edit covers/night-drive.json --operations '[
+  {"paginate": {"page": "covers", "artboard": "night-drive"}},
+  {"duplicate": {"artboard": "night-drive", "as": "night-drive-wide"}},
+  {"resize": {"artboard": "night-drive-wide", "width": 1600, "anchor": "center"}}
+]'
+```
+
+Pages need `"version": 2`. When the file does not say it yet, `paginate`
+writes it, and a note in the result says so. Once a file has pages, each
+artboard's saved and exported files
+[carry its id](#keep-several-artboards-in-one-file), so decide the artboard's
+id with the file names in mind.
+
+### What an artboard edit's result has
+
+With `--json`, and for agents:
+
+| Field | Meaning |
+| --- | --- |
+| `source` | The file, the `form` it is kept in, the `revision` the operations were applied to, and `colourSpace` when it is not sRGB |
+| `revision` | The file's revision after the edit |
+| `changed`, `dryRun`, `written`, `document`, `operations` | As for [a layer edit](#what-the-result-has) |
+| `artboards`, `artboardsTotal` | The first 16 artboards that changed, and how many there are |
+| `pages`, `pagesTotal` | The first 16 pages that changed, and how many there are |
+| `properties` | The names of what the file itself writes differently, such as `version` or `colour_space` |
+| `notes`, `notesTotal` | What the edit did that you did not ask for by name, such as writing `"version": 2` |
+
+Each of `artboards` is the artboard as
+[`artboard list`](#list-the-artboards) gives it, with `index`, its place on
+its page from 0, and `change`: `added`, `removed` or `changed`. A changed
+artboard also has `properties`, the names of what it writes differently, and
+`was`: its earlier `id` when it has a new one, its earlier `page` when it
+moved to another page, and its earlier `index` when it is at another place,
+which an artboard on another page always is. Renaming a page moves none of
+its artboards: the page is listed with the id it had. A removed artboard is
+given as it was. Each of `pages` is the page as
+[`page list`](#list-the-pages) gives it, with `change`, `properties` and
+`was` the same way.
+
+The lists hold the artboards and pages your operations named or made, the
+ones they copied included. An artboard that only moved one place because
+another was added before it is not listed; `artboard list` gives every
+artboard as it is now.
+
+An edit whose operations leave the file as it was, such as adding an
+artboard and removing it again, writes nothing and says so in `notes`.
+
+### When an artboard edit is refused
+
+| Error | What happened | What to do |
+| --- | --- | --- |
+| `invalid_arguments` | An operation names an artboard or a page the file lacks, gives two places for one artboard, names an `as` the file already has, or asks for pages in a file with one `canvas`; or the file is read-only | The message starts with the operation's number and names the ids the file has, or says to `paginate` first |
+| `edit_invalid` | An operation is not one of the thirteen, or would leave a file that is not a layered image, such as two artboards with one id or an artboard less than 1 pixel wide | Correct that operation; the message starts with its number |
+| `document_changed` | The file is not at the revision you gave, or changed while the edit ran | List the artboards again, then edit with the new revision |
+| `image_unsupported` | The layered image is an archive, or `set-document` gives a `version` this Workbench does not read | Unpack the archive and edit the folder, or update Workbench |
+| `limit_exceeded` | More than 100 operations, or an edit that makes the file larger than a [layered image may be](#limits) | Split the operations over several edits, or remove artboards |
+| `timeout` | The edit took longer than the `--timeout` you gave, or another Workbench command or agent was writing a layered image until this edit stopped waiting. Nothing was written | Run the edit again, with a longer timeout when it gave one |
+| `history_unavailable` | Workbench could not keep a copy of the version the edit would write over, so it wrote nothing | The message says why. See [what the history keeps](#what-the-history-keeps-and-where) |
+
 ## Undo, redo and compare versions
 
-Before `image layer edit` writes a layered image, Workbench keeps a copy of
-the version it is about to write over, and then of the one it wrote. You can
-take an edit back, make it again, and see what differs between any two
-versions.
+Before `image layer edit` or `image artboard edit` writes a layered image,
+Workbench keeps a copy of the version it is about to write over, and then of
+the one it wrote. You can take an edit back, make it again, and see what
+differs between any two versions.
 
 ```sh
 workbench image history undo covers/night-drive.json
@@ -1564,8 +1768,10 @@ before they join the picture. A file that nests very many of them over the
 same large area is refused with a message that says so; nest fewer, or draw
 a smaller artboard.
 
-One [edit](#change-layers) takes up to 100 operations, and `group`, `align`
-and `distribute` up to 64 layers each. A file's
+One edit, of [layers](#change-layers) or of
+[artboards and pages](#change-artboards-and-pages), takes up to 100
+operations, and `group`, `align` and `distribute` up to 64 layers each. A
+file's
 [history](#what-the-history-keeps-and-where) keeps up to 100 versions and
 128 MiB.
 
