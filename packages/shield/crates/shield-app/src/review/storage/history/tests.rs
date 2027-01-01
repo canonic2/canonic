@@ -348,7 +348,7 @@ fn busy_history_marks_lost_decisions_and_completions() {
     drop(guard);
     let state = store.read_history().unwrap();
     assert!(!state.history_available);
-    assert!(error_path(&store, &state).unwrap().exists());
+    assert!(error_path(&store.directory, &state).unwrap().exists());
     assert!(
         state
             .events
@@ -381,7 +381,7 @@ fn busy_history_marks_lost_decisions_and_completions() {
     drop(guard);
     let state = store.read_history().unwrap();
     assert!(!state.history_available);
-    assert!(error_path(&store, &state).unwrap().exists());
+    assert!(error_path(&store.directory, &state).unwrap().exists());
     assert!(
         state
             .events
@@ -604,14 +604,15 @@ fn recent_scans_stop_when_visitors_break_and_ignore_records_beyond_the_tail() {
     assert_eq!(tail_matches(3), 0);
     // An explicit review reads the whole retained window.
     let mut reviewed = 0;
-    let complete = review_scan(&store, &store.read_checkpoint().unwrap(), |event| {
+    let scanned = review_scan(&store, &store.read_checkpoint().unwrap(), |event| {
         if event["details"]["operation"] == operation {
             reviewed += 1;
         }
         ControlFlow::Continue(())
     })
     .unwrap();
-    assert_eq!((reviewed, complete), (5, true));
+    assert_eq!((reviewed, scanned.complete), (5, true));
+    assert!(scanned.warning.is_none());
     // The next append seals that oversized segment; the tail spans both.
     decision(&context, "routine");
     assert_eq!(segments(&store, &state).unwrap().len(), 2);
@@ -630,20 +631,52 @@ fn torn_tail_is_preserved_and_only_complete_new_records_are_published() {
         .unwrap()
         .write_all(b"{\"event\":")
         .unwrap();
-    assert!(!store.read_history().unwrap().history_available);
-    assert_eq!(store.read_history().unwrap().events.len(), 1);
+    let torn = store.read_history().unwrap();
+    assert!(!torn.history_available);
+    assert_eq!(torn.events.len(), 1);
+    assert_eq!(torn.history_warning.unwrap()["reason"], "interrupted_write");
     decision(&context, "second");
     let loaded = store.read_history().unwrap();
     assert_eq!(loaded.events.len(), 2);
     assert!(!loaded.history_available);
+    let warning = loaded.history_warning.unwrap();
+    assert_eq!(warning["reason"], "records_not_saved");
+    // The record was created by this recovery, not when the write was torn.
+    assert!(warning["affected"]["from"].is_null(), "{warning}");
     assert_eq!(
-        fs::read(error_path(&store, &state).unwrap()).unwrap(),
+        fs::read(error_path(&store.directory, &state).unwrap()).unwrap(),
         b"{\"event\":"
     );
     review::history_settings(&context, None, None, true, &|| Ok(())).unwrap();
     let loaded = store.read_history().unwrap();
-    assert!(loaded.history_available);
+    assert!(loaded.history_available && loaded.history_warning.is_none());
     assert_eq!(loaded.events, [] as [Value; 0]);
+}
+#[test]
+fn recorded_failures_bound_the_loss_only_where_the_time_is_known() {
+    let (root, context) = enrolled();
+    decision(&context, "first");
+    let store = Store::open(root.path()).unwrap();
+    let state = store.read_checkpoint().unwrap();
+    assert!(recorded_failure(&store.directory, &state).is_none());
+    mark_failure(&store, &state);
+    let marker = error_path(&store.directory, &state).unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&marker)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_767_225_605))
+        .unwrap();
+    let warning = recorded_failure(&store.directory, &state).unwrap();
+    assert_eq!(warning["reason"], "records_not_saved");
+    assert_eq!(
+        warning["affected"],
+        json!({"from":"2026-01-01T00:00:05Z","to":null,"records":"unknown"})
+    );
+    // The reader reports the same warning and keeps what was saved.
+    let loaded = store.read_history().unwrap();
+    assert_eq!(loaded.history_warning, Some(warning));
+    assert_eq!(loaded.events.len(), 1);
 }
 #[test]
 fn corruption_does_not_change_authority_and_clear_can_recover() {
@@ -704,6 +737,10 @@ fn appends_never_read_earlier_records_so_corruption_is_reader_evidence() {
     let loaded = store.read_history().unwrap();
     assert!(!loaded.history_available);
     assert_eq!(loaded.events, [] as [Value; 0]);
+    assert_eq!(
+        loaded.history_warning.unwrap()["reason"],
+        "unreadable_history"
+    );
 }
 #[test]
 fn retention_controls_and_late_completion_do_not_restore_pruned_commands() {
@@ -756,7 +793,7 @@ fn captured_readers_keep_their_snapshot_through_later_appends_rotation_and_pruni
         observations::decision(&context, json!({"operation":operation(&format!("later-{n}")),"request":{"padding":"x".repeat(6500)},"evaluation":{"decision":"deny"}})).unwrap();
     }
     assert_eq!(segments(&store, &state).unwrap()[0].sequence, 0);
-    finish(Ok(view), &mut state);
+    finish(Ok(view), &mut state).unwrap();
     assert!(state.history_available && !state.history_evicted);
     let names: Vec<_> = state
         .events
@@ -793,7 +830,7 @@ fn holes_after_a_pinned_oldest_segment_report_byte_pressure_loss() {
         )
         .unwrap();
     }
-    finish(capture(&store, &state), &mut state);
+    finish(capture(&store, &state), &mut state).unwrap();
     assert!(state.history_available);
     assert!(
         state.history_evicted,
@@ -1235,7 +1272,7 @@ fn failed_optional_publication_marks_incomplete_history_without_changing_authori
         fs::read(store.directory.join("state.json")).unwrap(),
         before
     );
-    assert!(error_path(&store, &state).unwrap().exists());
+    assert!(error_path(&store.directory, &state).unwrap().exists());
 }
 
 #[test]

@@ -255,7 +255,7 @@ pub(super) fn initialize_in_cache(
     cache_dir: Option<&Path>,
     baseline: bool,
 ) -> Result<Value, Error> {
-    let root = start.canonicalize()?;
+    let root = review::selected_folder(start)?;
     // The policy files are the policy: a folder that has them, such as a clone,
     // worktree or copy, is already initialized and needs no review.
     if crate::layout::init_destination(&root).exists() {

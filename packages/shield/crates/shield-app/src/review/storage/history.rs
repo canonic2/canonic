@@ -5,6 +5,7 @@
 //! the decisions of the one segment it seals. Readers capture segment handles and
 //! the active boundary under the lock, then verify, correlate and retain outside it.
 mod correlation;
+mod health;
 pub(super) mod inline;
 mod legacy;
 mod locking;
@@ -83,12 +84,24 @@ struct Segment {
 pub(in crate::review) struct View {
     _reader: File,
     segments: Vec<(u64, File, u64)>,
-    complete: bool,
+    /// Why records are known to be missing; `None` when nothing shows a loss.
+    warning: Option<Value>,
 }
 
+/// How far a scan of the retained window got, and what the journal lost.
+pub(in crate::review) struct Scan {
+    /// The scan reached the end of the retained window.
+    pub(in crate::review) complete: bool,
+    pub(in crate::review) warning: Option<Value>,
+}
+
+pub(in crate::review) use health::{recorded as recorded_failure, unreadable};
 #[cfg(test)]
 pub(in crate::review) use locking::lock_diagnostics;
 pub(in crate::review) use locking::{lock, lock_control, lock_optional};
+#[cfg(test)]
+pub(in crate::review) use resources::hold_readers;
+pub(in crate::review) use resources::wait_for_reader;
 
 /// Mask transient comparison hashes before they enter the journal. The key
 /// stays in local state and is never included in an exported observation.
@@ -210,10 +223,8 @@ fn segment_path(store: &Store, digest: &str, sequence: u64, decisions: Option<u6
     })
 }
 /// The generation's preserved failure record, shared by all of its segments.
-fn error_path(store: &Store, state: &State) -> Result<PathBuf, Error> {
-    Ok(store
-        .directory
-        .join(format!("history-{}.error", digest(state)?)))
+fn error_path(directory: &Path, state: &State) -> Result<PathBuf, Error> {
+    Ok(directory.join(format!("history-{}.error", digest(state)?)))
 }
 fn number(text: &str, width: Option<usize>) -> Result<u64, Error> {
     let shaped = width.map_or(!text.is_empty() && text.len() <= 6, |w| text.len() == w);
@@ -264,9 +275,21 @@ fn segments(store: &Store, state: &State) -> Result<Vec<Segment>, Error> {
     Ok(found)
 }
 /// Captures the current generation's bounded view for reading outside the lock.
+/// Refuses with [`Error::Locked`] while every reader slot is held.
 pub(in crate::review) fn capture(store: &Store, state: &State) -> Result<View, Error> {
+    capture_with(store, state, None)
+}
+/// [`capture`] through the slot [`wait_for_reader`] obtained, if it did.
+pub(in crate::review) fn capture_with(
+    store: &Store,
+    state: &State,
+    slot: Option<File>,
+) -> Result<View, Error> {
     crate::diagnostics::trace::count("history.captures", 1);
-    let reader = resources::reader(store)?;
+    let reader = match slot {
+        Some(slot) => slot,
+        None => resources::reader(store)?,
+    };
     let list = segments(store, state)?;
     let mut segments = Vec::with_capacity(list.len());
     let mut bytes = 0_u64;
@@ -296,27 +319,37 @@ pub(in crate::review) fn capture(store: &Store, state: &State) -> Result<View, E
     Ok(View {
         _reader: reader,
         segments,
-        complete: tail && !error_path(store, state)?.exists(),
+        warning: recorded_failure(&store.directory, state)
+            .or_else(|| (!tail).then(health::interrupted)),
     })
 }
-/// Reads a captured view into the reader's correlated, retained events.
-pub(in crate::review) fn finish(view: Result<View, Error>, state: &mut State) {
+/// Reads a captured view into the reader's correlated, retained events. Damaged
+/// history reads as unavailable; a busy one is refused, because its records are
+/// intact and an empty result would hide them.
+pub(in crate::review) fn finish(view: Result<View, Error>, state: &mut State) -> Result<(), Error> {
     let read = view.and_then(|view| {
-        let complete = view.complete;
-        read(view, state).map(|events| (events, complete))
+        let warning = view.warning.clone();
+        read(view, state).map(|events| (events, warning))
     });
-    if let Ok(((events, evicted), complete)) = read {
-        crate::diagnostics::trace::count("history.correlations", 1);
-        state.events = correlation::view(events, state.settings.history_limit);
-        state.trim();
-        state.history_available = complete;
-        state.history_evicted =
-            evicted && distinct_decisions(&state.events) < state.settings.history_limit;
-    } else {
-        state.events.clear();
-        state.history_available = false;
-        state.history_evicted = false;
+    match read {
+        Ok(((events, evicted), warning)) => {
+            crate::diagnostics::trace::count("history.correlations", 1);
+            state.events = correlation::view(events, state.settings.history_limit);
+            state.trim();
+            state.history_available = warning.is_none();
+            state.history_warning = warning;
+            state.history_evicted =
+                evicted && distinct_decisions(&state.events) < state.settings.history_limit;
+        }
+        Err(Error::Locked) => return Err(Error::Locked),
+        Err(_) => {
+            state.events.clear();
+            state.history_available = false;
+            state.history_warning = Some(unreadable());
+            state.history_evicted = false;
+        }
     }
+    Ok(())
 }
 fn distinct_decisions(events: &[Value]) -> usize {
     events
@@ -384,7 +417,12 @@ pub(in crate::review) fn recent(
     state: &State,
     visit: impl FnMut(&Value) -> ControlFlow<()>,
 ) -> Result<bool, Error> {
-    scan(store, state, TAIL_BUDGET as u64, visit)
+    // A hook reply omits this text rather than wait for a reader slot.
+    let view = {
+        let _guard = lock(store)?;
+        capture(store, state)?
+    };
+    scan(view, state, TAIL_BUDGET as u64, visit)
 }
 
 /// Visits verified events newest-first across the whole retained window, for
@@ -393,21 +431,26 @@ pub(in crate::review) fn review_scan(
     store: &Store,
     state: &State,
     visit: impl FnMut(&Value) -> ControlFlow<()>,
-) -> Result<bool, Error> {
-    scan(store, state, STORE_LIMIT as u64, visit)
+) -> Result<Scan, Error> {
+    let slot = wait_for_reader(store)?;
+    let view = {
+        let _guard = lock(store)?;
+        capture_with(store, state, slot)?
+    };
+    let warning = view.warning.clone();
+    Ok(Scan {
+        complete: scan(view, state, STORE_LIMIT as u64, visit)?,
+        warning,
+    })
 }
 
 /// Returns whether the scan reached the end of the retained window.
 fn scan(
-    store: &Store,
+    view: View,
     state: &State,
     mut budget: u64,
     mut visit: impl FnMut(&Value) -> ControlFlow<()>,
 ) -> Result<bool, Error> {
-    let view = {
-        let _guard = lock(store)?;
-        capture(store, state)?
-    };
     let complete = view
         .segments
         .first()
@@ -648,7 +691,7 @@ pub(in crate::review) fn encode(
         if !purge {
             let current = store.read_checkpoint()?;
             let view = capture(store, &current)?;
-            if !view.complete {
+            if view.warning.is_some() {
                 return Err(Error::Invalid(
                     "preserve corrupt history before changing retention; clear to reset",
                 ));
@@ -715,7 +758,7 @@ pub(in crate::review) fn publish(store: &Store, state: &State) -> Result<(), Err
         });
     }
     let mut file = open_active(&list, state)?;
-    recover_tail(&error_path(store, state)?, &mut file.0)?;
+    recover_tail(&error_path(&store.directory, state)?, &mut file.0)?;
     let length = file.0.metadata()?.len();
     if length > file.1 && length + records.len() as u64 > SEGMENT_LIMIT as u64 {
         rotate(store, state, &mut list, &mut file.0, file.1)?;
@@ -875,7 +918,7 @@ fn recover_tail(recovery: &Path, file: &mut File) -> Result<(), Error> {
 pub(in crate::review) fn mark_failure(store: &Store, state: &State) {
     // Marker presence is sufficient. An empty file needs no payload budget or
     // capacity scan, which could race a segment rotation under the history lock.
-    if let Ok(path) = error_path(store, state)
+    if let Ok(path) = error_path(&store.directory, state)
         && let Ok(Some(file)) = create_error_record(&path)
     {
         let _ = sync(&file);

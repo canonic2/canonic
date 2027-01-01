@@ -478,6 +478,7 @@ fn history_next(command: &HistoryCommand) -> Option<(Vec<String>, Option<u64>)> 
             page,
             denied,
             approved,
+            decision,
             agent,
             session_id,
             authorization_kind,
@@ -491,6 +492,7 @@ fn history_next(command: &HistoryCommand) -> Option<(Vec<String>, Option<u64>)> 
                 words.push("--approved".into());
             }
             for (flag, value) in [
+                ("--decision", decision),
                 ("--agent", agent),
                 ("--session-id", session_id),
                 ("--authorization-kind", authorization_kind),
@@ -868,6 +870,8 @@ mod tests {
             "history",
             "list",
             "--denied",
+            "--decision",
+            "ask",
             "--agent",
             "codex",
             "--limit",
@@ -881,7 +885,7 @@ mod tests {
             ),
             input.project.as_deref(),
         );
-        assert!(output.contains("Next page: shield --project '/acme/example folder' history list --denied --agent codex --limit 7 --cursor opaque"),"{output}");
+        assert!(output.contains("Next page: shield --project '/acme/example folder' history list --denied --decision ask --agent codex --limit 7 --cursor opaque"),"{output}");
     }
 
     #[test]

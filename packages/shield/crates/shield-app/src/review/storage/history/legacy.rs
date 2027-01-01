@@ -18,13 +18,17 @@ const LEGACY_BYTES: usize = 32 * 1024 * 1024;
 const LEGACY_EVENTS: usize = 40_000;
 
 #[cfg(test)]
-pub(in crate::review::storage) fn inspect(store: &Store, raw: &Value, state: &mut State) {
+pub(in crate::review::storage) fn inspect(
+    store: &Store,
+    raw: &Value,
+    state: &mut State,
+) -> Result<(), Error> {
     let generation = raw["history_generation"].as_str();
     if generation.is_some_and(|generation| generation.starts_with("journal-"))
         || (generation.is_none() && segments(store, state).map_or(true, |rows| !rows.is_empty()))
     {
         let view = super::lock_diagnostics(store).and_then(|_guard| capture(store, state));
-        finish(view, state);
+        finish(view, state)?;
         if inline_history(raw) {
             state.history_available = false;
         }
@@ -35,6 +39,7 @@ pub(in crate::review::storage) fn inspect(store: &Store, raw: &Value, state: &mu
         state.events.clear();
         state.history_available = false;
     }
+    Ok(())
 }
 
 /// The caller holds authority ownership and retains the exact old checkpoint.
@@ -58,8 +63,9 @@ pub(in crate::review::storage) fn upgrade(
     };
     if journal.is_some() || existing.as_ref().map_or(true, |rows| !rows.is_empty()) {
         if let Ok(_guard) = lock(store) {
-            finish(capture(store, state), state);
-            if !state.history_available {
+            // Busy readers leave the journal unverified, not damaged; the next
+            // read checks it.
+            if finish(capture(store, state), state).is_ok() && !state.history_available {
                 mark_failure(store, state);
             }
         } else {
@@ -90,7 +96,7 @@ pub(in crate::review::storage) fn upgrade(
         let _guard = lock(store)?;
         let events = legacy_events(store, raw)?;
         prepare(store, state, &events)?;
-        let failure = error_path(store, state)?;
+        let failure = error_path(&store.directory, state)?;
         match fs::symlink_metadata(&failure) {
             Ok(_) => {
                 regular(&failure)?;

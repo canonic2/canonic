@@ -306,7 +306,7 @@ fn a_write_ends_the_requests_asked_of_the_earlier_policy() {
             Ok(json!({}))
         })
         .unwrap();
-    let asked = crate::review::observations::asked_requests(root.path(), None, 16);
+    let asked = crate::review::observations::asked_requests(root.path(), None, 16).unwrap();
     assert_eq!(asked.requests.len(), 1);
     let (before, candidate, meta, base) = prepare(&context, &rule("acme-read"));
     write(
@@ -317,7 +317,7 @@ fn a_write_ends_the_requests_asked_of_the_earlier_policy() {
     )
     .unwrap();
     for cap in [0, 16] {
-        let asked = crate::review::observations::asked_requests(root.path(), None, cap);
+        let asked = crate::review::observations::asked_requests(root.path(), None, cap).unwrap();
         assert!(asked.requests.is_empty());
         assert!(
             asked.complete,

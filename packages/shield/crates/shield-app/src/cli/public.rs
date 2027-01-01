@@ -704,6 +704,9 @@ pub enum HistoryCommand {
         /// Show requests explicitly approved by an operator.
         #[arg(long)]
         approved: bool,
+        /// Filter by the policy's decision, whatever happened afterwards.
+        #[arg(long, value_parser=["allow", "ask", "deny"])]
+        decision: Option<String>,
         /// Filter the requesting agent.
         #[arg(long)]
         agent: Option<String>,

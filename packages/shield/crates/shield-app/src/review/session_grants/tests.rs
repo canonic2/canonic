@@ -1263,11 +1263,12 @@ fn native_hooks_reuse_session_grants_for_both_hosts_and_permission_request() {
                 );
             }
         }
-        let history = super::super::history::inspect_filtered(
+        let history = super::super::history::inspect(
             &context,
-            &super::super::history::Query::default(),
-            Some("session_grant"),
-            None,
+            &super::super::history::Query {
+                authorization_kind: Some("session_grant"),
+                ..Default::default()
+            },
         )
         .unwrap();
         let entries = history["entries"].as_array().unwrap();

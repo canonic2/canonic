@@ -505,6 +505,7 @@ impl Store {
             history_generation: history::generation()?,
             history_owner: None,
             history_available: true,
+            history_warning: None,
             pending_history: vec![],
             history_rewrite: None,
             history_control: false,
@@ -713,12 +714,12 @@ impl Store {
         if pending {
             let raw = crate::json::parse(&self.checkpoint_bytes()?)
                 .map_err(|_| Error::Invalid("corrupt historical review state"))?;
-            history::inspect_legacy(self, &raw, &mut state);
+            history::inspect_legacy(self, &raw, &mut state)?;
         } else {
             let _history = crate::diagnostics::trace::span("history.read");
             let view =
                 history::lock_diagnostics(self).and_then(|_guard| history::capture(self, &state));
-            history::finish(view, &mut state);
+            history::finish(view, &mut state)?;
         }
         Ok((state, pending))
     }
@@ -855,15 +856,17 @@ impl Store {
         Ok(())
     }
     /// Captures the history view under the lock, then verifies, correlates and
-    /// retains it after releasing the lock.
+    /// retains it after releasing the lock. [`Error::Locked`] means every reader
+    /// slot stayed busy; the records are intact and the read can be retried.
     pub(in crate::review) fn read_history(&self) -> Result<State, Error> {
         let _trace = crate::diagnostics::trace::span("history.read");
+        let slot = history::wait_for_reader(self)?;
         let (mut state, view) = {
             let (state, _guard) = self.observation_checkpoint(history::lock)?;
-            let view = history::capture(self, &state);
+            let view = history::capture_with(self, &state, slot);
             (state, view)
         };
-        history::finish(view, &mut state);
+        history::finish(view, &mut state)?;
         Ok(state)
     }
     /// Appends one callback's observations under its selected history lock.

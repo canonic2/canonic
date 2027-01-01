@@ -5,6 +5,7 @@ use crate::{
         Cli, PublicCommand,
         public::{
             History, HistoryCommand, Pack, PackCommand, Request, RequestCommand, Rule, RuleCommand,
+            SuggestionCommand,
         },
     },
     review::Error,
@@ -165,6 +166,11 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
         Error::Ambiguous { .. } => ambiguous(command),
         // Only agent connections receive this; the terminal is the operator.
         Error::Missing | Error::AgentNotConnected => missing(command),
+        Error::ProjectMissing { .. } => Report::detailed(
+            "The selected project folder was not found",
+            "Shield has no project to open at this path.",
+            &["Correct --project, or run the command inside an existing project."],
+        ),
         Error::CacheUnavailable => Report::new(
             "Compiled policy folder is unusable",
             "Shield compiles the policy files into a private folder and could not use it.",
@@ -176,6 +182,20 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
         Error::PolicyFiles(cause) => invalid_policy_files(&cause.to_string()),
         Error::PolicyFileConflict(_) | Error::PolicyRule { .. } => {
             invalid_policy_files(&error.to_string())
+        }
+        Error::Locked
+            if matches!(
+                command,
+                PublicCommand::History(History {
+                    command: HistoryCommand::List { .. } | HistoryCommand::Show { .. }
+                }) | PublicCommand::Suggestion(SuggestionCommand::List { .. })
+            ) =>
+        {
+            Report::new(
+                "Request history is busy",
+                "Other Shield processes are using it, so nothing was read. Its entries are intact.",
+                &["Retry the command."],
+            )
         }
         Error::Locked => Report::new(
             "Another Shield operation is writing",
@@ -1003,6 +1023,31 @@ mod tests {
         assert!(!output.contains("acme-8/acme/test"), "{output}");
     }
     #[test]
+    fn history_errors_name_the_missing_project_and_busy_readers() {
+        use clap::Parser;
+        let list = Cli::try_parse_from(["shield", "history", "list"])
+            .unwrap()
+            .command;
+        let folder = assert_fs::TempDir::new().unwrap();
+        let gone = folder.path().join("removed");
+        let error = crate::review::selected_folder(&gone).unwrap_err();
+        assert_eq!(error.code(), "project-not-found");
+        let output = compact(&report(&list, &error), false, false);
+        assert!(output.contains(gone.to_str().unwrap()), "{output}");
+        assert!(output.contains("does not exist"), "{output}");
+        assert!(output.contains("--project"), "{output}");
+        assert!(!output.contains("doctor"), "{output}");
+        let suggestions = Cli::try_parse_from(["shield", "suggestion", "list"])
+            .unwrap()
+            .command;
+        for command in [&list, &suggestions] {
+            let busy = compact(&report(command, &Error::Locked), false, false);
+            assert!(busy.contains("Request history is busy"), "{busy}");
+            assert!(busy.contains("Retry"), "{busy}");
+        }
+    }
+
+    #[test]
     fn every_classification_fits_the_four_line_budget() {
         let commands = [
             PublicCommand::Status(crate::cli::public::InspectionArgs::default()),
@@ -1068,6 +1113,9 @@ mod tests {
         errors.extend([
             Error::Cancelled,
             Error::Missing,
+            Error::ProjectMissing {
+                path: "/acme/worktrees/gone".into(),
+            },
             Error::Locked,
             Error::StaleSnapshot,
             Error::CacheUnavailable,

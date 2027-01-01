@@ -1425,7 +1425,7 @@ fn require_family_examples(
     review_ids: &[String],
     checks: &[CommandCheck],
 ) -> Result<(), Error> {
-    for variants in super::mcp::suggestions::linked_families(context, review_ids) {
+    for variants in super::mcp::suggestions::linked_families(context, review_ids)? {
         let observed = variants
             .iter()
             .filter(|variant| {

@@ -17,9 +17,9 @@ pub(super) const MAX_DEFERRALS: usize = 1024;
 fn grouped(
     context: &Context,
     session: Option<&str>,
-) -> (Vec<Value>, observations::AskedRequests, bool) {
+) -> Result<(Vec<Value>, observations::AskedRequests, bool), Error> {
     let root = Path::new(&context.project_root);
-    let collected = observations::asked_requests(root, session, MAX_REQUESTS);
+    let collected = observations::asked_requests(root, session, MAX_REQUESTS)?;
     let mut rows: Vec<Value> = Vec::new();
     let mut capped = false;
     for request in &collected.requests {
@@ -89,17 +89,17 @@ fn grouped(
             capped |= !push(&mut rows, request, &identity, row, context);
         }
     }
-    (rows, collected, capped)
+    Ok((rows, collected, capped))
 }
 
-fn collected(
-    context: &Context,
-    session: Option<&str>,
-) -> (Value, Result<crate::review::model::State, Error>) {
-    let (rows, collected, capped) = grouped(context, session);
+/// A page's rows and evidence, with the checkpoint that annotates them.
+type Collected = (Value, Result<crate::review::model::State, Error>);
+
+fn collected(context: &Context, session: Option<&str>) -> Result<Collected, Error> {
+    let (rows, collected, capped) = grouped(context, session)?;
     let state =
         Store::open(Path::new(&context.project_root)).and_then(|store| store.read_checkpoint());
-    let data = json!({"session_id":session,"requests":rows,
+    let mut data = json!({"session_id":session,"requests":rows,
         "coverage":{"complete":collected.complete && !capped && state.is_ok(),"available":collected.available && state.is_ok(),
             "scope":"retained history; earlier modeled variants require rechecking","collection_limit":MAX_REQUESTS,
             "oldest_scanned_at":collected.oldest_scanned_at,"skipped_previous_policy":collected.skipped_previous_policy,
@@ -107,7 +107,10 @@ fn collected(
         "next_action":"Eligible groups are available for review. Listing or deferral grants no permission. Incomplete evidence is not an empty successful review.",
         "authoring_examples":super::schemas::proposal_examples(),
         "approval_guidance":crate::agents::review::for_context(context).guidance().ask});
-    (data, state)
+    if let Some(warning) = collected.warning {
+        data["coverage"]["integrity_warning"] = warning;
+    }
+    Ok((data, state))
 }
 
 /// Only the recorded review IDs select a group. A proposal never trusts an
@@ -115,9 +118,10 @@ fn collected(
 pub(in crate::review) fn linked_families(
     context: &Context,
     review_ids: &[String],
-) -> Vec<Vec<Value>> {
-    let (rows, ..) = grouped(context, context.session_id.as_deref());
-    rows.into_iter()
+) -> Result<Vec<Vec<Value>>, Error> {
+    let (rows, ..) = grouped(context, context.session_id.as_deref())?;
+    Ok(rows
+        .into_iter()
         .filter(|row| {
             row["review_id"]
                 .as_str()
@@ -127,12 +131,12 @@ pub(in crate::review) fn linked_families(
             Value::Array(variants) if variants.len() >= 2 => Some(variants),
             _ => None,
         })
-        .collect()
+        .collect())
 }
 
 pub(super) fn list_page(context: &Context, args: &Value) -> Result<Value, Error> {
     let session = super::text(args, "session_id")?.or(context.session_id.as_deref());
-    let (data, state) = collected(context, session);
+    let (data, state) = collected(context, session)?;
     let binding_lookup = super::super::packs::binding_advice::Lookup::default();
     let query = crate::review::page::query(context, "suggestion_list", args);
     crate::review::page::bounded_with("suggestion_list", &query, data, "requests", |mut row| {
@@ -300,7 +304,7 @@ pub(super) fn dismiss(
         .as_array()
         .filter(|ids| !ids.is_empty() && ids.len() <= 16)
         .ok_or(Error::Invalid("dismiss requires 1-16 review IDs"))?;
-    let (rows, ..) = grouped(context, session);
+    let (rows, ..) = grouped(context, session)?;
     if ids
         .iter()
         .any(|id| !rows.iter().any(|row| row["review_id"] == *id))

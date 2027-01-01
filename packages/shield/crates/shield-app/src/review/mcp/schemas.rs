@@ -918,7 +918,7 @@ fn rule_inventory() -> Vec<Definition> {
             || {
                 selectable(
                     "entry_id",
-                    json!({"project":string(),"denied":{"type":"boolean"},"approved":{"type":"boolean"},"agent":string(),"session_id":id(),"authorization_kind":{"enum":["session_grant"]},"grant_id":id()}),
+                    json!({"project":string(),"denied":{"type":"boolean"},"approved":{"type":"boolean"},"decision":{"enum":["allow","ask","deny"]},"agent":string(),"session_id":id(),"authorization_kind":{"enum":["session_grant"]},"grant_id":id()}),
                     id(),
                 )
             },

@@ -166,7 +166,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                     "Shield integrations are project scoped; user scope is not supported",
                 ));
             }
-            let path = start.canonicalize()?;
+            let path = super::selected_folder(&start)?;
             let root = if input.project.is_some() {
                 path.as_path()
             } else {
@@ -567,6 +567,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 page,
                 denied,
                 approved,
+                decision,
                 agent,
                 session_id,
                 authorization_kind,
@@ -579,6 +580,9 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 }
                 if *approved {
                     args["approved"] = json!(true);
+                }
+                if let Some(value) = decision {
+                    args["decision"] = json!(value);
                 }
                 if let Some(value) = agent {
                     args["agent"] = json!(value);
@@ -613,14 +617,8 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                             "--section, --cursor and --limit apply only to a single history entry",
                         ));
                     }
-                    let outcomes = super::batch::parallel_map(&ids, |entry| {
-                        super::mcp::operator_list(
-                            &context,
-                            "history_show",
-                            &json!({"entry_id": entry}),
-                        )
-                    });
-                    Ok(super::batch::envelope(outcomes, None))
+                    let args = json!({"entry_ids":ids});
+                    super::mcp::operator_list(&context, "history_show", &args)
                 }
             } else {
                 unreachable!("configuration handled above")
@@ -695,7 +693,7 @@ fn project_with(start: &Path, open: fn(&Path) -> Result<Context, Error>) -> Resu
 }
 
 fn selected_root(start: &Path) -> Result<std::path::PathBuf, Error> {
-    let path = start.canonicalize()?;
+    let path = super::selected_folder(start)?;
     path.ancestors()
         .find(|root| configured(root))
         .map(Path::to_path_buf)

@@ -338,7 +338,9 @@ missing while the lock is busy. Persistent storage,
 permission or lock failures still produce the completion warning (or, for
 checked runs, `Shield history unavailable; execution disposition is unchanged.`).
 Use `shield doctor` and
-`shield history list` to inspect history availability. When diagnostic recording
+`shield history list` to inspect history availability; an
+[`integrity_warning`](project-review.md#request-history) explains what is
+missing. When diagnostic recording
 is enabled, `history_failed_busy`, `history_failed_io`, `history_failed_invalid`
 and `history_failed_unavailable` distinguish the failure category without storing
 raw operating-system messages.

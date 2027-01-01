@@ -1448,6 +1448,7 @@ fn error_fields(error: &Error) -> (&'static str, String) {
             ),
         ),
         Error::RegistryRead(problem) => ("io_failure", registry_read_message(problem)),
+        Error::ProjectMissing { .. } => ("project_not_found", project_missing_message(error)),
         Error::UnsupportedReleases(pack) => (
             "unsupported_version",
             format!(
@@ -1479,6 +1480,13 @@ fn policy_unavailable(problem: impl std::fmt::Display) -> (&'static str, String)
         format!(
             "Shield could not load the saved policy ({problem}). Use doctor to inspect the problem. Retry after it is resolved"
         ),
+    )
+}
+
+/// The folder is the caller's own selector, which it can correct without the user.
+fn project_missing_message(error: &Error) -> String {
+    format!(
+        "Shield: {error}. Check the worktree's location and that Shield is set up there, then retry with its current path, or omit project to read this connection's history"
     )
 }
 
@@ -2378,14 +2386,12 @@ fn history_tool(context: &Context, name: &str, args: &Value) -> Result<Value, Er
                 "section, cursor and limit apply only to a single history entry",
             ));
         }
-        let outcomes = super::batch::parallel_map(&ids, |entry| {
-            let mut single = json!({"entry_id": entry});
-            if let Some(project) = args.get("project") {
-                single["project"] = project.clone();
+        let mut outcomes = history::show_many(context, name, &ids, args)?;
+        for outcome in &mut outcomes {
+            if let Ok(data) = &mut outcome.result {
+                *data = history_selection(context, args, data.take());
             }
-            history::page(context, name, &single)
-                .map(|data| history_selection(context, &single, data))
-        });
+        }
         return Ok(super::batch::envelope(outcomes, None));
     }
     fields(
@@ -2395,6 +2401,7 @@ fn history_tool(context: &Context, name: &str, args: &Value) -> Result<Value, Er
             "project",
             "denied",
             "approved",
+            "decision",
             "agent",
             "session_id",
             "authorization_kind",
@@ -2441,13 +2448,28 @@ fn history_target(context: &Context, name: &str, args: &Value) -> Result<Option<
             "project must be an absolute enrolled project root",
         ));
     }
-    let root = path.canonicalize()?;
+    let root = super::selected_folder(path)?;
     if !root.starts_with(std::path::Path::new(&context.project_root)) {
         return Err(Error::Invalid(
             "history project must be inside this connection's project; connect Shield in the target project to inspect history outside that scope",
         ));
     }
-    let selected = super::open_diagnostics(&root)?;
+    let selected = super::open_diagnostics(&root).map_err(|error| {
+        // Without saved state there is no entry, or project problem, to report.
+        let unrecorded = match &error {
+            Error::Missing => true,
+            Error::Io(error) => error.kind() == std::io::ErrorKind::NotFound,
+            _ => false,
+        };
+        if !unrecorded {
+            return error;
+        }
+        Error::Invalid(if crate::layout::configured(&root) {
+            "the selected project has no recorded history yet; Shield records it when an agent works there. Omit project to read this connection's history"
+        } else {
+            "the selected project is not set up with Shield; check the worktree location and its enrollment, or omit project to read this connection's history"
+        })
+    })?;
     if std::path::Path::new(&selected.project_root) != root {
         return Err(Error::Invalid(
             "project must name the enrolled project root exactly",

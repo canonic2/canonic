@@ -115,9 +115,7 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
         );
     }
     configuration_lines(value, &mut output);
-    if value["history"]["integrity"] == "incomplete" {
-        output.push_str("Request history is incomplete. Inspect shield history list.\n");
-    }
+    output.push_str(&incomplete_history(&value["history"]["integrity_warning"]));
     if value["pending_change"] == true {
         output.push_str(
             "A proposed policy change is waiting: review it with shield policy review.\n",
@@ -475,13 +473,34 @@ fn decision(entry: &Value) -> String {
     text
 }
 
+/// What recorded history is known to have lost, or nothing when it is healthy.
+fn incomplete_history(warning: &Value) -> String {
+    if warning.is_null() {
+        return String::new();
+    }
+    let mut output = format!(
+        "Request history is incomplete. {}",
+        label(&warning["message"])
+    );
+    if warning["affected"]["from"].is_string() {
+        let _ = write!(
+            output,
+            " First recorded failure: {}.",
+            label(&warning["affected"]["from"])
+        );
+    }
+    output.push('\n');
+    output
+}
+
 /// `shield history list`.
 pub(super) fn history(value: &Value) -> String {
     let rows = value["entries"].as_array().cloned().unwrap_or_default();
+    let mut output = incomplete_history(&value["integrity_warning"]);
     if rows.is_empty() {
-        return "No matching request history.\n".into();
+        output.push_str("No matching request history.\n");
+        return output;
     }
-    let mut output = String::new();
     for row in &rows {
         let _ = writeln!(
             output,
@@ -885,15 +904,10 @@ mod tests {
                     .unwrap();
                 assert_eq!(row["request"]["arguments"], json!([argument]));
             }
-            let row = review::history::inspect(
+            let row = review::history::page(
                 &context,
-                &review::history::Query {
-                    entry: receipt["request_id"].as_str(),
-                    denied: false,
-                    approved: false,
-                    agent: None,
-                    session: None,
-                },
+                "history_show",
+                &json!({"entry_id":receipt["request_id"]}),
             )
             .unwrap();
             assert_eq!(row["truncated"], true);
@@ -906,6 +920,31 @@ mod tests {
                 "{shown}"
             );
         }
+    }
+
+    #[test]
+    fn incomplete_history_says_what_is_missing_even_without_matches() {
+        let warning = |from: Value| {
+            json!({"reason":"records_not_saved","message":"Some decisions or outcomes were not saved.",
+                "affected":{"from":from,"to":null,"records":"unknown"}})
+        };
+        assert_eq!(
+            history(&json!({"entries":[],"integrity_warning":warning(Value::Null)})),
+            "Request history is incomplete. Some decisions or outcomes were not saved.\nNo matching request history.\n"
+        );
+        let status = status(
+            &json!({"state":"configured","history":{"integrity":"incomplete",
+                "integrity_warning":warning(json!("2026-01-01T00:00:00Z"))}}),
+            true,
+        );
+        assert!(
+            status.contains("were not saved. First recorded failure: 2026-01-01T00:00:00Z.\n"),
+            "{status}"
+        );
+        assert_eq!(
+            history(&json!({"entries":[]})),
+            "No matching request history.\n"
+        );
     }
 
     #[test]

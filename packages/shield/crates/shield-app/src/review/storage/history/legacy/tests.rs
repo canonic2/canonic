@@ -46,12 +46,12 @@ fn legacy_unreadable_implicit_journal_survives_conversion_and_cleanup() {
         .collect();
     let generation = state.history_generation.clone();
     let raw = json!({"history_generation":null,"events":[]});
-    inspect(&store, &raw, &mut state);
+    inspect(&store, &raw, &mut state).unwrap();
     assert!(!state.history_available);
     upgrade(&store, &raw, &mut state).unwrap();
     assert_eq!(state.history_generation, generation);
     assert!(!state.history_available);
-    assert!(error_path(&store, &state).unwrap().exists());
+    assert!(error_path(&store.directory, &state).unwrap().exists());
     let _guard = lock(&store).unwrap();
     super::super::cleanup(&store, &state);
     for (path, bytes) in before {
@@ -101,7 +101,7 @@ fn legacy_array_history_upgrade_checks_digest_and_keeps_original_bytes() {
         assert_eq!(state.history_available, !corrupt);
         assert_eq!(fs::read(path).unwrap(), original);
         let view = capture(&store, &state).unwrap();
-        assert_eq!(view.complete, !corrupt);
+        assert_eq!(view.warning.is_some(), corrupt);
         if !corrupt {
             assert_eq!(read(view, &state).unwrap().0, [observation()]);
         }
@@ -154,7 +154,7 @@ fn legacy_history_upgrade_retries_partial_preparation_and_reports_invalid_histor
     let invalid = json!({"history_generation":null,"events":[42]});
     upgrade(&store, &invalid, &mut state).unwrap();
     assert!(!state.history_available);
-    assert!(!capture(&store, &state).unwrap().complete);
+    assert!(capture(&store, &state).unwrap().warning.is_some());
     assert_eq!(invalid["events"][0], 42);
 }
 
@@ -176,12 +176,12 @@ fn legacy_journal_with_inline_history_reports_degradation_without_rewriting_sour
             raw["history_generation"] = json!(state.history_generation);
         }
         let original = raw.clone();
-        inspect(&store, &raw, &mut state);
+        inspect(&store, &raw, &mut state).unwrap();
         assert!(!state.history_available);
-        assert!(!error_path(&store, &state).unwrap().exists());
+        assert!(!error_path(&store.directory, &state).unwrap().exists());
         upgrade(&store, &raw, &mut state).unwrap();
         assert!(!state.history_available);
-        assert!(!capture(&store, &state).unwrap().complete);
+        assert!(capture(&store, &state).unwrap().warning.is_some());
         assert_eq!(fs::read(path).unwrap(), bytes);
         assert_eq!(raw, original);
         assert_eq!(

@@ -326,21 +326,15 @@ fn status_covering(context: &Context, state: &State, coverage: Value) -> Value {
 /// One known generation marker is a bounded probe; the journal is not opened,
 /// listed or decoded to render status. Absence does not establish completeness.
 fn history_metadata(context: &Context, state: &State) -> Value {
-    let digest = state
-        .history_generation
-        .strip_prefix("journal-")
-        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    let incomplete = digest.is_some_and(|digest| {
-        let path = crate::layout::state(Path::new(&context.project_root))
-            .join(format!("history-{digest}.error"));
-        super::storage::objects::read_file(&path)
-            .ok()
-            .and_then(|file| file.metadata().ok())
-            .is_some_and(|metadata| metadata.len() <= 1024 * 1024)
-    });
-    json!({"enabled":state.settings.history_enabled,"limit":state.settings.history_limit,
-        "available":if incomplete {json!(false)}else{Value::Null},
-        "integrity":if incomplete {"incomplete"}else{"unchecked"},"inspect":"shield history list"})
+    let directory = crate::layout::state(Path::new(&context.project_root));
+    let mut value = json!({"enabled":state.settings.history_enabled,"limit":state.settings.history_limit,
+        "available":null,"integrity":"unchecked","inspect":"shield history list"});
+    if let Some(warning) = super::storage::history::recorded_failure(&directory, state) {
+        value["available"] = json!(false);
+        value["integrity"] = json!("incomplete");
+        value["integrity_warning"] = warning;
+    }
+    value
 }
 
 /// The folder being inspected, as discovered now. Checkpoints record no

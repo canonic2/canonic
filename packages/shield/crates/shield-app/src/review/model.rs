@@ -341,6 +341,9 @@ pub(crate) struct State {
     pub(crate) history_owner: Option<String>,
     #[serde(skip, default = "history_available")]
     pub(crate) history_available: bool,
+    /// Why the reader knows records are missing, for history and suggestions.
+    #[serde(skip)]
+    pub(crate) history_warning: Option<Value>,
     #[serde(skip)]
     pub(crate) pending_history: Vec<Value>,
     #[serde(skip)]
