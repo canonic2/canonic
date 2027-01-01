@@ -391,8 +391,8 @@ the same folder adds `launch-square.png` beside it. Agents pass `artboard` to
 
 The result names the artboard it drew and the page it is on. It also lists
 the file's first 16 artboards with their pages and sizes, and says how many
-the file has, so you can see what else there is to draw. The ids of any
-later ones are in the file.
+the file has, so you can see what else there is to draw.
+[`image artboard list`](#list-the-artboards) lists them all.
 An id the file does not have is refused with the ids it does have.
 
 [On the canvas](#see-it-on-the-canvas), a file with pages shows its first
@@ -456,7 +456,189 @@ in hexadecimal, so the artboard `wide/2:1` is saved as
 letters, which macOS and Windows take for one file name.
 
 The result lists the boxes of the first 16 layers, each with its `name` when
-it has one. Name others with `--layers title,badge-text`.
+it has one. Name others with `--layers title,badge-text`, or
+[list every layer](#list-an-artboards-layers).
+
+## Find and look at layers
+
+A file with several artboards and many layers is long to read, and it says
+where a layer is written, not where it ends up on the picture. Three commands
+answer both without drawing anything, and `image compose` can draw only the
+part you want to look at. None of them changes the file; `image compose`
+saves a picture only with `--out`.
+
+Agents use the tools of the same words: `image_artboard_list`,
+`image_layer_list`, `image_layer_show` and `image_compose`, with each flag as
+an argument of its name.
+
+Every result names the file's `revision`, a long code that changes whenever
+the file's JSON does. Two results with the same revision describe the same
+version of the file.
+
+If one of these answers `manager_upgrade_required`, an earlier version of
+Workbench is still running for the project. Run `workbench manager stop` and
+try again.
+
+### List the artboards
+
+```sh
+workbench image artboard list covers/launch.design.json
+```
+
+For the [campaign file above](#keep-several-artboards-in-one-file), the
+table reads:
+
+```text
+  Artboard  Name          Page                      Size         Colour   Layers
+  square    Square post   launch (Launch campaign)  1200 × 1200  #101820  1
+  wide      Link preview  launch (Launch campaign)  1200 × 630   #101820  1
+```
+
+**Layers** counts every layer of the artboard, those inside groups and clips
+included. `--page launch` lists one page's artboards. A file written as one
+`canvas` is one artboard without an id.
+
+This command reads only the JSON, so it works outside a project and for a
+file whose photos are missing. It still checks the JSON as the other
+commands do: a file they refuse, such as one that gives two layers the same
+id, is refused here with the same message.
+
+### List an artboard's layers
+
+```sh
+workbench image layer list covers/night-drive.json
+```
+
+The result has a row for each layer, bottom to top, as the file has them: a
+layer, then its clip, then the layers inside it. In the terminal a layer
+inside a group is set in under it. Each row has the layer's `id`, its `name`
+when it has one, its kind (`image`, `colour`, `text`, `shape` or `group`)
+and the box it is drawn in, in the artboard's pixels. A layer that is not
+drawn, such as a hidden one, has no box. The notes say when a layer is
+hidden or locked, how many layers a group holds, and which layer a clip
+clips. A clip written without an id is listed as `(clip)` and has no box;
+give a clip an id to measure it or draw it alone.
+
+In a file with pages, `--artboard wide` chooses the artboard. Without it the
+first is listed, or the one that holds the group `--inside` names.
+
+Narrow the list with:
+
+| Flag | Lists only |
+| --- | --- |
+| `--inside card` | The layers in the group `card`, at any depth |
+| `--levels 1` | That many levels, from the artboard or from `--inside`: 1 is its own layers alone |
+| `--kind text` | Layers of one kind |
+| `--name title` | Layers whose id or name holds that text, whatever its case |
+| `--where text.font=Inter` | Layers that write that value for that property. Repeat the flag for more properties, each once |
+| `--at 600,1000` | The layers at that point of the artboard, the topmost first |
+
+For example, the shapes of the first cover:
+
+```sh
+workbench image layer list covers/night-drive.json --kind shape
+```
+
+```text
+  Layer  Kind   At      Size
+  band   shape  0, 840  1200 × 360
+```
+
+`--where` compares what the file writes. The property is written as its
+names joined by dots, such as `shape.stroke.width`, with a number for a place
+in a list. The value is read as JSON when it is JSON, so `hidden=true` and
+`opacity=0.5` are a boolean and a number, and as text otherwise. `name=null`
+finds the layers that leave a property out. A default is not filled in:
+`opacity=1` finds only the layers that write an opacity of 1.
+
+`--at` goes by the layers' boxes, inside the boxes of the clips over them, a
+clip's outline included. It lists a layer wherever its box is, even at a spot
+the layer leaves clear, such as outside a circle's edge. A group is listed
+anywhere in the box around the layers it shows, between them too, after
+those layers. Clips are not listed: a clip shapes another layer and shows
+nothing itself.
+
+A long list comes 50 rows at a time (`--limit`, up to 100). The command for
+the following rows is printed after the table as `Next:`; with `--json`, pass
+`nextCursor` back as `--cursor`. If the file changes in between, the cursor
+is refused and you list again.
+
+### Show a layer
+
+```sh
+workbench image layer show covers/night-drive.json band
+```
+
+After the file and its revision, the result has a section for each layer:
+
+```text
+band
+  Kind    shape
+  Place   layer 1 of the artboard
+  Box     1200 × 360 at 0, 840
+  Insets  left 0, top 840, right 0, bottom 0
+  Property  Written
+  id        band
+  y         840
+  blend     multiply
+  shape     {"rectangle":{"width":1200,"height":360},"colour":"#1b3a6b"}
+```
+
+- **Place** counts from 0 at the bottom of the artboard or of the group the
+  layer is in.
+- **Insets** are the distances from the artboard's edges to the box. One is
+  below zero where the layer reaches past that edge.
+- The table is the layer as the file writes it, without the layers inside a
+  group, which you show by their own ids. A property the layer leaves out is
+  not listed. Text longer than 4,096 characters is cut, and the result says
+  so.
+
+Name up to 64 layers of one artboard to show them together. One result
+carries up to 256 KiB of layers: when the ones you name write more, such as
+many long paths, the command fails with `limit_exceeded` and says how many
+fit, and you name fewer at a time. Add `--to` with another layer's id to
+measure each against it:
+
+```sh
+workbench image layer show covers/night-drive.json title --to band
+```
+
+The result then has **Apart from band** with a distance `across` and one
+`down`. Above zero is the gap between the two boxes. Zero means they touch.
+Below zero they overlap that way, by how far one would have to move to clear
+the other.
+
+### Draw one layer, or one part, larger
+
+`image compose` draws the whole artboard unless you ask for less:
+
+```sh
+workbench image compose covers/night-drive.json --layer title --scale 2 --out review/
+```
+
+- `--layer` draws one layer alone, over nothing, where it lies on the
+  artboard. A group is drawn with its layers, and a hidden layer is shown.
+  The layer keeps its own clip and opacity and those of the groups it is in.
+  The picture is the part of the artboard the layer covers. A layer that
+  covers nothing there, such as an empty group or a layer that lies wholly
+  off the artboard, is refused. In a folder its
+  file adds `+` and the layer's id: `review/night-drive+title.png` here, or
+  `launch-wide+wide-photo.png` for a layer of the artboard `wide`.
+- `--region 0,840,600,360` draws that part of the artboard, with every layer
+  in it: `x,y,width,height` in the artboard's pixels.
+- `--scale` sets how many pixels of the picture each pixel of the artboard
+  gets, from 1/64 to 64. Text and shapes are drawn at that size, so they
+  stay sharp. A region of 600 × 360 at `--scale 2` is a picture of
+  1200 × 720.
+- `--marks` outlines and numbers the box of each listed layer on the
+  preview, and the layer's row shows its number. A layer whose box is
+  outside the picture gets no number. With `--layer`, the clips that shape
+  the layer are listed and numbered with it. The saved files are never
+  marked.
+
+`--layer` and `--region` go together to draw part of one layer. In a file
+with pages you don't need `--artboard` with `--layer`: the layer's id says
+which artboard it is on.
 
 ## Keep it in a folder or send it as one file
 

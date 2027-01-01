@@ -423,8 +423,44 @@ To build a picture from several photos, colours, text and shapes, write a
 `workbench image compose`. A revision changes one layer of the file. A file
 that holds
 [several artboards](layered-images.md#keep-several-artboards-in-one-file) is
-drawn one artboard a call: `artboard` (`--artboard`) names it by its id, and
-without it the first is drawn.
+drawn one artboard a call: `artboard` (`--artboard`) names it by its id.
+Without it the first is drawn, or the one that holds the `layer` you ask
+for.
+
+To find your way in a layered image without reading its whole file,
+[list its artboards and layers](layered-images.md#find-and-look-at-layers):
+
+```sh
+workbench image artboard list covers/launch.design.json
+workbench image layer list covers/launch.design.json --artboard wide --kind image
+workbench image layer show covers/launch.design.json wide-photo
+workbench image compose covers/launch.design.json --layer wide-photo --scale 0.5
+```
+
+`image_artboard_list` lists the artboards with their pages, sizes and layer
+counts. `image_layer_list` lists one artboard's layers, bottom to top, each
+with its place in the tree and the box it is drawn in; narrow it to a group,
+a kind, a name, a property the layer writes, or the layers at a point.
+`image_layer_show` returns named layers with their boxes, how far those are
+from the artboard's edges and from another layer, and every property the
+file writes for them. `image_compose` with `layer` draws one layer alone,
+with `region` one part of the artboard, and with `scale` either one larger
+or smaller; `marks` numbers the boxes of the listed layers that are in the
+picture, on the preview. None of these changes the layered image, and
+`image_compose` writes its pictures only with `out`. The two lists return 50
+rows a call by default and 100 at
+most (`limit`, `--limit`): pass `nextCursor` back as `cursor` (`--cursor`)
+with the same arguments until it is null. A cursor is for one version of the
+file, so after the file changes it is refused with `invalid_cursor`; list
+again without it. `image_layer_show` answers up to 256 KiB of layers in one
+call: past that it fails with `limit_exceeded` and says how many of the
+layers you named fit.
+
+`image_layer_list`, `image_layer_show`, and `image_compose` with `layer`,
+`region`, `scale` or `marks`, need the project's Workbench manager to be the
+version you run. When an earlier one is still running they fail with
+`manager_upgrade_required`; stop it with `workbench manager stop` and call
+again.
 
 To send a layered image with every photo and font it names, pack it into one
 file with `image_pack` or `workbench image pack`; `image_unpack` writes such
