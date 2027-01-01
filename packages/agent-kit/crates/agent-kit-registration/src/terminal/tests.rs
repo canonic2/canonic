@@ -105,6 +105,21 @@ fn terminal_launch_preserves_explicit_executables_and_prompt_boundaries() {
 }
 
 #[test]
+fn every_relay_provider_decides_folder_trust() {
+    for provider in Provider::ALL {
+        match provider {
+            // Claude Code and Codex own dedicated trust modules outside FolderTrust.
+            Provider::Claude | Provider::Codex => {
+                assert!(provider.folder_trust().is_none(), "{}", provider.id());
+            }
+            Provider::Gemini | Provider::Agy | Provider::CopilotCli | Provider::Opencode => {
+                assert!(provider.folder_trust().is_some(), "{}", provider.id());
+            }
+        }
+    }
+}
+
+#[test]
 fn submissions_paste_text_and_refuse_key_presses() {
     assert_eq!(
         submission("Fix it\n\tnow").unwrap(),

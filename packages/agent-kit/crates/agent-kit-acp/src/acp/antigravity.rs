@@ -18,6 +18,13 @@ pub struct Capabilities {
     pub eager_mcp: bool,
 }
 
+pub(crate) fn supports_eager_mcp(agent_info: &Value) -> bool {
+    agent_info["version"]
+        .as_str()
+        .and_then(release)
+        .is_some_and(|version| version >= [1, 5, 26])
+}
+
 fn release(version: &str) -> Option<[u32; 3]> {
     let text = version.trim();
     let mut numbers = text

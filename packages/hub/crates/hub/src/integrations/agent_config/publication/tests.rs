@@ -838,6 +838,77 @@ fn shield_publication_needs_shield_authority_and_its_hooks_in_place() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn shield_publication_verifies_antigravity_named_hooks_and_rendered_values() {
+    use super::checkout::{ShieldPublication, shield_publication};
+    let shield = (
+        ".hub/mcp/shield.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - name: shield-project-enforcement\n    agents: [agy]\n    events: [pre_tool_use, post_tool_use]\n    matcher: '.*'\n    command: '{command} hook --agent {agent} --event {event}'\n",
+    );
+    let project = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npermissions: {authority: shield}\n",
+        ),
+        shield,
+    ])
+    .choosing(&["agy"]);
+    let path = project.root().path;
+    assert_eq!(
+        shield_publication(&path, "agy").unwrap(),
+        ShieldPublication::HooksMissing
+    );
+    project.sync().unwrap();
+    assert_eq!(
+        shield_publication(&path, "agy").unwrap(),
+        ShieldPublication::Published
+    );
+
+    // Changing the rendered hook command invalidates the published named entry
+    // even though its receipt key (.agents/hooks.json|<name>|PreToolUse) stays the same.
+    project.edit(
+        shield.0,
+        &shield.1.replace("hook --agent", "hook --changed --agent"),
+    );
+    assert_eq!(
+        shield_publication(&path, "agy").unwrap(),
+        ShieldPublication::HooksMissing
+    );
+    project.edit(shield.0, shield.1);
+    assert_eq!(
+        shield_publication(&path, "agy").unwrap(),
+        ShieldPublication::Published
+    );
+
+    // Disabling or removing the hook in `.agents/hooks.json` invalidates publication.
+    let mut hooks = project.json(".agents/hooks.json");
+    hooks["shield-project-enforcement"]["enabled"] = json!(false);
+    project.edit(".agents/hooks.json", &hooks.to_string());
+    assert_eq!(
+        shield_publication(&path, "agy").unwrap(),
+        ShieldPublication::HooksMissing
+    );
+
+    // Post-tool-only hooks do not decide tool calls.
+    let records_only = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npermissions: {authority: shield}\n",
+        ),
+        (
+            ".hub/mcp/shield.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - name: shield-project-enforcement\n    agents: [agy]\n    events: [post_tool_use]\n    matcher: '.*'\n    command: '{command} hook --agent {agent}'\n",
+        ),
+    ])
+    .choosing(&["agy"]);
+    records_only.sync().unwrap();
+    assert_eq!(
+        shield_publication(&records_only.root().path, "agy").unwrap(),
+        ShieldPublication::HooksMissing
+    );
+}
+
 #[test]
 fn opencode_shield_publication_warns_that_mcp_does_not_install_enforcement() {
     let project = Project::new(&[
@@ -7162,6 +7233,109 @@ fn an_attached_worktree_receives_only_the_approved_shield_integration() {
     );
     assert_eq!(edited.read(CLAUDE_LOCAL), r#"{"model":"opus"}"#);
     assert!(!edited.root().path.join(".mcp.json").exists());
+}
+
+#[test]
+fn configure_for_agent_adds_newly_project_approved_agy_without_overwriting_choices() {
+    const SHIELD: (&str, &str) = (
+        ".hub/mcp/shield.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - agents: [claude]\n    events: [pre_tool_use]\n    matcher: '.*'\n    command: '{command} hook --agent {agent}'\n  - name: shield-project-enforcement\n    agents: [agy]\n    events: [pre_tool_use]\n    matcher: '*'\n    command: '{command} hook --agent {agent}'\n",
+    );
+    let config = (
+        ".hub/config.yml",
+        "schema_version: 1\npermissions: {authority: shield}\n",
+    );
+    let project = Project::new(&[config, SHIELD]).choosing(&["claude", "codex"]);
+    setup_root(&project, true);
+    let checkout = Project::new(&[config, SHIELD]);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::Configured)
+    );
+    assert!(!checkout.root().path.join(".agents/hooks.json").exists());
+    assert_eq!(
+        checkout::readiness(&project.root().path, &checkout.root().path, "agy"),
+        None
+    );
+
+    // Later, the main project approves `agy` for workspaces too.
+    let project = project.choosing(&["claude", "codex", "agy"]);
+    setup_root(&project, true);
+    assert_eq!(
+        checkout::readiness(&project.root().path, &checkout.root().path, "agy"),
+        Some(checkout::Outcome::CheckoutReviewRequired)
+    );
+    let claude_before = checkout.read(".mcp.json");
+    let codex_before = checkout.read(".codex/config.toml");
+    let added = checkout::configure_with(
+        &project.root().path,
+        &checkout.root().path,
+        checkout::Coverage::Agent("agy"),
+        || Ok(checkout.environment()),
+    )
+    .unwrap();
+    assert_eq!(added.outcome, checkout::Outcome::Configured);
+    assert!(checkout.root().path.join(".agents/hooks.json").exists());
+    assert!(
+        checkout
+            .root()
+            .path
+            .join(".agents/mcp_config.json")
+            .exists()
+    );
+    assert_eq!(checkout.read(".mcp.json"), claude_before);
+    assert_eq!(checkout.read(".codex/config.toml"), codex_before);
+    assert_eq!(
+        checkout::readiness(&project.root().path, &checkout.root().path, "agy"),
+        None
+    );
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        checkout::shield_publication(&checkout.root().path, "agy").unwrap(),
+        checkout::ShieldPublication::Published
+    );
+
+    // A checkout with an existing unowned `.agents/hooks.json` is never overwritten.
+    let guarded = Project::new(&[config, SHIELD]);
+    let old_project = Project::new(&[config, SHIELD]).choosing(&["claude"]);
+    setup_root(&old_project, true);
+    assert_eq!(
+        create_checkout(&old_project, &guarded),
+        Some(checkout::Outcome::Configured)
+    );
+    guarded.edit(".agents/hooks.json", "{\"custom\": true}\n");
+    let refused = checkout::configure_with(
+        &project.root().path,
+        &guarded.root().path,
+        checkout::Coverage::Agent("agy"),
+        || Ok(guarded.environment()),
+    )
+    .unwrap();
+    assert_eq!(refused.outcome, checkout::Outcome::CheckoutReviewRequired);
+    assert_eq!(guarded.read(".agents/hooks.json"), "{\"custom\": true}\n");
+    assert!(!guarded.root().path.join(".agents/mcp_config.json").exists());
+
+    // An explicit empty agent selection (deliberate opt-out) is preserved.
+    let opted_out = Project::new(&[config, SHIELD]);
+    let receipts = state::Receipts {
+        schema_version: 1,
+        next_sequence: 1,
+        ..state::Receipts::default()
+    };
+    state::save_receipts(&opted_out.root(), &receipts).unwrap();
+    assert_eq!(
+        checkout::readiness(&project.root().path, &opted_out.root().path, "agy"),
+        None
+    );
+    let skipped = checkout::configure_with(
+        &project.root().path,
+        &opted_out.root().path,
+        checkout::Coverage::Agent("agy"),
+        || Ok(opted_out.environment()),
+    )
+    .unwrap();
+    assert_eq!(skipped.outcome, checkout::Outcome::CheckoutReviewRequired);
+    assert!(!opted_out.root().path.join(".agents/hooks.json").exists());
 }
 
 #[cfg(target_os = "macos")]

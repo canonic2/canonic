@@ -1,8 +1,7 @@
 //! The permission mode Hub launches an agent in while Shield decides the
-//! checkout's tool calls. Claude Code gets `auto` when it will run Shield's
-//! hooks, so required enforcement must be ready before launch. Antigravity gets
-//! `default`: Shield approves the calls policy allows, and Antigravity still
-//! asks about the rest, or about every call if the hooks don't run.
+//! checkout's tool calls. Claude Code gets `auto` and Antigravity gets
+//! `default` when Shield's hooks are published and ready, so required
+//! enforcement must be verified before launch for both.
 
 use canonic_agent_kit::terminal::claude_hooks;
 use std::path::PathBuf;
@@ -60,31 +59,25 @@ pub(crate) enum Selection {
 
 impl Selection {
     /// Give Shield one chance to finish routine setup. It can publish hooks,
-    /// so verify the resulting native files before selecting auto mode, then
-    /// check that Claude Code's settings let those hooks run.
+    /// so verify the resulting native files before selecting auto or prompting
+    /// mode, then check that Claude Code's settings let those hooks run.
     pub(crate) fn for_launch(
         kind: &str,
         checkout: &Path,
     ) -> crate::workspaces::Result<Option<Self>> {
         let adapter = super::adapter(kind)?;
-        if adapter.starts_prompting_with_shield() {
-            // This mode only adds prompts, so unreadable configuration gets it too.
-            let independent = matches!(
-                shield_publication(checkout, kind),
-                Ok(ShieldPublication::NotAuthority)
-            );
-            return Ok((!independent).then_some(Self::Default));
-        }
-        let Some(arguments) = adapter.shield_permission_mode_arguments() else {
+        let prompting = adapter.starts_prompting_with_shield();
+        let automatic = adapter.shield_permission_mode_arguments();
+        if !prompting && automatic.is_none() {
             return Ok(None);
-        };
+        }
         let publication = || {
             shield_publication(checkout, kind).map_err(|error| {
                 crate::workspaces::Error::new("local_configuration", error.to_string())
             })
         };
         if publication()? == ShieldPublication::NotAuthority {
-            return Ok(Some(Self::HostDefault(Reason::NotAuthority)));
+            return Ok((!prompting).then_some(Self::HostDefault(Reason::NotAuthority)));
         }
         // Routine Shield setup may update hooks. Verify the resulting files.
         shield::prepare_agent(checkout)?;
@@ -99,6 +92,9 @@ impl Selection {
             );
             return Err(error);
         }
+        if prompting {
+            return Ok(Some(Self::Default));
+        }
         let user_settings = claude_user_config_dir()
             .ok()
             .map(|profile| profile.settings_dir().join("settings.json"));
@@ -107,7 +103,7 @@ impl Selection {
         {
             return Ok(Some(Self::HostDefault(Reason::HooksSuppressed(found))));
         }
-        Ok(Some(Self::Auto(arguments)))
+        Ok(automatic.map(Self::Auto))
     }
 
     /// Adds this selection to a launch's arguments.

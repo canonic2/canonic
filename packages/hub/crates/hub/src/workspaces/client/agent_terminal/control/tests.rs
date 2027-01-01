@@ -384,7 +384,7 @@ fn a_prompt_that_was_answered_or_dismissed_is_not_pending_afterwards() {
         draw(&terminal, &dialog(0));
         settle(&terminal);
         thread::scope(|scope| {
-            scope.spawn(|| super::super::track(root, &terminal, None, None));
+            scope.spawn(|| super::super::track(root, &terminal, None, None, None));
             assert!(terminal.poll(SETTLE, |state| state.journal.pending().is_some()));
             let (result, _) = with_agent(
                 &terminal,
