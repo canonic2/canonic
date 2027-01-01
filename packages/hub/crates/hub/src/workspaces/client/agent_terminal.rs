@@ -1,5 +1,6 @@
 //! Live agent terminals and local operator attachment.
 
+mod agy_warmup;
 pub(crate) mod control;
 pub(crate) mod conversation;
 pub(crate) mod detached;
@@ -395,6 +396,10 @@ impl<'a> Launch<'a> {
         let mut argv = self.argv.clone();
         argv[0] = program;
         argv.splice(1..1, arguments.into_iter().chain(conversation));
+        let agy_prompt = (self.kind == "agy"
+            && !crate::features::agents::agy::configured_mcp_server_names(&checkout).is_empty())
+        .then(|| agy_warmup::extract_prompt(&mut argv))
+        .flatten();
         check_terminal_cancellation(cancelled)?;
         let output_scope =
             crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
@@ -453,8 +458,10 @@ impl<'a> Launch<'a> {
         let tracked = Arc::clone(&terminal);
         let root = self.root.to_path_buf();
         let capture = trace.take();
+        let agy_warmup =
+            agy_prompt.map(|prompt| agy_warmup::AgyWarmup::new(prompt, Instant::now()));
         thread::Builder::new().spawn(move || {
-            track(&root, &tracked, task, transcript);
+            track(&root, &tracked, task, transcript, agy_warmup);
             if let Some(capture) = capture {
                 settle_trace(&root, capture);
             }
@@ -1691,11 +1698,43 @@ fn track(
     terminal: &Terminal,
     mut task: Option<TaskWatch>,
     mut transcript: Option<Transcript>,
+    mut agy_warmup: Option<agy_warmup::AgyWarmup>,
 ) {
     use crate::features::agents::wait::POLL;
     let mut screens = ScreenWatch::default();
     loop {
         thread::sleep(POLL);
+        let warmup_write = if let Some(warmup) = agy_warmup.as_mut() {
+            let mut state = terminal.state();
+            if state.closed || state.operator.is_some() || state.capture_paused {
+                warmup.abort();
+                None
+            } else if state.delivering {
+                None
+            } else {
+                let (screen, _) = state.display.text(None);
+                warmup
+                    .poll(&screen, Instant::now())
+                    .map(|bytes| (bytes, control::Keyboard::take(terminal, &mut state)))
+            }
+        } else {
+            None
+        };
+        if let Some((bytes, keyboard)) = warmup_write {
+            let sent = terminal.send(DATA, &bytes);
+            drop(keyboard);
+            if sent.is_err()
+                && let Some(warmup) = agy_warmup.as_mut()
+            {
+                warmup.abort();
+            }
+        }
+        if agy_warmup
+            .as_ref()
+            .is_some_and(agy_warmup::AgyWarmup::is_done)
+        {
+            agy_warmup = None;
+        }
         let moment = Moment::of(&terminal.state());
         // Read before the screen, so a turn's messages precede its end.
         let messages = transcript

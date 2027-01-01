@@ -1,6 +1,8 @@
 //! The agents working in a workspace: capability adapters, durable records and
 //! requests. Agent records reference Hub workspaces; they never own their lifecycle.
 
+#[cfg(target_os = "macos")]
+pub(crate) mod agy;
 pub(crate) mod api;
 pub(crate) mod capabilities;
 pub(crate) mod claude;
@@ -352,7 +354,7 @@ pub(crate) fn prepare_publication(
         && checkout::readiness(project, checkout, kind).is_some()
         && crate::workspaces::checkouts::listed(project, checkout)
     {
-        checkout::configure(project, checkout);
+        checkout::configure_for_agent(project, checkout, kind);
     }
     let report = directory_access::reconcile_and_hand_over(project, checkout);
     for (agent, error) in &report.errors {

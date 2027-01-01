@@ -138,11 +138,16 @@ impl AcpRelay {
             if result["protocolVersion"] != 1 {
                 return Err(self.malformed());
             }
-            ctx.send(&setup.open(
-                &result["agentCapabilities"],
-                &self.checkout,
-                self.resume.as_deref(),
-            )?)?;
+            let frame = if self.antigravity_questions.is_some() {
+                setup.open_for_agent(result, &self.checkout, self.resume.as_deref())?
+            } else {
+                setup.open(
+                    &result["agentCapabilities"],
+                    &self.checkout,
+                    self.resume.as_deref(),
+                )?
+            };
+            ctx.send(&frame)?;
         } else if let Some(session_id) = &self.resume {
             ctx.send(&json!({
                 "jsonrpc": "2.0",
@@ -617,6 +622,49 @@ fn antigravity_does_not_turn_a_disabled_question_into_an_approval() {
         acp.parse_request(&frame, &json!(1), "exec", "url"),
         Err(UNSUPPORTED)
     ));
+}
+
+#[test]
+fn antigravity_eager_mcp_attaches_meta_only_when_peer_supports_it() {
+    let mut setup = crate::acp::Setup::default();
+    setup.antigravity_eager_mcp(["hub".into(), "remote".into()]);
+    setup.servers = vec![
+        json!({"name": "hub", "command": "hub", "args": ["mcp", "serve"], "env": []}),
+        json!({"name": "remote", "type": "http", "url": "https://example.com/mcp", "headers": []}),
+    ];
+    let cwd = std::env::current_dir().unwrap();
+    let modern = setup
+        .open_for_agent(
+            &json!({
+                "protocolVersion": 1,
+                "agentInfo": {"name": "Antigravity ACP Server", "version": "1.6.7"},
+                "agentCapabilities": {"loadSession": true}
+            }),
+            &cwd,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        modern["params"]["_meta"],
+        json!({"antigravity": {"eagerMcpServers": ["hub", "remote"]}})
+    );
+    assert_eq!(modern["params"]["mcpServers"].as_array().unwrap().len(), 2);
+
+    let older = setup
+        .open_for_agent(
+            &json!({
+                "protocolVersion": 1,
+                "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.25"},
+                "agentCapabilities": {"loadSession": true}
+            }),
+            &cwd,
+            None,
+        )
+        .unwrap();
+    assert!(older["params"].get("_meta").is_none());
+    // Without advertised HTTP capabilities, fallback keeps only stdio servers.
+    assert_eq!(older["params"]["mcpServers"].as_array().unwrap().len(), 1);
+    assert_eq!(older["params"]["mcpServers"][0]["name"], "hub");
 }
 
 #[test]

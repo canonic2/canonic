@@ -202,6 +202,13 @@ impl Run {
                     &launch,
                     &|| stop().is_some(),
                 )?;
+                let launch = if provider == Provider::Agy
+                    && let Some(setup) = super::agy::acp_setup(&session.checkout)
+                {
+                    launch.acp_setup(setup).map_err(protocol_error)?
+                } else {
+                    launch
+                };
                 let permission_mode = session.permission_mode.clone();
                 let (turn, reader, init) =
                     launch.start(&CLIENT, session.execution.clone(), session.checkout.clone());

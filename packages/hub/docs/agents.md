@@ -736,11 +736,21 @@ terminal started with. Codex starts with its own approval settings.
 
 Antigravity starts in its prompting `default` mode when the checkout's agent
 configuration sets `permissions.authority: shield`, and the result has
-`"permission_mode": "default"`. Shield approves the calls your policy allows,
-so those still run without asking, and Antigravity asks about the rest. If
-Shield's hooks don't run, it asks about every call that needs permission.
-Without Shield as the authority, Antigravity starts in the mode from your
+`"permission_mode": "default"`. Just as with Claude Code, Hub verifies Shield
+readiness and the checkout's published `.agents/hooks.json` pre-tool hook
+before launching `agy` (and automatically adds `agy` to an existing managed
+checkout when the project already approved it for workspaces and no file would
+be overwritten); missing or changed hooks stop launch with
+`agent_shield_not_ready` and the checkout setup step. Shield approves the calls
+your policy allows so they run without asking, and Antigravity asks about the
+rest. Without Shield as the authority, Antigravity starts in the mode from your
 settings.
+
+When `agy` has configured MCP servers in `.agents/mcp_config.json` or
+`~/.gemini/config/mcp_config.json`, `agent_start` with an initial prompt opens
+`/mcp` in the terminal to let servers initialize before pasting the prompt, and
+`agent_run` passes them as eager ACP MCP servers so configured tools are
+available on the first turn.
 
 Shield's hook is a project hook, and Claude Code skips project hooks when
 managed settings set `allowManagedHooksOnly` or any settings layer turns on

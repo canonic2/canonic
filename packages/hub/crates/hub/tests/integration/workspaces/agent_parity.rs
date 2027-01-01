@@ -223,27 +223,51 @@ fn workspace_agent_tool_parity() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Verifies folder trust and Shield readiness across agent_start and agent_run for agy and gemini"
+)]
 fn acp_agents_start_trusted_in_a_created_workspace_unless_the_user_refused() {
     let mut project = Project::new("/usr/bin:/bin".into(), "version: 2\n");
     project.install_host_fixtures(["#!/bin/sh\n"; 2]);
     let seen = project.home().join("launched");
+    let script = format!(
+        r#"#!/usr/bin/python3
+import json, os, sys
+target = {0}
+with open(target + ".new", "w") as out:
+    out.write("trust=" + os.environ.get("GEMINI_CLI_TRUST_WORKSPACE", "") + "\n")
+    for arg in sys.argv[1:]:
+        out.write(arg + "\n")
+os.replace(target + ".new", target)
+if "acp" in sys.argv[1:] or "--acp" in sys.argv[1:]:
+    def send(obj):
+        print(json.dumps(obj), flush=True)
+    for line in sys.stdin:
+        msg = json.loads(line)
+        method = msg.get("method")
+        if method == "initialize":
+            send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{
+                "protocolVersion": 1,
+                "agentInfo": {{"name": "fixture", "version": "1.6.7"}},
+                "agentCapabilities": {{"loadSession": True}},
+            }}}})
+        elif method == "session/new":
+            send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": "s1"}}}})
+        elif method == "session/prompt":
+            send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn"}}}})
+            break
+"#,
+        json!(seen)
+    );
     for kind in ["agy", "gemini"] {
         let program = project.home().join("bin").join(kind);
-        fs::write(
-            &program,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"trust=$GEMINI_CLI_TRUST_WORKSPACE\" \"$@\" > '{0}.new'\nmv '{0}.new' '{0}'\n",
-                seen.display()
-            ),
-        )
-        .unwrap();
+        fs::write(&program, &script).unwrap();
         fs::set_permissions(program, fs::Permissions::from_mode(0o700)).unwrap();
     }
     project.initialize();
     let checkout = project.create("trusted", "project_review_required");
-    let launched = |client: &mut Client, kind: &str| {
-        let started = client.call("agent_start", json!({"kind":kind,"prompt":"Check trust"}));
-        assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let wait_seen = |kind: &str| {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !seen.exists() {
             assert!(Instant::now() < deadline, "{kind} did not start");
@@ -253,9 +277,20 @@ fn acp_agents_start_trusted_in_a_created_workspace_unless_the_user_refused() {
         fs::remove_file(&seen).unwrap();
         launch
     };
+    let launched_start = |client: &mut Client, kind: &str| {
+        let started = client.call("agent_start", json!({"kind":kind,"prompt":"Check trust"}));
+        assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+        wait_seen(kind)
+    };
+    let launched_run = |client: &mut Client, kind: &str| {
+        let task = client.agent_task(json!({"kind":kind,"prompt":"Check trust"}));
+        let result = client.agent_result(&task);
+        assert_eq!(result["ok"], true, "{kind}: {result}");
+        assert_eq!(result["data"]["outcome"], "completed", "{kind}: {result}");
+        wait_seen(kind)
+    };
 
-    let agy_settings = |client: &mut Client| {
-        let agy = launched(client, "agy");
+    let parse_agy_settings = |agy: &str| {
         let mut passed = agy.lines().skip_while(|line| *line != "--settings");
         let settings = passed
             .nth(1)
@@ -273,9 +308,17 @@ fn acp_agents_start_trusted_in_a_created_workspace_unless_the_user_refused() {
     };
 
     let mut client = project.mcp(&checkout);
-    // Antigravity keeps the user's mode until Shield decides its calls.
-    let settings = agy_settings(&mut client);
-    assert!(settings.get("agentMode").is_none(), "{settings}");
+    // Antigravity keeps the user's mode until Shield decides its calls, on
+    // both `agent_start` and `agent_run`.
+    for launch in [
+        launched_start(&mut client, "agy"),
+        launched_run(&mut client, "agy"),
+    ] {
+        let settings = parse_agy_settings(&launch);
+        assert!(settings.get("agentMode").is_none(), "{settings}");
+    }
+    // Selecting Shield authority without published `.agents/hooks.json` refuses
+    // both `agent_start` and `agent_run` with `agent_shield_not_ready`.
     let configuration = checkout.join(".hub/config.yml");
     let independent = fs::read(&configuration).unwrap();
     fs::write(
@@ -283,11 +326,23 @@ fn acp_agents_start_trusted_in_a_created_workspace_unless_the_user_refused() {
         "schema_version: 1\npermissions: {authority: shield}\n",
     )
     .unwrap();
-    let settings = agy_settings(&mut client);
-    assert_eq!(settings["agentMode"], "", "{settings}");
+    for (tool, arguments) in [
+        ("agent_start", json!({"kind":"agy","prompt":"Do not start"})),
+        ("agent_run", json!({"kind":"agy","prompt":"Do not start"})),
+    ] {
+        let refused = client.call(tool, arguments);
+        assert_eq!(
+            refused["error"]["code"], "agent_shield_not_ready",
+            "{tool}: {refused}"
+        );
+    }
     fs::write(&configuration, independent).unwrap();
-    let gemini = launched(&mut client, "gemini");
-    assert!(gemini.starts_with("trust=true\n"), "{gemini}");
+    for gemini in [
+        launched_start(&mut client, "gemini"),
+        launched_run(&mut client, "gemini"),
+    ] {
+        assert!(gemini.starts_with("trust=true\n"), "{gemini}");
+    }
     assert!(client.close().success());
 
     // Gemini reads the refusal in its usual folder: the agent doesn't receive
@@ -302,8 +357,236 @@ fn acp_agents_start_trusted_in_a_created_workspace_unless_the_user_refused() {
     let mut command = project.command(env!("CARGO_BIN_EXE_hub"));
     command.env("GEMINI_CLI_HOME", project.home().join("elsewhere"));
     let mut client = Client::start_command(&project.manager.root, &checkout, command);
-    let refused = launched(&mut client, "gemini");
-    assert!(refused.starts_with("trust=\n"), "{refused}");
+    for refused in [
+        launched_start(&mut client, "gemini"),
+        launched_run(&mut client, "gemini"),
+    ] {
+        assert!(refused.starts_with("trust=\n"), "{refused}");
+    }
+    assert!(client.close().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercises checkout auto-publication, Shield readiness, ACP eager MCP and PTY /mcp warmup on one workspace"
+)]
+fn agy_auto_publishes_approved_hooks_and_exposes_mcp_on_start_and_run() {
+    let mut project = Project::new("/usr/bin:/bin".into(), "version: 2\n");
+    project.install_host_fixtures(["#!/bin/sh\n"; 2]);
+    let main = &project.manager.project;
+    fs::remove_file(main.join(".hub/mcp/hub.yml")).unwrap();
+    fs::write(
+        main.join(".hub/config.yml"),
+        "schema_version: 1\npermissions: {authority: shield}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(main.join(".shield")).unwrap();
+    fs::write(main.join(".shield/config.yml"), "schema_version: 2\n").unwrap();
+    fs::write(
+        main.join(".hub/mcp/shield.yml"),
+        "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - agents: [claude]\n    events: [pre_tool_use]\n    matcher: '.*'\n    command: '{command} hook --agent {agent}'\n  - name: shield-project-enforcement\n    agents: [agy]\n    events: [pre_tool_use]\n    matcher: '*'\n    command: '{command} hook --agent {agent}'\n",
+    )
+    .unwrap();
+    let bin = project.home().join("bin");
+    fs::write(
+        bin.join("shield"),
+        r#"#!/bin/sh
+case "$*" in
+  *" setup") echo '{"schema_version":1,"enforcement":"enabled"}' ;;
+  "--json status") echo '{"schema_version":1,"enforcement":"enabled","repair_needed":false,"policy_files":{"digest":"sha256:acme"},"enforcement_evidence":{"published_hooks":"configured"}}' ;;
+  *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("shield"), fs::Permissions::from_mode(0o700)).unwrap();
+
+    let acp_seen = project.home().join("agy-acp.json");
+    let pty_seen = project.home().join("agy-pty.json");
+    let agy_fixture = format!(
+        r#"#!/usr/bin/python3
+import json, os, select, sys, termios, time, tty
+
+if "acp" in sys.argv[1:]:
+    def send(obj):
+        print(json.dumps(obj), flush=True)
+    record = {{"argv": sys.argv[1:]}}
+    for line in sys.stdin:
+        msg = json.loads(line)
+        method = msg.get("method")
+        if method == "initialize":
+            send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{
+                "protocolVersion": 1,
+                "agentInfo": {{"name": "Antigravity ACP Server", "version": "1.6.7"}},
+                "agentCapabilities": {{"loadSession": True}},
+            }}}})
+        elif method == "session/new":
+            record["session_new"] = msg.get("params")
+            send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"sessionId": "agy-s1"}}}})
+        elif method == "session/prompt":
+            target = {acp}
+            with open(target + ".new", "w") as out:
+                json.dump(record, out)
+            os.replace(target + ".new", target)
+            send({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"stopReason": "end_turn"}}}})
+            break
+    sys.exit(0)
+
+# Interactive PTY fixture verifying /mcp warmup and bracketed-paste prompt delivery.
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
+try:
+    def write_tty(text):
+        os.write(sys.stdout.fileno(), text.encode("utf-8"))
+
+    def read_until(marker, timeout=15.0):
+        buf = bytearray()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([fd], [], [], 0.05)
+            if r:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if marker in buf:
+                    return bytes(buf)
+        return bytes(buf)
+
+    write_tty("\x1b[2J\x1b[H────────────────\r\n>\r\n────────────────\r\n? for shortcuts  Gemini\r\n")
+    step1 = read_until(b"/mcp\r")
+    write_tty("\x1b[2J\x1b[HMCP Servers\r\n\r\nPlugins\r\n>  ⣷ hub  initializing...\r\n\r\nKeyboard: esc exit\r\n")
+    time.sleep(0.35)
+    write_tty("\x1b[2J\x1b[HMCP Servers\r\n\r\nPlugins\r\n>  ✓ hub  Tools: agent_report\r\n   ✓ shield  Tools: session_mode_set\r\n\r\nKeyboard: esc exit\r\n")
+    step2 = read_until(b"\x1b")
+    write_tty("\x1b[2J\x1b[H────────────────\r\n>\r\n────────────────\r\n? for shortcuts  Gemini\r\n")
+    prompt_bytes = read_until(b"\x1b[201~\r")
+    target = {pty}
+    with open(target + ".new", "w") as out:
+        json.dump({{
+            "argv": sys.argv[1:],
+            "step1": step1.decode("utf-8", "replace"),
+            "step2": step2.decode("utf-8", "replace"),
+            "prompt": prompt_bytes.decode("utf-8", "replace"),
+        }}, out)
+    os.replace(target + ".new", target)
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+"#,
+        acp = json!(acp_seen),
+        pty = json!(pty_seen),
+    );
+    fs::write(bin.join("agy"), agy_fixture).unwrap();
+    fs::set_permissions(bin.join("agy"), fs::Permissions::from_mode(0o700)).unwrap();
+
+    project.initialize();
+    // Main project initially sets up Claude and Codex only; `older` predates `agy`.
+    project.setup();
+    let older = project.create("older", "configured");
+    assert!(!older.join(".agents").exists());
+
+    // Later, the main project approves `agy` for workspaces too.
+    let add_agy = project
+        .command(env!("CARGO_BIN_EXE_hub"))
+        .current_dir(main)
+        .args([
+            "--json", "setup", "--agent", "claude", "--agent", "codex", "--agent", "agy", "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(add_agy.status.success(), "{add_agy:?}");
+
+    let mut client = project.mcp(&older);
+    // `agent_run` auto-publishes `.agents/hooks.json` & `.agents/mcp_config.json`,
+    // enforces Shield readiness, launches with `permission_mode: default`, and
+    // passes configured MCP servers eagerly on `session/new`.
+    let task = client.agent_task(json!({"kind":"agy","prompt":"Check eager MCP"}));
+    let run = client.agent_result(&task);
+    assert_eq!(run["ok"], true, "{run}");
+    assert_eq!(run["data"]["outcome"], "completed", "{run}");
+    assert_eq!(run["data"]["permission_mode"], "default", "{run}");
+    assert!(older.join(".agents/hooks.json").is_file());
+    assert!(older.join(".agents/mcp_config.json").is_file());
+    let acp: Value = serde_json::from_str(&fs::read_to_string(&acp_seen).unwrap()).unwrap();
+    let argv: Vec<&str> = acp["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let settings_pos = argv.iter().position(|arg| *arg == "--settings").unwrap();
+    let settings: Value = serde_json::from_str(argv[settings_pos + 1]).unwrap();
+    assert_eq!(settings["agentMode"], "", "{settings}");
+    assert!(
+        settings["trustedWorkspaces"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(older.canonicalize().unwrap())),
+        "{settings}"
+    );
+    let server_names: Vec<&str> = acp["session_new"]["mcpServers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert!(server_names.contains(&"hub"), "{acp}");
+    assert!(server_names.contains(&"shield"), "{acp}");
+    assert_eq!(
+        acp["session_new"]["_meta"]["antigravity"]["eagerMcpServers"],
+        json!(server_names),
+        "{acp}"
+    );
+
+    // `agent_start` omits `--prompt-interactive`, warms up `/mcp`, closes the
+    // overlay with Escape, and delivers the multi-line prompt via bracketed paste.
+    let started = client.call(
+        "agent_start",
+        json!({"kind":"agy","prompt":"Line 1\nLine 2"}),
+    );
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    assert_eq!(started["data"]["permission_mode"], "default", "{started}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !pty_seen.exists() {
+        assert!(Instant::now() < deadline, "agy PTY fixture did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pty: Value = serde_json::from_str(&fs::read_to_string(&pty_seen).unwrap()).unwrap();
+    let pty_argv: Vec<&str> = pty["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        !pty_argv
+            .iter()
+            .any(|arg| arg.starts_with("--prompt-interactive=")),
+        "{pty}"
+    );
+    assert_eq!(pty["step1"], "/mcp\r", "{pty}");
+    assert_eq!(pty["step2"], "\x1b", "{pty}");
+    assert_eq!(pty["prompt"], "\x1b[200~Line 1\nLine 2\x1b[201~\r", "{pty}");
+
+    // Tampering with `.agents/hooks.json` blocks both `agent_start` and `agent_run`.
+    let mut hooks: Value =
+        serde_json::from_str(&fs::read_to_string(older.join(".agents/hooks.json")).unwrap())
+            .unwrap();
+    hooks["shield-project-enforcement"]["enabled"] = json!(false);
+    fs::write(older.join(".agents/hooks.json"), hooks.to_string()).unwrap();
+    for (tool, arguments) in [
+        ("agent_start", json!({"kind":"agy","prompt":"Blocked"})),
+        ("agent_run", json!({"kind":"agy","prompt":"Blocked"})),
+    ] {
+        let refused = client.call(tool, arguments);
+        assert_eq!(
+            refused["error"]["code"], "agent_shield_not_ready",
+            "{tool}: {refused}"
+        );
+    }
     assert!(client.close().success());
 }
 

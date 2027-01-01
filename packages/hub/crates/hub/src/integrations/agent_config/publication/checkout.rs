@@ -273,15 +273,31 @@ pub(crate) fn setup_action(path: &Path) -> serde_json::Value {
 
 /// How much of what the project approved for new workspaces a checkout gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Coverage {
+pub(super) enum Coverage<'a> {
     /// Everything, in a checkout Hub created.
     Full,
     /// Shield's integration alone, in a worktree its user attached.
     Shield,
+    /// Restore checkout publication or add one newly project-approved agent
+    /// without changing existing checkout choices.
+    Agent(&'a str),
 }
 
 pub(crate) fn configure(project: &Path, checkout: &Path) -> Option<Setup> {
     configure_with(project, checkout, Coverage::Full, Environment::native)
+}
+
+/// Ensures `checkout` has the project-approved publication for `kind`:
+/// restores lost files or, when `checkout` already has non-empty receipts that
+/// predate `kind` in the project's approval, safely adds `kind` alone without
+/// modifying other agents or overwriting existing files.
+pub(crate) fn configure_for_agent(project: &Path, checkout: &Path, kind: &str) -> Option<Setup> {
+    configure_with(
+        project,
+        checkout,
+        Coverage::Agent(kind),
+        Environment::native,
+    )
 }
 
 /// Publishes the project's approved Shield integration, and nothing else, in
@@ -341,7 +357,7 @@ fn seed_failure(error: SeedError) -> Result<Option<Setup>> {
 pub(super) fn configure_with(
     project: &Path,
     checkout: &Path,
-    coverage: Coverage,
+    coverage: Coverage<'_>,
     environment: impl FnOnce() -> Result<Environment>,
 ) -> Option<Setup> {
     publish(project, checkout, coverage, environment)
@@ -378,12 +394,20 @@ fn ready(project: &Path, checkout: &Path, kind: &str) -> Result<Option<Outcome>>
     let selects = |receipts: &state::Receipts| receipts.agents.iter().any(|agent| agent == kind);
     let (bytes, receipts) = state::receipts(&checkout)?;
     if bytes.is_some() {
-        if !selects(&receipts) {
+        if selects(&receipts) {
+            return Ok(super::incomplete(&checkout, &receipts, kind)?
+                .then_some(Outcome::PublicationFailed));
+        }
+        // Preserve an explicit empty opt-out. Otherwise, when the project has
+        // since approved `kind` for workspaces, launch can safely add it.
+        if receipts.agents.is_empty() {
             return Ok(None);
         }
-        return Ok(
-            super::incomplete(&checkout, &receipts, kind)?.then_some(Outcome::PublicationFailed)
-        );
+        let (project_bytes, approved) = state::receipts(&project)?;
+        return Ok((project_bytes.is_some()
+            && selects(&approved)
+            && approved.approves_workspaces()?)
+        .then_some(Outcome::CheckoutReviewRequired));
     }
     let (bytes, approved) = state::receipts(&project)?;
     if bytes.is_none() {
@@ -449,7 +473,7 @@ fn observe_publication(path: &Path, recorded: Option<Outcome>) -> Result<Option<
 fn publish(
     project: &Path,
     checkout: &Path,
-    coverage: Coverage,
+    coverage: Coverage<'_>,
     environment: impl FnOnce() -> Result<Environment>,
 ) -> Result<Option<Setup>> {
     let withheld = |reason: Reason| Ok(Some(reason.into()));
@@ -478,17 +502,31 @@ fn publish(
         Ok(None) => return withheld(Reason::NotProjectRoot),
         Err(error) => return source_failure(error, SourceScope::Checkout),
     };
-    if coverage == Coverage::Shield {
-        if state::receipts(&checkout)?.0.is_some() {
-            return withheld(Reason::CheckoutChoices);
+    let mut add_agent: Option<(&str, state::Receipts)> = None;
+    match coverage {
+        Coverage::Shield => {
+            if state::receipts(&checkout)?.0.is_some() {
+                return withheld(Reason::CheckoutChoices);
+            }
+            // The project approved the executable its private definition pins,
+            // which a fresh worktree lacks. Creation copies the whole private layer.
+            if let Err(error) = sources::seed_definition(&project, &checkout, SHIELD_SERVER) {
+                return seed_failure(error);
+            }
         }
-        // The project approved the executable its private definition pins,
-        // which a fresh worktree lacks. Creation copies the whole private layer.
-        if let Err(error) = sources::seed_definition(&project, &checkout, SHIELD_SERVER) {
-            return seed_failure(error);
+        Coverage::Agent(kind) => {
+            let (checkout_bytes, existing) = state::receipts(&checkout)?;
+            if checkout_bytes.is_some() && !existing.agents.iter().any(|agent| agent == kind) {
+                if existing.agents.is_empty() || !approved.agents.iter().any(|agent| agent == kind)
+                {
+                    return withheld(Reason::CheckoutChoices);
+                }
+                add_agent = Some((kind, existing));
+            }
         }
+        Coverage::Full => {}
     }
-    let effective = match resolve_sources(&checkout, &approved.agents) {
+    let effective = match resolve_for_publish(&checkout, &approved.agents, add_agent.as_ref()) {
         Ok(effective) => effective,
         Err(error) => return source_failure(error, SourceScope::Checkout),
     };
@@ -512,11 +550,154 @@ fn publish(
                 owned.entries.retain(|_, receipt| !receipt.preexisting);
                 owned
             });
-    match coverage {
-        Coverage::Full => publish_approved(&project, &effective, authorized, &environment),
-        Coverage::Shield => publish_shield(&project, &effective, &authorized, &environment),
+    match (coverage, add_agent) {
+        (_, Some((kind, existing))) => publish_approved_agent(
+            &project,
+            &effective,
+            &existing,
+            kind,
+            &authorized,
+            &environment,
+        ),
+        (Coverage::Full | Coverage::Agent(_), None) => {
+            publish_approved(&project, &effective, authorized, &environment)
+        }
+        (Coverage::Shield, None) => publish_shield(&project, &effective, &authorized, &environment),
     }
     .map(Some)
+}
+
+fn resolve_for_publish(
+    checkout: &Root,
+    default_agents: &[String],
+    add_agent: Option<&(&str, state::Receipts)>,
+) -> Result<resolve::Effective> {
+    let Some((kind, _)) = add_agent else {
+        return resolve_sources(checkout, default_agents);
+    };
+    let mut snapshot = Snapshot::capture(checkout)?.with_hub();
+    if !snapshot.agents.iter().any(|agent| agent == *kind) {
+        snapshot.agents.push((*kind).to_owned());
+    }
+    resolve::resolve(snapshot)
+}
+
+/// Safely adds one newly project-approved `kind` to a managed checkout that
+/// already holds non-empty receipts for earlier agents, without modifying any
+/// existing agent's receipts or overwriting any existing native values.
+fn publish_approved_agent(
+    project: &Root,
+    effective: &resolve::Effective,
+    existing: &state::Receipts,
+    kind: &str,
+    authorized: &state::Receipts,
+    environment: &Environment,
+) -> Result<Setup> {
+    let checkout = &effective.snapshot.root;
+    if unresolved(checkout).is_err() || paused_grant(checkout, existing) {
+        return Ok(Reason::CheckoutChoices.into());
+    }
+    let existing_destinations: std::collections::BTreeSet<&str> = existing
+        .entries
+        .values()
+        .map(|receipt| receipt.destination.as_str())
+        .collect();
+    let requires_shield = effective.authority.requested == super::super::model::Authority::Shield
+        && authorized
+            .entries
+            .values()
+            .any(|entry| entry.server == SHIELD_SERVER && entry.surfaces.iter().any(|s| s == kind));
+    let scopes: &[&[&str]] = &[&[], &["hub", SHIELD_SERVER], &["hub"], &[SHIELD_SERVER]];
+    for servers in scopes {
+        if !servers.is_empty()
+            && ((requires_shield && !servers.contains(&SHIELD_SERVER))
+                || !servers.iter().all(|id| {
+                    authorized.entries.values().any(|entry| {
+                        entry.server == *id && entry.surfaces.iter().any(|s| s == kind)
+                    })
+                }))
+        {
+            continue;
+        }
+        let selection = super::Selection {
+            agents: vec![kind.to_owned()],
+            servers: servers.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let mut scope = authorized.clone();
+        scope.entries.retain(|_, entry| {
+            selection.server(&entry.server) && entry.surfaces.iter().any(|s| s == kind)
+        });
+        if scope.entries.is_empty() || paused_grant(project, &scope) {
+            continue;
+        }
+        let Ok(plan) = super::prepare(
+            effective,
+            &selection,
+            false,
+            super::Purpose::Checkout(&scope),
+            environment,
+        ) else {
+            continue;
+        };
+        if !plan.unreconciled_hooks.is_empty() || paused_grant(checkout, &plan.receipts_after) {
+            continue;
+        }
+        if !approved_agent_plan_matches(existing, &existing_destinations, &plan, &mut scope) {
+            continue;
+        }
+        let status = if servers.is_empty() {
+            Outcome::Configured.into()
+        } else {
+            Reason::CheckoutChoices.into()
+        };
+        return accept(project, checkout, plan, &scope, environment, status);
+    }
+    Ok(Reason::CheckoutChoices.into())
+}
+
+fn approved_agent_plan_matches(
+    existing: &state::Receipts,
+    existing_destinations: &std::collections::BTreeSet<&str>,
+    plan: &super::Plan,
+    scope: &mut state::Receipts,
+) -> bool {
+    let prior_preserved = existing
+        .entries
+        .iter()
+        .all(|(id, receipt)| plan.receipts_after.entries.get(id) == Some(receipt));
+    let safe_effects = plan.effects.iter().all(|effect| {
+        effect.before.is_none()
+            && (existing_destinations.contains(effect.destination.as_str())
+                || plan
+                    .documents
+                    .get(&effect.destination)
+                    .is_none_or(|document| document.before.is_none()))
+    });
+    if !prior_preserved || !safe_effects {
+        return false;
+    }
+    scope
+        .entries
+        .retain(|id, receipt| !receipt.preexisting || plan.receipts_after.entries.contains_key(id));
+    scope.inherit_builtin_trace_hooks(&plan.receipts_after);
+    let expected: BTreeMap<&String, &state::Receipt> = scope
+        .entries
+        .iter()
+        .filter(|(_, receipt)| !receipt.is_attribution())
+        .collect();
+    let added_unexpected = plan.receipts_after.entries.iter().any(|(id, receipt)| {
+        !existing.entries.contains_key(id)
+            && !receipt.is_attribution()
+            && !expected.contains_key(id)
+    });
+    let all_expected_match = !expected.is_empty()
+        && expected.iter().all(|(id, approved)| {
+            plan.receipts_after
+                .entries
+                .get(*id)
+                .is_some_and(|published| approved.same_reviewed(published))
+        });
+    !added_unexpected && all_expected_match
 }
 
 fn publish_shield(
@@ -1005,14 +1186,21 @@ pub(crate) fn shield_publication(checkout: &Path, kind: &str) -> Result<ShieldPu
         // Verify every rendered hook and require one that decides tool calls.
         let desired = super::projection::hook_entries(&root, server, kind, &BTreeMap::new(), "")?;
         let pre_tool = super::projection::native_event(kind, HookEvent::PreToolUse);
+        let named = canonic_agent_kit::hooks::envelope_format(kind)
+            == Some(canonic_agent_kit::hooks::EnvelopeFormat::NamedObject);
         let decides = desired.iter().any(|hook| {
-            hook.entry
-                .key
-                .get(1)
-                .is_some_and(|event| Some(event.as_str()) == pre_tool)
+            if named {
+                hook.entry.key.len() == 1 && Some(hook.entry.alias.as_str()) == pre_tool
+            } else {
+                hook.entry
+                    .key
+                    .get(1)
+                    .is_some_and(|event| Some(event.as_str()) == pre_tool)
+            }
         });
         decides
             && desired.iter().all(|hook| {
+                let expected = super::files::retained(hook.entry.key.is_empty(), &hook.value);
                 receipts
                     .entries
                     .get(&hook.entry.id())
@@ -1020,6 +1208,7 @@ pub(crate) fn shield_publication(checkout: &Path, kind: &str) -> Result<ShieldPu
                         !receipt.preexisting
                             && receipt.server == SHIELD_SERVER
                             && receipt.surfaces.iter().any(|surface| surface == kind)
+                            && receipt.value == expected
                             && super::drift(&root, receipt, &mut texts) == "in_sync"
                     })
             })

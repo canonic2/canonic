@@ -141,7 +141,7 @@ impl Receipt {
     }
 
     /// Whether both receipts are portable and record the same reviewed content.
-    fn same_reviewed(&self, other: &Self) -> bool {
+    pub(super) fn same_reviewed(&self, other: &Self) -> bool {
         let (this, this_portable) = self.reviewed();
         let (other, other_portable) = other.reviewed();
         this_portable && other_portable && this == other
