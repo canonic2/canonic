@@ -12,7 +12,6 @@ description = "Browser engines (native Rust Chrome CDP and Playwright Firefox/We
 canonic-driver-kit-browser-cdp.workspace = true
 canonic-driver-kit-browser-playwright.workspace = true
 canonic-driver-kit-browser-runtime.workspace = true
-canonic-driver-kit-device-tools.workspace = true
 canonic-driver-kit-host.workspace = true
 canonic-mcp-kit.workspace = true
 futures-util.workspace = true

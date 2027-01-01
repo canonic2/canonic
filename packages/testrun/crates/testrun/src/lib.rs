@@ -6,7 +6,7 @@ pub mod android;
 mod app_lifecycle;
 mod applications;
 pub(crate) mod batch;
-pub use canonic_driver_kit_browser::browser;
+pub mod browser;
 pub use canonic_driver_kit_host::artifacts;
 mod builds;
 mod capture;
@@ -80,7 +80,7 @@ mod mobile;
 use canonic_driver_kit_android::network;
 pub mod pagination {
     //! Product pages, including device observations.
-    pub use canonic_driver_kit_device_tools::observation as ui;
+    pub mod ui;
     pub use canonic_driver_kit_host::pagination::*;
 }
 // Product adapters also call the shared native bridge.

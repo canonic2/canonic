@@ -3,7 +3,6 @@ pub use canonic_driver_kit_browser_devtools::{audits, debugging, heap, performan
 pub use canonic_driver_kit_browser_network::browser::{activity, diagnostics, har, network};
 use canonic_driver_kit_browser_wire::browser::error as session;
 pub use canonic_driver_kit_http::browser::artifacts;
-pub mod api;
 pub mod attachment;
 pub mod input_policy;
 #[cfg(feature = "acceptance-browser-public")]
@@ -54,7 +53,6 @@ pub mod scripts;
 pub mod settings;
 pub mod socket_routes;
 pub mod storage;
-pub mod surface;
 pub mod tracing;
 pub mod transfer;
 pub use canonic_driver_kit_browser_wire::browser::transport;

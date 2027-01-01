@@ -3,8 +3,7 @@ use crate::browser::contract::{CallbackResponse, ConnectOptions, Engine, Request
 use crate::browser::runtime::Owners;
 use crate::error::{Error, Result};
 use crate::goal::run::browser_session::{
-    Backend, Dialog, Download, DownloadState, Management, Outcome, Page, Reading, Reference,
-    Refusal, Reply, Response, Session,
+    Backend, Dialog, Management, Outcome, Page, Refusal, Response, Session,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -15,111 +14,7 @@ use uuid::Uuid;
 #[derive(Clone, Default)]
 pub struct Browser(Arc<Owners>);
 
-/// The operation ID and the decoding needed for its settled payload.
-pub struct Receipt {
-    id: Uuid,
-    decode: fn(&Value) -> Outcome<Response<Browser>>,
-}
-
-fn reference(value: &Value) -> Outcome<Reference> {
-    serde_json::from_value(value.clone()).map_err(|_| Refusal::uncertain("INVALID_REFERENCE"))
-}
-
-fn items(value: &Value) -> Outcome<&[Value]> {
-    value["items"]
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| Refusal::new("INVALID_LIST"))
-}
-
-fn downloads(value: &Value) -> Outcome<Response<Browser>> {
-    let list = items(value)?
-        .iter()
-        .map(|item| {
-            let state = match item["state"].as_str() {
-                Some("complete") => DownloadState::Complete(PathBuf::from(
-                    item["artifact"]["path"]
-                        .as_str()
-                        .ok_or_else(|| Refusal::new("DOWNLOAD_FAILED"))?,
-                )),
-                Some("partial_or_failed" | "cancelled" | "canceled") => DownloadState::Failed(
-                    item["code"]
-                        .as_str()
-                        .unwrap_or("DOWNLOAD_FAILED")
-                        .to_owned(),
-                ),
-                _ => DownloadState::Pending,
-            };
-            Ok(Download {
-                reference: reference(&item["reference"])?,
-                state,
-            })
-        })
-        .collect::<Outcome<Vec<_>>>()?;
-    Ok(Reply::Downloads(list))
-}
-
-fn reading(value: &Value) -> Outcome<Response<Browser>> {
-    let result = &value["result"];
-    let data = &result["value"];
-    let observation = &value["inputObservation"];
-    Ok(Reply::Reading(Reading {
-        text: data
-            .as_str()
-            .or_else(|| data.get("value")?.as_str())
-            .map(str::to_owned),
-        url: result["url"].as_str().map(str::to_owned),
-        count: data.as_u64(),
-        truncated: result["truncated"] == true,
-        observation: (!observation.is_null())
-            .then(|| reference(observation))
-            .transpose()?,
-    }))
-}
-
-fn decode_for(request: &Request) -> fn(&Value) -> Outcome<Response<Browser>> {
-    use crate::browser::page::Read;
-    match request {
-        Request::FrameEnter { .. } => |v| reference(&v["frame"]).map(Reply::Frame),
-        Request::FixtureRegister { .. } => {
-            |v| reference(&v["fixture"]["reference"]).map(Reply::Fixture)
-        }
-        Request::PageList {} => |v| {
-            items(v)?
-                .iter()
-                .map(|item| reference(&item["reference"]))
-                .collect::<Outcome<_>>()
-                .map(Reply::Pages)
-        },
-        Request::DownloadList {} => downloads,
-        Request::PageRead {
-            read: Read::State | Read::Text | Read::Count | Read::Geometry | Read::Aria,
-            ..
-        } => reading,
-        Request::PageScreenshot { capture, .. } if capture.output_path.is_none() => |v| {
-            v["attachment"]["path"]
-                .as_str()
-                .and_then(|path| std::fs::read(path).ok())
-                .map(Reply::Screenshot)
-                .ok_or_else(|| Refusal::new("CAPTURE_UNREADABLE"))
-        },
-        _ => |v| Ok(Reply::Native(v.clone())),
-    }
-}
-
-fn settled(operation: &Value) -> Refusal {
-    let result = &operation["result"];
-    let code = [&result["cause"], &operation["code"], &operation["outcome"]]
-        .into_iter()
-        .find_map(Value::as_str);
-    Refusal {
-        code: code.unwrap_or("UNKNOWN").to_owned(),
-        // A cause such as a stale page can follow input that was sent.
-        uncertain: !matches!(operation["outcome"].as_str(), Some("failed" | "refused"))
-            || operation["code"] == "INPUT_PARTIAL"
-            || result["dispatchCompleted"] == true,
-    }
-}
+pub use crate::browser::runtime::Receipt;
 
 fn session_arguments(command: Session) -> (&'static str, Value) {
     let (name, mut args) = match command {
@@ -234,7 +129,7 @@ impl Management for Browser {
                 json!({"engine":engine,"includeDetails":details}),
             ),
         };
-        crate::browser::runtime::inspect(name, args).map_err(|e| Refusal::new(e.code))
+        crate::browser::inspect(name, args).map_err(|e| Refusal::new(e.code))
     }
 
     async fn manage(&self, pool: &str, connection: Uuid, command: Session) -> Outcome<Value> {
@@ -271,42 +166,7 @@ impl Backend for Browser {
     }
 
     async fn ready(&self, pool: &str, connection: Uuid, wait: Duration) -> Result<Option<Page>> {
-        let wait = wait.as_millis().clamp(1, 30_000);
-        let status = self
-            .0
-            .call(
-                pool,
-                "browser_status",
-                json!({"waitMs":wait}),
-                Some(connection),
-            )
-            .await?;
-        let browser = &status["browser"];
-        if browser["phase"] == "ready" && browser["selectedPage"].is_object() {
-            return serde_json::from_value(browser["selectedPage"].clone())
-                .map(Some)
-                .map_err(|_| Error::invalid("Missing page identity"));
-        }
-        if let Some(code) = [
-            &status["failure"],
-            &browser["failure"]["code"],
-            &browser["failure"],
-        ]
-        .into_iter()
-        .find_map(Value::as_str)
-        {
-            return Err(Error::new("START_FAILED", code));
-        }
-        if status["waitExpired"] == true {
-            return Ok(None);
-        }
-        Err(Error::new(
-            "START_FAILED",
-            format!(
-                "it stopped while starting ({})",
-                browser["phase"].as_str().unwrap_or("unknown")
-            ),
-        ))
+        self.0.ready(pool, connection, wait).await
     }
 
     async fn submit(
@@ -316,83 +176,20 @@ impl Backend for Browser {
         request: Request,
         timeout: Duration,
     ) -> Outcome<Receipt> {
-        let decode = decode_for(&request);
-        let id = self
-            .0
-            .submit(pool, connection, request, timeout)
-            .map_err(|error| Refusal {
-                uncertain: matches!(
-                    error.code.as_str(),
-                    "TRANSPORT_IO"
-                        | "SESSION_UNCERTAIN"
-                        | "BATCH_OUTCOME_UNKNOWN"
-                        | "CLIENT_STOPPED"
-                        | "CONNECTION_CLOSED"
-                ),
-                code: error.code,
-            })?;
-        Ok(Receipt { id, decode })
+        self.0.start(pool, connection, request, timeout)
     }
 
     async fn poll(
         &self,
         pool: &str,
-        connection: Uuid,
         receipt: &Receipt,
         wait: Duration,
-    ) -> Outcome<Option<Response<Self>>> {
-        let status = self
-            .0
-            .call(
-                pool,
-                "browser_status",
-                json!({"operationId":receipt.id,"waitMs":wait.as_millis()}),
-                Some(connection),
-            )
-            .await
-            .map_err(|error| Refusal::uncertain(error.code))?;
-        let operation = &status["operation"];
-        if operation["settled"] != true {
-            return Ok(None);
-        }
-        if operation["outcome"] != "succeeded" {
-            return Err(settled(operation));
-        }
-        (receipt.decode)(&operation["result"]).map(Some)
+    ) -> Outcome<Option<Response<Browser>>> {
+        self.0.poll(pool, receipt, wait).await
     }
 
     async fn dialogs(&self, pool: &str, page: Page) -> Outcome<Vec<Dialog>> {
-        let status = self
-            .0
-            .call(
-                pool,
-                "browser_status",
-                json!({"includeDetails":true}),
-                Some(page.connection_id),
-            )
-            .await
-            .map_err(|error| Refusal::new(error.code))?;
-        let browser = &status["browser"];
-        // Chrome lists callbacks. The other engines expose dialog resources.
-        ["callbacks", "resources"]
-            .into_iter()
-            .flat_map(|field| browser[field].as_array().into_iter().flatten())
-            .filter(|item| item["kind"] == "dialog")
-            .filter(|item| {
-                ["page", "parent"]
-                    .iter()
-                    .any(|field| reference(&item[*field]).ok() == Some(page))
-            })
-            .map(|item| {
-                Ok(Dialog {
-                    reference: reference(&item["reference"])?,
-                    message: item["details"]["message"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                })
-            })
-            .collect()
+        self.0.dialogs(pool, page)
     }
 
     fn dialog_response(accept: bool, prompt_text: Option<String>) -> CallbackResponse {
@@ -415,28 +212,16 @@ impl Backend for Browser {
     }
 }
 
+mod config;
+pub use config::configure_drivers;
+pub(crate) use config::data_root;
 mod device;
+pub use crate::diagnostics::Diagnostic;
 pub use device::Device;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A stale page is safe to try again only when nothing was sent to it.
-    #[test]
-    fn input_that_was_sent_is_never_repeated() {
-        let before = json!({"outcome":"failed","code":"INPUT_OBSERVATION_STALE","result":null});
-        assert!(settled(&before).replaced());
-        for sent in [
-            json!({"outcome":"failed","code":"INPUT_PARTIAL","result":{"cause":"INPUT_OBSERVATION_STALE"}}),
-            json!({"outcome":"unknown","code":"OUTCOME_UNKNOWN","result":{"cause":"DOCUMENT_CHANGED"}}),
-            json!({"outcome":"failed","code":"STALE_REFERENCE","result":{"dispatchCompleted":true}}),
-        ] {
-            let refusal = settled(&sent);
-            assert!(!refusal.replaced(), "{sent}");
-            assert!(refusal.qualify(String::new()).contains("may have received"));
-        }
-    }
 
     #[test]
     fn management_envelopes_fit_the_browser_contract() {

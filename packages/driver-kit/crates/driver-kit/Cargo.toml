@@ -49,6 +49,11 @@ uuid.workspace = true
 [[test]]
 name = "integration"
 path = "tests/integration/main.rs"
+required-features = ["device", "desktop"]
+
+[[example]]
+name = "selection"
+required-features = ["device"]
 
 [lints.rust]
 unsafe_code = "forbid"

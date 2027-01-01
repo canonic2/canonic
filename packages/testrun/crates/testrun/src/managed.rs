@@ -16,6 +16,7 @@ mod actions;
 #[cfg(any(unix, test))]
 pub(crate) use validation::steps as action_steps;
 mod applications;
+mod browser_output;
 mod browsers;
 mod cli;
 mod clock;
@@ -34,6 +35,7 @@ mod listing;
 mod network;
 mod playback;
 pub(crate) mod remote;
+pub(crate) mod runtime_error;
 mod selection;
 pub(crate) use cli::{execute, manager as manager_command};
 pub(crate) mod owner;
@@ -302,7 +304,7 @@ fn audio_probe_lease(directory: &std::path::Path) -> Result<ControlLease> {
 
 /// The user's data root: `TESTRUN_DATA_ROOT`, used by tests and development
 /// to run a separate manager, or the platform's default per-user location.
-pub(crate) use canonic_driver_kit_host::environment::data_root;
+pub(crate) use crate::drivers::data_root;
 
 impl Caller {
     pub(crate) fn new(service: Option<Arc<service::Service>>, root: PathBuf, kind: Kind) -> Self {

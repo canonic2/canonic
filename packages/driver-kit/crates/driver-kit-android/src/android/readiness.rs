@@ -33,25 +33,26 @@ impl Android {
         }
         let serial = target
             .strip_prefix("android:")
-            .ok_or_else(|| Error::invalid("Choose an explicit android: target from target_list"))?;
+            .ok_or_else(|| Error::invalid("Choose an explicit android: target"))?;
         super::adb::validate_serial(serial)?;
         let mut checks = json!({});
         for key in CHECKS {
-            checks[*key] = json!({"state":"unknown","reason":"Prerequisites have not been verified","nextAction":"doctor"});
+            checks[*key] =
+                json!({"state":"unknown","reason":"Prerequisites have not been verified"});
         }
         let inventory = match bounded(deadline, 10, self.devices()).await {
             Ok(devices) => devices,
             Err(error) => {
                 checks["adb"] = failed(
                     error,
-                    "Check Android SDK Platform Tools and the selected adb executable (PATH or TESTRUN_ADB), then retry discovery",
+                    "Check Android SDK Platform Tools and the selected adb executable, then retry discovery",
                 );
                 return Ok(report(target, checks));
             }
         };
         checks["adb"] = json!({"state":"ready"});
         let Some(device) = inventory.into_iter().find(|device| device.serial == serial) else {
-            checks["authorization"] = json!({"state":"blocked","observedState":"absent","manualAction":"Connect the selected target and enable debugging; rediscover its explicit identity","nextAction":"target_list"});
+            checks["authorization"] = json!({"state":"blocked","observedState":"absent","manualAction":"Connect the selected target and enable debugging; rediscover its explicit identity"});
             return Ok(report(target, checks));
         };
         checks["authorization"] = authorization(&device.state);
@@ -104,7 +105,7 @@ impl Android {
                 transport(&device)
             }
             Ok(_) => {
-                json!({"state":"unknown","reason":"Selected target disconnected or changed transport during diagnosis","nextAction":"doctor","manualAction":"Rediscover the selected target and repeat diagnosis"})
+                json!({"state":"unknown","reason":"Selected target disconnected or changed transport during diagnosis","manualAction":"Rediscover the selected target and repeat diagnosis"})
             }
             Err(error) => failed(
                 error,
@@ -145,10 +146,10 @@ impl Android {
             Ok(value) => match value.as_str() {
                 "1" => json!({"state":"ready","bootCompleted":true}),
                 "0" => {
-                    json!({"state":"blocked","bootCompleted":false,"manualAction":"Wait for the selected target to finish booting, then unlock it and retry","nextAction":"doctor"})
+                    json!({"state":"blocked","bootCompleted":false,"manualAction":"Wait for the selected target to finish booting, then unlock it and retry"})
                 }
                 _ => {
-                    json!({"state":"unknown","reason":"Boot completion was not reported as 0 or 1","manualAction":"Inspect boot progress on the selected target and retry","nextAction":"doctor"})
+                    json!({"state":"unknown","reason":"Boot completion was not reported as 0 or 1","manualAction":"Inspect boot progress on the selected target and retry"})
                 }
             },
             Err(error) => failed(
@@ -178,7 +179,7 @@ impl Android {
                 json!({"state":"ready","nodeCount":tree["nodeCount"]})
             }
             Ok(tree) => {
-                json!({"state":"unknown","nodeCount":tree["nodeCount"],"reason":"Hierarchy is empty or partial; UI readiness is unverified","manualAction":"Unlock the selected target and open an inspectable screen, then retry","nextAction":"doctor"})
+                json!({"state":"unknown","nodeCount":tree["nodeCount"],"reason":"Hierarchy is empty or partial; UI readiness is unverified","manualAction":"Unlock the selected target and open an inspectable screen, then retry"})
             }
             Err(error) => failed(
                 error,
@@ -225,7 +226,7 @@ fn install_verification(setting: Result<String>) -> Value {
     match setting.as_deref() {
         Ok("0") => json!({"enabled":false,"setting":"0"}),
         Ok(value @ ("1" | "null" | "")) => {
-            json!({"enabled":true,"setting":value,"warning":"Google Play Protect may ask whether to send an installed app for a security check, and the install waits for the answer; pass playProtect to app_install or answer it on the device"})
+            json!({"enabled":true,"setting":value,"warning":"Google Play Protect may ask whether to send an installed app for a security check, and the install waits for the answer; answer it on the device"})
         }
         Ok(value) => json!({"enabled":Value::Null,"setting":value}),
         Err(error) => json!({"enabled":Value::Null,"error":error}),
@@ -243,13 +244,13 @@ fn authorization(state: &str) -> Value {
     match state {
         "device" => json!({"state":"ready","observedState":"device"}),
         "unauthorized" => {
-            json!({"state":"blocked","observedState":"unauthorized","manualAction":"Unlock the selected Android device and accept its USB debugging authorization prompt, then retry","nextAction":"doctor"})
+            json!({"state":"blocked","observedState":"unauthorized","manualAction":"Unlock the selected Android device and accept its USB debugging authorization prompt, then retry"})
         }
         "offline" => {
-            json!({"state":"blocked","observedState":"offline","manualAction":"Restore the selected target's debugging connection and wait for adb to report device, then retry","nextAction":"doctor"})
+            json!({"state":"blocked","observedState":"offline","manualAction":"Restore the selected target's debugging connection and wait for adb to report device, then retry"})
         }
         _ => {
-            json!({"state":"unknown","observedState":state,"manualAction":"Check the selected target's boot mode and debugging connection","nextAction":"doctor"})
+            json!({"state":"unknown","observedState":state,"manualAction":"Check the selected target's boot mode and debugging connection"})
         }
     }
 }
@@ -260,13 +261,13 @@ fn transport(device: &Device) -> Value {
         .ok()
         .is_none_or(|id| id == 0)
     {
-        json!({"state":"unknown","kind":device.link,"reason":"adb did not report a transport identity","manualAction":"Check adb platform-tools compatibility and repeat discovery","nextAction":"doctor"})
+        json!({"state":"unknown","kind":device.link,"reason":"adb did not report a transport identity","manualAction":"Check adb platform-tools compatibility and repeat discovery"})
     } else {
         json!({"state":"ready","kind":device.link,"transportId":device.transport})
     }
 }
 fn os(api: Result<String>, release: Result<String>) -> Value {
-    let mut result = json!({"state":"unknown","manualAction":"Check Android build properties on the selected target","nextAction":"doctor"});
+    let mut result = json!({"state":"unknown","manualAction":"Check Android build properties on the selected target"});
     match api {
         Ok(value) => match value.parse::<u32>().ok().filter(|level| *level > 0) {
             Some(level) => result["apiLevel"] = json!(level),
@@ -290,7 +291,7 @@ fn failed(error: Error, action: &str) -> Value {
     } else {
         "blocked"
     };
-    json!({"state":state,"error":error,"manualAction":action,"nextAction":"doctor"})
+    json!({"state":state,"error":error,"manualAction":action})
 }
 fn report(target: &str, checks: Value) -> Value {
     let ready = CHECKS.iter().all(|key| checks[*key]["state"] == "ready");

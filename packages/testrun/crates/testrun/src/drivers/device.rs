@@ -10,6 +10,20 @@ type Result<T, E = Refusal> = std::result::Result<T, E>;
 pub struct Device(crate::managed::remote::Client);
 
 impl Device {
+    /// Run a Testrun diagnostic against this device or an existing investigation.
+    pub async fn diagnose(
+        &self,
+        target: &str,
+        operation: crate::diagnostics::Diagnostic,
+        options: Value,
+    ) -> Result<Value> {
+        self.call(
+            operation.name(),
+            diagnostic_options(target, operation, options)?,
+        )
+        .await
+    }
+
     pub fn for_project(root: &std::path::Path, config: Option<&std::path::Path>) -> Self {
         Self(crate::managed::remote::Client::for_project(root, config))
     }
@@ -82,7 +96,7 @@ fn action_result(result: &Value) -> Result<(), Refusal> {
     })
 }
 
-fn snapshot_request(target: &str, app: &str) -> Request<Value> {
+fn snapshot_request(target: &str, app: &str) -> Request {
     let scope = if target.starts_with("device:") {
         Scope::App { app_id: app.into() }
     } else {
@@ -133,10 +147,10 @@ pub(super) fn validate_managed(name: &str, args: &Value) -> crate::error::Result
 
 fn diagnostic_options(
     target: &str,
-    operation: canonic_driver_kit::capability::Diagnostic,
+    operation: crate::diagnostics::Diagnostic,
     mut options: Value,
 ) -> Result<Value> {
-    use canonic_driver_kit::capability::Diagnostic;
+    use crate::diagnostics::Diagnostic;
     // Existing investigation handles own retained reads. Only a binding,
     // a live source or a plan can name a device directly.
     for field in ["/targetId", "/binding/targetId", "/source/targetId"] {
@@ -163,14 +177,8 @@ fn diagnostic_options(
     Ok(options)
 }
 
-fn arguments(target: &str, request: Request<Value>) -> Result<(String, Value)> {
+fn arguments(target: &str, request: Request) -> Result<(String, Value)> {
     request.validate().map_err(refusal)?;
-    if let Request::Diagnostics { operation, options } = request {
-        return Ok((
-            operation.name().to_owned(),
-            diagnostic_options(target, operation, options)?,
-        ));
-    }
     let encoded = serde_json::to_value(request)
         .map_err(|_| Refusal::new("INVALID_ARGUMENT", "invalid device options"))?;
     let (name, body) = encoded
@@ -193,9 +201,8 @@ fn arguments(target: &str, request: Request<Value>) -> Result<(String, Value)> {
 }
 
 impl Capabilities for Device {
-    type Options = Value;
     type Output = Value;
-    async fn execute(&self, target: &str, request: Request<Value>) -> Result<Value> {
+    async fn execute(&self, target: &str, request: Request) -> Result<Value> {
         let (name, args) = arguments(target, request)?;
         self.call(&name, args).await
     }
@@ -285,6 +292,9 @@ impl Backend for Device {
         .await
         .map(drop)
     }
+}
+
+impl canonic_driver_kit::device::Backend for Device {
     async fn observe(&self, target: &str, app: &str) -> Result<Screen> {
         let found = self.execute(target, snapshot_request(target, app)).await?;
         let path = found["artifactPath"]
@@ -454,7 +464,8 @@ mod tests {
 
     #[test]
     fn typed_capabilities_preserve_target_and_omit_unspecified_options() {
-        use canonic_driver_kit::capability::{Diagnostic, Mode};
+        use crate::diagnostics::Diagnostic;
+        use canonic_driver_kit::capability::Mode;
         let (name, args) = arguments(
             "demo",
             Request::NetworkSet {
@@ -476,15 +487,9 @@ mod tests {
         assert_eq!(name, "recording_start");
         assert_eq!(args, json!({"targetId":"demo","maxDurationMs":1200}));
         for &op in Diagnostic::ALL {
-            let (name, args) = arguments(
-                "demo",
-                Request::Diagnostics {
-                    operation: op,
-                    options: json!({}),
-                },
-            )
-            .unwrap();
-            assert!(crate::diagnostics::definition(&name).is_some(), "{name}");
+            let name = op.name();
+            let args = diagnostic_options("demo", op, json!({})).unwrap();
+            assert!(crate::diagnostics::definition(name).is_some(), "{name}");
             match op {
                 Diagnostic::Open => assert_eq!(args["binding"]["targetId"], "demo"),
                 Diagnostic::Plan => assert_eq!(args["targetId"], "demo"),
@@ -497,15 +502,9 @@ mod tests {
             json!({"source":{"targetId":"other"}}),
         ] {
             assert_eq!(
-                arguments(
-                    "demo",
-                    Request::Diagnostics {
-                        operation: Diagnostic::Start,
-                        options
-                    }
-                )
-                .unwrap_err()
-                .code,
+                diagnostic_options("demo", Diagnostic::Start, options)
+                    .unwrap_err()
+                    .code,
                 "FOREIGN_TARGET"
             );
         }
@@ -524,7 +523,7 @@ mod tests {
         assert!(error.message.contains("exactly one of value or adjust"));
     }
 
-    fn device_requests() -> impl IntoIterator<Item = Request<Value>> {
+    fn device_requests() -> impl IntoIterator<Item = Request> {
         use canonic_driver_kit::capability::{Button, Destination, Mode, Owner};
         use canonic_driver_kit::ui::{
             Query,

@@ -1,5 +1,37 @@
 # Driver Kit changelog
 
+## Unreleased
+
+- **Breaking**. Applications own their tool catalogs, CLI translation, playback
+  schemas, batch policy, UI pages and diagnostic plans. Migrate callers of
+  `canonic-driver-kit-device-tools` and the browser tool API to the host's
+  adapters. Use the non-generic `DeviceRequest` for native capabilities.
+  Android's `recording_limit` returns `None` when the host chooses the limit.
+- Use `DeviceSession` with a device backend, `browser::Owners::start` with a
+  typed receipt, or `media::Recording` for cancellable capture. Configure
+  process defaults through `host::environment::configure` before first use.
+
+- Build selectors directly in Rust with `Selector::new("button").named("Save").element()?`.
+  Use `within`, `in_frame` and `nth` to narrow a selection. Literal selectors
+  also serialize to the same JSON shape they accept.
+- Import `Selector`, `Element`, `Locator`, `BrowserRequest` and, with the
+  `device` feature, `DeviceRequest` from `canonic_driver_kit`. Both request
+  types offer `validate()`. Browser validation runs the platform's preflight
+  checks. The engine still checks live references, support and authorization.
+- Use the platform entry points with the corresponding features. These include
+  `android::{Android, Device}`, `browser::{Owners, Request}`,
+  `control::{Authority, Credential, Owner}`, `http::{Contexts, Fetch, Options, Reply}`,
+  `ios::{Runner, Runners, SimulatorSource, SimulatorSources}`,
+  `media::{Frame, Media, Preview}` and `program::{Process, Terminal, McpClient}`.
+- Use `ui::Query::prepare()` to reuse compiled matchers. Searches and readiness
+  polls during app launch reuse patterns and reject empty criteria. Search cursors follow the
+  actual query. Restart without a cursor if the query changes.
+- Reject duplicate or clipped reference identities, incomplete traversal, invalid gesture targets,
+  duplicate key modifiers and invalid viewer identities before acting. Saved
+  references omit protected values and stale centers.
+- Reject unsupported media packet kinds and discard malformed frames before
+  advancing the viewer's sequence.
+
 ## 0.4.0
 
 - **Breaking:** The optional `mcp` feature requires MCP Kit 0.39.

@@ -9,6 +9,9 @@ pub mod keys;
 pub mod mcp;
 pub mod terminal;
 pub mod transcript;
+pub use command::Process;
+pub use mcp::Client as McpClient;
+pub use terminal::Terminal;
 
 use isolation::Violation;
 use std::sync::{Arc, Mutex};

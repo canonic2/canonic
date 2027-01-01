@@ -59,7 +59,10 @@ impl Runners {
         match self.runners.get(id) {
             Some(RunnerState::Ready(prepared)) => {
                 if prepared.process.exited()?.is_some() {
-                    return Err(Error::new("RUNNER_EXITED", "The owned XCTest host exited; disconnect before reconnecting with runner setup"));
+                    return Err(Error::new(
+                        "RUNNER_EXITED",
+                        "The owned XCTest host exited; disconnect before reconnecting with runner setup",
+                    ));
                 }
                 Ok(&prepared.runner)
             }
@@ -69,9 +72,8 @@ impl Runners {
             )),
             None => Err(Error::new(
                 "RUNNER_SETUP_REQUIRED",
-                "This operation needs Testrun's signed XCTest runner on the device. HID connections tap, swipe, type, launch and restart apps without it; call connect again with setup: true to add it. Signing reuses the host default or runs first-use selection; manage the default with testrun signing setup",
-            )
-            .details(json!({"nextAction":"connect","connect":{"setup":true}}))),
+                "A signed XCTest runner must be prepared on this device",
+            )),
         }
     }
     pub async fn prepare(

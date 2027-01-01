@@ -30,9 +30,6 @@ Add only the crates your application needs, or enable a platform feature on
 - **Program / Terminal / MCP** (`canonic-driver-kit-program`): isolated CLI
   command runner, PTY/`vt100` terminal emulator with PNG frame rendering, MCP
   stdio/HTTP target client, and run-root/guard/container isolation.
-- **Tool composition** (`canonic-driver-kit-device-tools`) provides the mobile
-  action catalog and UI pagination. The host application declares the pages
-  exposed by its product tools.
 - **Shared runtime** (`canonic-driver-kit-core`, `canonic-driver-kit-device`,
   `canonic-driver-kit-host`, `canonic-driver-kit-media`,
   `canonic-driver-kit-control`, `canonic-driver-kit-native`,

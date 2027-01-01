@@ -10,7 +10,15 @@ async fn android_capture_queries_input_and_cleanup() {
         serial.starts_with("emulator-"),
         "Physical devices are outside this acceptance test"
     );
+    let configuration = testrun::drivers::configure_drivers();
     let adapter = testrun::android::Android::default();
+    if let Err(error) = configuration {
+        assert_eq!(error.code, "ALREADY_CONFIGURED");
+        assert_eq!(
+            adapter.adb,
+            std::env::var_os("TESTRUN_ADB").map_or_else(|| "adb".into(), std::path::PathBuf::from)
+        );
+    }
     let name = testrun::process::run(
         &adapter.adb,
         &["-s", &serial, "emu", "avd", "name"],

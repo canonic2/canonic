@@ -11,7 +11,6 @@ description = "Private media framing, image capture/settling, audio probes and f
 [dependencies]
 axum.workspace = true
 canonic-driver-kit-core.workspace = true
-canonic-driver-kit-device.workspace = true
 canonic-driver-kit-host.workspace = true
 futures-util.workspace = true
 image.workspace = true

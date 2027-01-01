@@ -57,6 +57,20 @@ impl Drop for Source {
     }
 }
 
+/// A cancelled task must release the native recorder even if nobody polls its reply.
+struct RecordingGuard {
+    source: Arc<Source>,
+    id: String,
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        if let Err(error) = self.source.stop_recording(&self.id) {
+            eprintln!("Simulator recording cleanup failed ({})", error.code);
+        }
+    }
+}
+
 impl Source {
     pub(super) async fn start(uuid: &str, epoch: &str) -> Result<Arc<Self>> {
         let developer = crate::native::developer_directory().await?;
@@ -288,6 +302,27 @@ impl Source {
         }
         Ok(reply.payload)
     }
+    /// Record until the time limit or a caller stop, preserving ownership across cancellation.
+    pub async fn record_until(
+        self: Arc<Self>,
+        id: String,
+        path: std::path::PathBuf,
+        duration_ms: u64,
+        stop: oneshot::Receiver<()>,
+    ) -> Result<serde_json::Value> {
+        let guard = RecordingGuard { source: self, id };
+        let recording = guard.source.record(&guard.id, path, duration_ms);
+        tokio::pin!(recording);
+        tokio::select! {
+            biased;
+            result = &mut recording => result,
+            _ = stop => {
+                guard.source.stop_recording(&guard.id)?;
+                recording.await
+            }
+        }
+    }
+
     pub async fn record(
         &self,
         id: &str,

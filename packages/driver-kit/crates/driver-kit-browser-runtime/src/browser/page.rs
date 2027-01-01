@@ -275,36 +275,6 @@ pub(super) fn condition_schema() -> Value {
 mod tests {
     use super::*;
     #[test]
-    fn compact_public_schemas_validate_recursive_locators_and_capture_options() {
-        let tool = crate::browser::surface::tools()
-            .into_iter()
-            .find(|tool| tool["name"] == "browser_send")
-            .unwrap();
-        let bytes = tool.to_string().len();
-        canonic_mcp_kit::schema::check(&tool["inputSchema"]).unwrap();
-        assert!(
-            // Keep the expanded browser API below half the MCP schema limit.
-            bytes < 128 * 1024,
-            "Browser tool schema exceeds its byte budget: {bytes}"
-        );
-        let reference = json!({"connectionId":uuid::Uuid::new_v4(),"id":uuid::Uuid::new_v4(),"generation":uuid::Uuid::new_v4()});
-        let request = json!({"request":{"operation":"page_action","page":reference,"locator":{"kind":"within","parent":{"kind":"css","selector":"main"},"child":{"kind":"role","role":"button","name":"Save"}},"action":{"kind":"click"}}});
-        crate::schema::validate(&tool["inputSchema"], &request).unwrap();
-        let mut sourced = request.clone();
-        sourced["request"]["action"] = json!({"kind":"at_source","source":{"file":"src/Acme-journey.rs","line":30,"column":3},"action":{"kind":"click"}});
-        crate::schema::validate(&tool["inputSchema"], &sourced).unwrap();
-        let mut nested = sourced.clone();
-        nested["request"]["action"]["action"] = sourced["request"]["action"].clone();
-        assert!(crate::schema::validate(&tool["inputSchema"], &nested).is_err());
-        sourced["request"]["action"]["source"]["column"] = json!(-1);
-        assert!(crate::schema::validate(&tool["inputSchema"], &sourced).is_err());
-        let run = json!({"request":{"operation":"context_debugger","context":reference,"action":{"kind":"run_to","pauseId":uuid::Uuid::new_v4(),"location":{"file":"Acme-journey.rs","line":30}}}});
-        crate::schema::validate(&tool["inputSchema"], &run).unwrap();
-        let mut invalid = request;
-        invalid["request"]["locator"]["child"]["unknown"] = json!(true);
-        assert!(crate::schema::validate(&tool["inputSchema"], &invalid).is_err());
-    }
-    #[test]
     fn selectors_quote_semantic_values_and_bound_composition() {
         let locator = Locator::Role {
             role: "button".into(),

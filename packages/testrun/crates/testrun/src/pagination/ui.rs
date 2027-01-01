@@ -1,6 +1,6 @@
 //! Observation-bound document-order UI pages. JSON pointers retain ancestry.
 use crate::pagination::{BYTES, collect, scope};
-use canonic_driver_kit_core::error::Result;
+use canonic_driver_kit_core::error::{Error, Result};
 use canonic_mcp_kit::page::{Builder, Limits, Position, Request};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -22,17 +22,6 @@ fn nodes(root: &Value) -> Vec<(String, &Value)> {
     }
     rows
 }
-fn shallow(node: &Value) -> Value {
-    json!(
-        node.as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(field, _)| field.as_str() != "children"
-                && !(node["secure"] == true && field.as_str() == "value"))
-            .map(|(field, value)| (field.clone(), value.clone()))
-            .collect::<serde_json::Map<_, _>>()
-    )
-}
 fn binding(query: &impl Serialize, root: &Value) -> Result<Value> {
     Ok(json!([
         query,
@@ -45,29 +34,30 @@ pub fn find(
     args: &Value,
     identity: &Value,
 ) -> Result<Value> {
-    query.validate()?;
-    let mut error = None;
-    let rows = nodes(root)
+    let prepared = query.prepare()?;
+    let mut uncertain = false;
+    let rows = canonic_driver_kit_device::device::nodes(root)
         .into_iter()
         .enumerate()
-        .filter(|(_, (_, node))| match query.matches_node(node) {
-            Ok(matched) => matched,
-            Err(cause) => {
-                error = Some(cause);
-                false
-            }
+        .filter(|(_, node)| {
+            let matched = prepared.observed(node);
+            uncertain |= matched.is_none();
+            matched == Some(true)
         })
-        .map(|(ordinal, (_, node))| ((ordinal as u64).to_be_bytes().to_vec(), node));
+        .map(|(ordinal, node)| ((ordinal as u64).to_be_bytes().to_vec(), node));
     let page = collect(
         "ui_find",
-        &binding(&(identity, &args["query"]), root)?,
+        &binding(&(identity, query), root)?,
         args,
         rows,
-        |node| Ok(shallow(node)),
+        crate::ui::summary,
         "ui_read",
     )?;
-    if let Some(error) = error {
-        return Err(error);
+    if uncertain {
+        return Err(Error::new(
+            "INCONCLUSIVE",
+            "A property was cut short. Narrow the query or read a fresh observation.",
+        ));
     }
     Ok(json!({"matches":page.items,"nextCursor":page.next_cursor}))
 }
@@ -93,7 +83,13 @@ pub fn snapshot(root: &Value, args: &Value, identity: &Value) -> Result<Value> {
             .max(2),
         ..BYTES
     };
-    let mut builder = Builder::new(&scope, request.limit, limits, crate::MAX_REPLY, "ui_read")?;
+    let mut builder = Builder::new(
+        &scope,
+        request.limit,
+        limits,
+        canonic_driver_kit_core::MAX_REPLY,
+        "ui_read",
+    )?;
     let mut rows = nodes(root)
         .into_iter()
         .enumerate()
@@ -105,7 +101,7 @@ pub fn snapshot(root: &Value, args: &Value, identity: &Value) -> Result<Value> {
             break;
         };
         if !builder.push(
-            json!({"path":path,"node":shallow(node)}),
+            json!({"path":path,"node":crate::ui::summary(node)?}),
             &Position::Keyset((ordinal as u64).to_be_bytes().to_vec()),
         )? {
             break;
@@ -115,6 +111,36 @@ pub fn snapshot(root: &Value, args: &Value, identity: &Value) -> Result<Value> {
     Ok(
         json!({"nodes":page.items,"nextCursor":page.next_cursor,"unit":"bytes","placement":"path is a JSON pointer into the observation's original root"}),
     )
+}
+
+#[test]
+fn clipped_text_cannot_prove_an_empty_page() {
+    let root = json!({"role":"button","label":"Ac","labelTruncated":true});
+    let query = serde_json::from_value::<crate::ui::Query>(json!({
+        "role":"button","label":{"text":"^Acme$","mode":"regex"}
+    }))
+    .unwrap();
+    assert_eq!(query.find(&root, 1).unwrap()["truncated"], true);
+    assert_eq!(
+        find(&root, &query, &json!({}), &json!("target"))
+            .unwrap_err()
+            .code,
+        "INCONCLUSIVE"
+    );
+}
+
+#[test]
+fn pages_never_expose_protected_values_or_cached_centers() {
+    let root = json!({"role":"text_field","secure":true,"value":"private","center":{"x":0,"y":0}});
+    let query = crate::ui::Query {
+        role: Some("text_field".into()),
+        ..Default::default()
+    };
+    let page = snapshot(&root, &json!({}), &json!("target")).unwrap();
+    let matches = find(&root, &query, &json!({}), &json!("target")).unwrap();
+    let expected = json!({"role":"text_field","secure":true});
+    assert_eq!(page["nodes"][0]["node"], expected);
+    assert_eq!(matches["matches"][0], expected);
 }
 
 #[test]
@@ -132,6 +158,16 @@ fn ui_pages_retain_document_paths_and_refuse_changed_observations() {
     let args = json!({"query":{"role":"button"},"limit":1,"cursor":first["nextCursor"]});
     let next = find(&root, &query, &args, &json!("target")).unwrap();
     assert_eq!(next["matches"][0]["elementId"], "b");
+    let different = crate::ui::Query {
+        role: Some("textbox".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        find(&root, &different, &args, &json!("target"))
+            .unwrap_err()
+            .code,
+        "invalid_cursor"
+    );
     let mut changed = root.clone();
     changed["children"][0]["label"] = json!("changed");
     assert_eq!(

@@ -5,7 +5,7 @@
 //! emptiness decision.
 use super::{RELEASE, service::Service, storage, wire};
 use crate::error::{Error, Result};
-pub(crate) use canonic_driver_kit_host::runtime_error::{
+pub(crate) use crate::managed::runtime_error::{
     absent, draining, exited, failure, outcome_lost_to_exit, outcome_unknown, overloaded,
     unavailable,
 };

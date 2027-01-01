@@ -56,7 +56,9 @@ impl DeviceSet {
     /// The process's own setting, ignoring any thread binding: what a client
     /// sends as its session's device set.
     pub fn configured() -> Option<PathBuf> {
-        std::env::var_os("TESTRUN_SIMULATOR_DEVICE_SET").map(PathBuf::from)
+        canonic_driver_kit_host::environment::settings()
+            .simulator_device_set
+            .clone()
     }
     pub fn current() -> Result<Self> {
         if let Some(bound) = BOUND.with(|bound| bound.borrow().clone()) {
@@ -70,18 +72,18 @@ impl DeviceSet {
                 Self::at,
             );
         }
-        let Some(path) = std::env::var_os("TESTRUN_SIMULATOR_DEVICE_SET") else {
+        let Some(path) = Self::configured() else {
             return Ok(Self {
                 path: None,
                 identity: "default".into(),
             });
         };
-        Self::at(PathBuf::from(path))
+        Self::at(path)
     }
     pub fn at(path: PathBuf) -> Result<Self> {
         if !path.is_absolute() {
             return Err(Error::invalid(
-                "TESTRUN_SIMULATOR_DEVICE_SET must be an absolute existing directory",
+                "The simulator device set must be an absolute existing directory",
             ));
         }
         let path = path.canonicalize().map_err(|_| {
@@ -185,7 +187,9 @@ impl DeviceSet {
     }
 }
 pub fn executable() -> PathBuf {
-    std::env::var_os("TESTRUN_XCRUN").map_or_else(|| "/usr/bin/xcrun".into(), PathBuf::from)
+    canonic_driver_kit_host::environment::settings()
+        .xcrun
+        .clone()
 }
 pub fn validate_target(target: &crate::targets::Target) -> Result<()> {
     let set = DeviceSet::current()?;

@@ -21,7 +21,7 @@ pub(super) async fn execute(input: &Mobile) -> Option<Result<Value>> {
             if let Some(items) = crate::batch::expand_mcp(name, &args)? {
                 let outcomes = if matches!(name, "browser_list" | "browser_doctor") {
                     crate::batch::parallel_map(items, |item_args| async move {
-                        crate::browser::runtime::inspect(name, item_args)
+                        crate::browser::inspect(name, item_args)
                     })
                     .await
                 } else {
@@ -33,7 +33,7 @@ pub(super) async fn execute(input: &Mobile) -> Option<Result<Value>> {
                 return Ok(crate::batch::envelope(outcomes));
             }
             if matches!(name, "browser_list" | "browser_doctor") {
-                return crate::browser::runtime::inspect(name, args);
+                return crate::browser::inspect(name, args);
             }
             crate::managed::Client::new().call(name, args).await
         }

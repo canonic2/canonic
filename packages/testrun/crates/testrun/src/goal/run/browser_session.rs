@@ -21,8 +21,7 @@ pub type Condition<P> =
     page::Condition<<P as Platform>::RoutingMatcher, <P as Platform>::CompiledUrl>;
 pub type Page = Reference;
 
-mod reply;
-pub use reply::{Dialog, Download, DownloadState, Reading, Refusal, Reply};
+pub use crate::browser::reply::{Dialog, Download, DownloadState, Reading, Refusal, Reply};
 
 pub type Response<B> = Reply<<B as Backend>::Output, <B as Backend>::Artifact>;
 pub type Outcome<T> = Result<T, Refusal>;
@@ -65,7 +64,6 @@ pub trait Backend: Clone + Send + Sync + 'static {
     fn poll(
         &self,
         pool: &str,
-        connection: Uuid,
         receipt: &Self::Receipt,
         wait: Duration,
     ) -> impl Future<Output = Outcome<Option<Response<Self>>>> + Send;
@@ -336,11 +334,7 @@ impl<B: Backend> Browsers<B> {
                 .submit(&self.pool, connection, request, timeout)
                 .await?;
             loop {
-                if let Some(reply) = self
-                    .owners
-                    .poll(&self.pool, connection, &receipt, wait)
-                    .await?
-                {
+                if let Some(reply) = self.owners.poll(&self.pool, &receipt, wait).await? {
                     return Ok(reply);
                 }
                 // Input opening a modal is delivered but its receipt may

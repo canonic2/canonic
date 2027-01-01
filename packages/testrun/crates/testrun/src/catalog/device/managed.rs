@@ -2,7 +2,7 @@
 use super::{schema, tool};
 use serde_json::{Value, json};
 
-pub use canonic_driver_kit_device::batch::action_fields;
+pub(crate) use crate::batch::mobile::action_fields;
 
 pub fn tools() -> Vec<Value> {
     let point = json!({"type":"object","properties":{"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}},"required":["x","y"],"additionalProperties":false});

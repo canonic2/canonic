@@ -68,7 +68,7 @@ pub(crate) fn effects(name: &str) -> Value {
     json!({"effects":effects,"appDataChanges":false,"deviceSettingChanges":false,"attach":name=="diagnostics_start","pause":false,"gc":false,"injection":name=="diagnostics_start","install":false,"remoteTransmission":name=="diagnostics_start","remoteTransmissionMeaning":"possible configured provider selectors/authorization; captured evidence is not uploaded automatically"})
 }
 pub(crate) fn capabilities() -> Value {
-    let operations: Vec<_> = canonic_driver_kit::capability::Diagnostic::ALL
+    let operations: Vec<_> = super::Diagnostic::ALL
         .iter()
         .map(|op| op.name())
         .map(|name| json!({"operation":name,"access":effects(name)}))
@@ -92,7 +92,7 @@ pub(crate) fn capabilities() -> Value {
         .as_array_mut()
         .unwrap()
         .push(json!("browser-operation-v1"));
-    value["browser"] = crate::browser::runtime::diagnostic_capabilities();
+    value["browser"] = diagnostic_capabilities();
     runtime_capabilities(&mut value);
     analysis_capabilities(&mut value);
     service_capabilities(&mut value);
@@ -104,6 +104,23 @@ pub(crate) fn capabilities() -> Value {
         "minimal-v1 numeric page or minimal investigation JSON/Markdown; explicit private reports include free text/identity; no implicit upload"
     );
     value
+}
+
+/// Reuse the owning contracts without opening a browser. Linux media capability
+/// inspection also probes the optional system GStreamer registry and plugins.
+fn diagnostic_capabilities() -> Value {
+    let host = crate::browser::preparation::unix_bundle_host()
+        || crate::browser::preparation::windows_bundle_host();
+    let engines = [crate::browser::contract::Engine::Chrome,crate::browser::contract::Engine::Firefox,crate::browser::contract::Engine::Webkit].map(|engine|
+        json!({"engine":engine,"nativeContract":crate::browser::preparation::host_capabilities(engine)}));
+    json!({"registration":"implemented","availability":"unknown","hostSupported":host,
+        "readiness":"Use browser_doctor for dependency readiness; no browser is started by this catalog",
+        "engines":engines,
+        "workflow":{"capture":"browser_send returns operation.id; act also exposes actionId; browser_status exposes retained state and settlement",
+            "retain":"diagnostics_start source.kind:browser_operation with exact targetId, operationId and original request",
+            "analyze":"diagnostics_analyze/query for retained operation/event witnesses; heap_query/performance_query remain native owners",
+            "artifacts":"Native files/models remain browser-owned; explicit imports use their own format/size limits"},
+        "gaps":["renderer PID/birth mapping unregistered","no automatic subscription, profile, debugger attach or pause","no archive or heap decoder inferred from an operation receipt"]})
 }
 
 fn mobile_capabilities(value: &mut Value) {

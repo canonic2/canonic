@@ -18,12 +18,19 @@ matching share one literal selector shape through `element::Selector`.
 Use `name` for a literal label. The latter three selector kinds require a
 name. A slash in a name stays literal. Supply enclosing entries nearest first.
 For a browser frame, add `frame` with a frame name or title. `nth` starts at
-one.
+one. With nested containers, put the immediate enclosing row before the
+dialog that contains the row. You can supply up to four containers.
 
 `Selector::element()` validates the selector. `Element::locator()` builds a
 browser locator. `Element::mobile()` builds native queries and rejects
 browser-only selectors. A host that supports patterns directly must validate
 them before calling `Name::pattern`.
+
+For repeated mobile observations, pass the result of `Element::mobile()` to
+`device::Prepared::new` by reference. Call `find(&screen)` on the prepared
+selector for each fresh screen. A partial view can establish a match, but
+only a complete traversal of the full scope can establish absence. When a
+search returns `INCONCLUSIVE`, refresh the screen or narrow the selection.
 
 `element::State` (`visible`, `gone`, `enabled`, `disabled`, `on`, `off`, or
 `{"value":"Ada"}`) and `element::Direction` (`up`, `down`, `left`, `right`)

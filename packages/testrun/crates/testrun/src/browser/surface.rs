@@ -1,5 +1,4 @@
 //! Public browser tool definitions and strict envelopes above lifecycle models.
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 const PUBLIC_TOOLS: [&str; 7] = [
@@ -11,14 +10,6 @@ const PUBLIC_TOOLS: [&str; 7] = [
     "browser_cancel",
     "browser_disconnect",
 ];
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EngineInput {
-    pub engine: super::contract::Engine,
-    #[serde(default)]
-    pub include_details: bool,
-}
 
 pub fn handles(name: &str) -> bool {
     matches!(
@@ -38,7 +29,7 @@ pub fn handles(name: &str) -> bool {
 /// Owner-only routes behind shared tools, not additional MCP tools.
 pub fn definition(name: &str) -> Option<Value> {
     if let Some(public) = name.strip_prefix("browser_control_") {
-        let tool = crate::catalog::tool_named(&format!("control_{public}"))?;
+        let tool = crate::browser::catalog::tool_named(&format!("control_{public}"))?;
         let schema = tool["inputSchema"].clone();
         return Some(json!({"name":name,"inputSchema":schema}));
     }

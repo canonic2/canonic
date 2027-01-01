@@ -1,12 +1,13 @@
 //! Driver Kit contracts exercised without a simulator or browser installation.
 #![allow(clippy::unwrap_used)]
 mod desktop;
+mod selection;
+mod session;
 use canonic_driver_kit::{
-    browser_core::Request as BrowserRequest,
+    BrowserRequest, DeviceRequest, Selector,
     browser_reference::Reference,
-    capability::{Adjustment, Destination, Request as CapabilityRequest},
-    device,
-    element::Selector,
+    capability::{Adjustment, Destination, Owner, Scope},
+    device, ui,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -27,7 +28,7 @@ fn device_positions_count_only_visible_matches() {
         json!({"role":"button","label":"Buy","states":{"hidden":hidden},
         "frame":{"x":x,"y":10,"width":20,"height":20},"children":[]})
     };
-    let tree = device::Screen {
+    let mut tree = device::Screen {
         complete: true,
         truncated: false,
         root: json!({"children":[button(0,true),button(10,false),button(60,false),button(110,false)]}),
@@ -41,6 +42,12 @@ fn device_positions_count_only_visible_matches() {
     assert_eq!(device::find(&tree, &mobile).unwrap(), matches[1..]);
     mobile.nth = Some(0);
     assert_eq!(device::find(&tree, &mobile).unwrap(), Vec::<Value>::new());
+    mobile.nth = None;
+    tree.display["x"] = json!("unknown");
+    assert_eq!(
+        device::find(&tree, &mobile).unwrap_err().code,
+        "INCONCLUSIVE"
+    );
 }
 
 #[test]
@@ -52,10 +59,13 @@ fn portable_requests_accept_advanced_capabilities_and_reject_unknown_fields() {
         {"operation":"page_input","page":page,"actions":[{"kind":"insert_text","text":"Hello"}]}
     ]}))
     .unwrap();
+    assert_eq!(request.validate(), Err("INPUT_OBSERVATION_REQUIRED"));
     let BrowserRequest::Batch { requests } = request else {
         panic!()
     };
     assert_eq!(requests.len(), 3);
+    requests[0].validate().unwrap();
+    requests[1].validate().unwrap();
     assert!(
         matches!(&requests[0], BrowserRequest::PageScreenshot{capture,..} if capture.full_page)
     );
@@ -69,30 +79,61 @@ fn portable_requests_accept_advanced_capabilities_and_reject_unknown_fields() {
 
 #[test]
 fn advanced_device_requests_are_validated_without_a_platform() {
-    let invalid: [CapabilityRequest; 4] = [
-        CapabilityRequest::Wait {
+    let invalid: [DeviceRequest; 9] = [
+        DeviceRequest::Wait {
             conditions: Vec::new(),
             timeout_ms: 500,
             allow_partial: false,
         },
-        CapabilityRequest::VolumeSet {
+        DeviceRequest::VolumeSet {
             destination: Destination::MusicStream,
             value: Some(1),
             adjust: Some(Adjustment::Up),
             observe_for_ms: None,
         },
-        CapabilityRequest::PreviewStop {
+        DeviceRequest::PreviewStop {
             preview_id: String::new(),
         },
-        CapabilityRequest::RecordingStart {
+        DeviceRequest::RecordingStart {
             max_duration_ms: Some(600_001),
+        },
+        DeviceRequest::ControlAcquire {
+            owner: Owner::Viewer,
+            viewer_id: None,
+            expected_version: 1,
+        },
+        DeviceRequest::ControlAcquire {
+            owner: Owner::Agent,
+            viewer_id: Some("acme-viewer".into()),
+            expected_version: 1,
+        },
+        DeviceRequest::UiFind {
+            scope: Scope::App { app_id: " ".into() },
+            allow_partial: true,
+            query: ui::Query {
+                role: Some("button".into()),
+                ..Default::default()
+            },
+            limit: None,
+        },
+        DeviceRequest::UiSnapshot {
+            scope: Scope::App { app_id: " ".into() },
+            allow_partial: true,
+            max_bytes: None,
+            limit: None,
+        },
+        DeviceRequest::UiSnapshot {
+            scope: Scope::Display,
+            allow_partial: true,
+            max_bytes: None,
+            limit: Some(65_537),
         },
     ];
     for request in invalid {
         assert!(request.validate().is_err());
     }
     assert!(
-        CapabilityRequest::<()>::RecordingStart {
+        DeviceRequest::RecordingStart {
             max_duration_ms: Some(1500)
         }
         .validate()

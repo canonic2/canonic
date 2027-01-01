@@ -126,9 +126,11 @@ impl Server {
                 );
             }
             "recording" if target.kind == "android" => {
-                let limit = crate::android::Android::default()
-                    .recording_limit(&target.platform_id)
-                    .await?;
+                let limit = crate::recording::android_limit(
+                    crate::android::Android::default()
+                        .recording_limit(&target.platform_id)
+                        .await?,
+                );
                 capabilities::support(
                     &mut session.target,
                     "recording",

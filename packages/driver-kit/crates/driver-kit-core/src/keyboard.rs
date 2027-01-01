@@ -72,6 +72,17 @@ pub fn key(name: &str, modifiers: &[String]) -> Result<Stroke> {
             }
         }
     };
+    Ok(Stroke {
+        usage,
+        modifiers: modifier_bits(modifiers)?,
+    })
+}
+
+/// Encode distinct, normalized key modifiers for a HID stroke.
+///
+/// # Errors
+/// Rejects unknown, repeated or excessive modifiers.
+pub fn modifier_bits(modifiers: &[String]) -> Result<u32> {
     if modifiers.len() > 4 {
         return Err(Error::invalid("A key chord has at most four modifiers"));
     }
@@ -89,10 +100,7 @@ pub fn key(name: &str, modifiers: &[String]) -> Result<Stroke> {
         }
         bits |= bit;
     }
-    Ok(Stroke {
-        usage,
-        modifiers: bits,
-    })
+    Ok(bits)
 }
 /// Encode US ASCII text into a sequence of USB HID strokes.
 /// # Errors

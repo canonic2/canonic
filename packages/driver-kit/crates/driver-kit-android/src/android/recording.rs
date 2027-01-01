@@ -8,8 +8,6 @@ use tokio::{
     sync::{Mutex, oneshot},
 };
 
-/// Testrun's own request bound, shared with iOS recordings.
-const TESTRUN_LIMIT_MS: u64 = 600_000;
 /// screenrecord's documented maximum where it cannot remove the limit.
 const LEGACY_LIMIT_MS: u64 = 180_000;
 
@@ -28,8 +26,8 @@ struct Remote {
 }
 
 impl Android {
-    /// Reads the target's screenrecord limit without recording.
-    pub async fn recording_limit(&self, serial: &str) -> Result<u64> {
+    /// Device limit in milliseconds, or `None` if the host sets the limit.
+    pub async fn recording_limit(&self, serial: &str) -> Result<Option<u64>> {
         let help = self
             .shell(
                 serial,
@@ -53,9 +51,9 @@ impl Android {
             ));
         }
         Ok(if help.contains("Set to 0") {
-            TESTRUN_LIMIT_MS
+            None
         } else {
-            LEGACY_LIMIT_MS
+            Some(LEGACY_LIMIT_MS)
         })
     }
 

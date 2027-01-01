@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use crate::catalog::BATCH_TOOLS;
 
-pub(crate) use canonic_driver_kit::batch::{BATCH_TIMEOUT_MS, delay_step, duration_budget};
+pub(crate) use crate::batch::mobile::{BATCH_TIMEOUT_MS, delay_step, duration_budget};
 
 /// Admits a batch step; Android sessions have no preview or recording steps.
 fn step_operation(name: &str, android: bool) -> Result<String> {
@@ -35,7 +35,7 @@ fn prepare(args: &Value, android: bool) -> Result<Vec<(String, Value)>> {
     let definitions = crate::catalog::internal_tools();
     let steps = args["steps"]
         .as_array()
-        .filter(|s| !s.is_empty() && s.len() <= canonic_driver_kit::batch::MAX_STEPS)
+        .filter(|s| !s.is_empty() && s.len() <= crate::batch::mobile::MAX_STEPS)
         .ok_or_else(|| Error::invalid("A batch requires 1..8 steps"))?;
     let id = field(args, "commandId")?;
     if id.len() > 96 {

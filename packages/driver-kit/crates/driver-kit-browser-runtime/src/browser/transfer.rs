@@ -16,34 +16,6 @@ const FIXTURE_BASE64_BYTES: usize = FIXTURE_BYTES.div_ceil(3) * 4;
 pub const LEGACY_FIXTURE_BASE64_BYTES: usize = (256_usize * 1024).div_ceil(3) * 4;
 // A full base64 fixture plus MCP, manager, or CDP framing and metadata.
 pub use canonic_driver_kit_browser_wire::browser::FIXTURE_FRAME_BYTES;
-pub fn argument_byte_limit(tool: &str) -> usize {
-    match tool {
-        "browser_send" | "act" => FIXTURE_FRAME_BYTES,
-        _ => canonic_mcp_kit::schema::MAX_VALUE_BYTES,
-    }
-}
-
-pub fn fixture_path_guidance(tool: &str, args: &Value) -> crate::error::Result<()> {
-    let (request, batch, discriminator) = match tool {
-        "browser_send" => (
-            args.get("request"),
-            &args["request"]["requests"],
-            "operation",
-        ),
-        "act" => (None, &args["actions"], "action"),
-        _ => return Ok(()),
-    };
-    let batch = batch.as_array().into_iter().flatten().take(8);
-    let supplied = request.into_iter().chain(batch).any(|request| {
-        request[discriminator] == "fixture_register" && request["fixture"].get("path").is_some()
-    });
-    if supplied {
-        return Err(crate::error::Error::invalid(
-            "fixture_register accepts fixture.dataBase64. To register a local file, use testrun browser fixture-register PATH",
-        ));
-    }
-    Ok(())
-}
 pub const DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -249,7 +221,7 @@ pub fn schemas(reference: &Value) -> Vec<Value> {
         &["name", "mimeType", "dataBase64", "provenance", "cleared"],
     );
     registration["description"] = json!(
-        "Register up to 4 MiB of cleared fixture bytes as dataBase64, with provenance and clearance. To import a local file path, use testrun browser fixture-register PATH."
+        "Register up to 4 MiB of cleared fixture bytes as dataBase64, with provenance and clearance."
     );
     let fixtures = json!({"type":"array","maxItems":16,"items":reference,
         "description":"Registered fixture references; attaching files does not prove server upload"});

@@ -17,6 +17,8 @@ pub mod preview;
 pub mod runner;
 pub mod simulator;
 pub mod usbmux;
+pub use device::{Runner, Runners};
+pub use simulator::{Source as SimulatorSource, Sources as SimulatorSources};
 
 mod targets {
     pub use canonic_driver_kit_core::target::*;

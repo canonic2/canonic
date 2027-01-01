@@ -242,9 +242,15 @@ pub(super) async fn acquire(
         bundle,
         &[&xcode.bytes, &sdk.bytes, &sdk_build.bytes, &identity.bytes],
     );
-    let home = std::env::var_os("HOME")
+    let root = canonic_driver_kit_host::environment::settings()
+        .runner_cache
+        .clone()
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| {
+                PathBuf::from(home).join(".local/share/canonic-driver-kit/signed-runners")
+            })
+        })
         .ok_or_else(|| Error::new("HOST_IO", "Cannot locate runner cache"))?;
-    let root = PathBuf::from(home).join(".local/share/testrun/signed-runners");
     acquire_at(
         &root,
         &key,

@@ -1,7 +1,6 @@
 //! Public argument translation and compatibility without browser dependencies.
 use super::*;
 use crate::browser::contract::{Reference, Request};
-use canonic_driver_kit_device_tools::catalog::validate_mobile;
 use uuid::Uuid;
 
 #[test]
@@ -670,7 +669,7 @@ fn browser_connect_defaults_to_headless_and_preserves_explicit_modes() {
     ] {
         for tool in ["connect", "browser_connect"] {
             let definition = if tool == "connect" {
-                crate::catalog::tool_named(tool).unwrap().clone()
+                crate::browser::catalog::tool_named(tool).unwrap().clone()
             } else {
                 crate::browser::surface::definition(tool).unwrap()
             };
@@ -704,7 +703,7 @@ fn browser_media_fixture_connects_bind_paths_on_the_caller_and_require_chrome() 
     }});
     for tool in ["connect", "browser_connect"] {
         let schema = if tool == "connect" {
-            crate::catalog::tool_named(tool).unwrap().clone()
+            crate::browser::catalog::tool_named(tool).unwrap().clone()
         } else {
             crate::browser::surface::definition(tool).unwrap()
         };
@@ -816,7 +815,7 @@ fn observe_status_and_cancel_share_the_retained_identity() {
 
 #[test]
 fn composing_a_mobile_catalog_does_not_extend_browser_control() {
-    let mut tools = canonic_driver_kit_device_tools::catalog::managed::tools();
+    let mut tools = crate::catalog::device::managed::tools();
     let control = tools
         .iter_mut()
         .find(|tool| tool["name"] == "control_status")
@@ -844,7 +843,7 @@ fn browser_control_uses_shared_tools_and_keeps_page_scope_explicit() {
     let definition = super::super::surface::definition(&name).unwrap();
     crate::schema::validate(&definition["inputSchema"], &args).unwrap();
     assert!(
-        !crate::catalog::tools()
+        !crate::browser::catalog::tools()
             .iter()
             .any(|tool| tool["name"] == "browser_control_acquire")
     );
@@ -858,4 +857,35 @@ fn clipboard_actions_keep_their_input_discriminator_through_shared_translation()
     assert_eq!(translated["operation"], "page_clipboard");
     assert_eq!(translated["action"]["kind"], "write");
     let _: crate::browser::contract::Request = serde_json::from_value(translated).unwrap();
+}
+
+#[test]
+fn compact_public_schemas_validate_recursive_locators_and_capture_options() {
+    let tool = crate::browser::surface::tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "browser_send")
+        .unwrap();
+    let bytes = tool.to_string().len();
+    canonic_mcp_kit::schema::check(&tool["inputSchema"]).unwrap();
+    assert!(
+        // Keep the expanded browser API below half the MCP schema limit.
+        bytes < 128 * 1024,
+        "Browser tool schema exceeds its byte budget: {bytes}"
+    );
+    let reference = json!({"connectionId":uuid::Uuid::new_v4(),"id":uuid::Uuid::new_v4(),"generation":uuid::Uuid::new_v4()});
+    let request = json!({"request":{"operation":"page_action","page":reference,"locator":{"kind":"within","parent":{"kind":"css","selector":"main"},"child":{"kind":"role","role":"button","name":"Save"}},"action":{"kind":"click"}}});
+    crate::schema::validate(&tool["inputSchema"], &request).unwrap();
+    let mut sourced = request.clone();
+    sourced["request"]["action"] = json!({"kind":"at_source","source":{"file":"src/Acme-journey.rs","line":30,"column":3},"action":{"kind":"click"}});
+    crate::schema::validate(&tool["inputSchema"], &sourced).unwrap();
+    let mut nested = sourced.clone();
+    nested["request"]["action"]["action"] = sourced["request"]["action"].clone();
+    assert!(crate::schema::validate(&tool["inputSchema"], &nested).is_err());
+    sourced["request"]["action"]["source"]["column"] = json!(-1);
+    assert!(crate::schema::validate(&tool["inputSchema"], &sourced).is_err());
+    let run = json!({"request":{"operation":"context_debugger","context":reference,"action":{"kind":"run_to","pauseId":uuid::Uuid::new_v4(),"location":{"file":"Acme-journey.rs","line":30}}}});
+    crate::schema::validate(&tool["inputSchema"], &run).unwrap();
+    let mut invalid = request;
+    invalid["request"]["locator"]["child"]["unknown"] = json!(true);
+    assert!(crate::schema::validate(&tool["inputSchema"], &invalid).is_err());
 }

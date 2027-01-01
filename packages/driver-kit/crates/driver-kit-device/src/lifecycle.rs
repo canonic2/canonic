@@ -4,8 +4,9 @@
 //! a failure reports the stages that completed; nothing here repeats a stage.
 //! Readiness is an observed condition (the app's window in the foreground and,
 //! optionally, a matching accessibility element), never process creation.
-use crate::ui::Query;
+use crate::ui::{PreparedQuery, Query};
 use canonic_driver_kit_core::error::{Error, Result};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{future::Future, time::Duration};
 use tokio::time::Instant;
@@ -15,7 +16,7 @@ const POLL: Duration = Duration::from_millis(250);
 
 /// A caller's request to observe readiness after launch.
 pub struct Readiness {
-    element: Option<Query>,
+    element: Option<PreparedQuery>,
     pub timeout: Duration,
 }
 
@@ -50,10 +51,9 @@ impl Readiness {
         let element = object
             .get("element")
             .map(|query| {
-                let query: Query = serde_json::from_value(query.clone())
+                let query = Query::deserialize(query)
                     .map_err(|_| Error::invalid("Invalid readiness.element query"))?;
-                query.validate()?;
-                Ok::<_, Error>(query)
+                query.prepare()
             })
             .transpose()?;
         Ok(Some(Self { element, timeout }))

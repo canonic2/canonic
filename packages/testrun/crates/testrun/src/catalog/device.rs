@@ -1,6 +1,6 @@
 //! Device action, readiness and tool definitions.
 use serde_json::{Value, json};
-pub mod managed;
+pub(crate) mod managed;
 pub use canonic_driver_kit_device::batch::DELAY_MAX_MS;
 pub const ACTION_PACING: &str = "A batch executes its supplied actions without an intermediate caller decision. Delay actions (durationMs) provide pacing, not readiness evidence. Returned images and observe expose screen state between calls.";
 pub fn string() -> Value {

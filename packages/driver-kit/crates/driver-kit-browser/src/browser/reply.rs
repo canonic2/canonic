@@ -1,5 +1,5 @@
 //! Results of a single operation and its delivery status.
-use super::{Page, Reference};
+use super::contract::Reference;
 #[derive(Debug, Default)]
 pub struct Reading {
     pub text: Option<String>,
@@ -34,7 +34,7 @@ pub enum DownloadState<A> {
 pub enum Reply<Output, Artifact> {
     Done,
     Frame(Reference),
-    Pages(Vec<Page>),
+    Pages(Vec<Reference>),
     Reading(Reading),
     Screenshot(Vec<u8>),
     Fixture(Reference),

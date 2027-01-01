@@ -380,7 +380,7 @@ async fn wait_ready(adb: &Android, record: &Record, target: &str) -> Result<()> 
         if !alive(record) {
             return Err(exited());
         }
-        let report = adb.doctor(target).await?;
+        let report = super::doctor(adb, target).await?;
         if report["ready"] == true {
             return Ok(());
         }

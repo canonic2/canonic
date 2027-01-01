@@ -1,5 +1,7 @@
 //! Recording job outcomes and evidence retention.
 use super::*;
+#[cfg(unix)]
+use tokio::sync::oneshot;
 
 #[test]
 fn manifest_failure_reports_the_finalized_artifact_and_preserves_existing_evidence() {
@@ -45,14 +47,8 @@ async fn exhausted_finalization_budget_aborts_the_worker_and_preserves_partial_e
     recordings.jobs.insert(
         "bounded".into(),
         Recording {
-            stop: None,
-            job: Some(tokio::spawn(std::future::pending())),
+            worker: Worker::start(Duration::from_millis(20), |_| std::future::pending()),
             result: None,
-            started: Instant::now(),
-            finalization_started: None,
-            finalization_budget: Duration::from_millis(20),
-            finalization_watchdog: None,
-            finalization_expired: Default::default(),
             temporary: partial.clone(),
             android: None,
         },
@@ -78,19 +74,13 @@ async fn slow_android_finalization_remains_owned_and_can_finish_after_stop_retur
     recordings.jobs.insert(
         "slow-copy".into(),
         Recording {
-            stop: None,
-            job: Some(tokio::spawn(async move {
+            worker: Worker::start(Duration::from_secs(110), |_| async move {
                 pending.await.unwrap();
                 Ok(json!({"status":"completed","artifact":{"bytes":4096}}))
-            })),
+            }),
             result: None,
-            started: Instant::now(),
             temporary: root.path().join("partial.mp4"),
             android: Some(android),
-            finalization_started: None,
-            finalization_budget: Duration::from_secs(110),
-            finalization_watchdog: None,
-            finalization_expired: Default::default(),
         },
     );
     assert_eq!(
@@ -120,19 +110,13 @@ async fn cleanup_failure_retains_operation_failure_and_stable_terminal_result() 
     recordings.jobs.insert(
         "failed-cleanup".into(),
         Recording {
-            stop: None,
-            job: Some(tokio::spawn(async {
+            worker: Worker::start(Duration::from_secs(110), |_| async {
                 Err(Error::new("RECORDING_FAILED", "Fixture exit failure")
                     .details(json!({"exitCode":7})))
-            })),
+            }),
             result: None,
-            started: Instant::now(),
             temporary: PathBuf::from("unused-fixture"),
             android: Some(android),
-            finalization_started: None,
-            finalization_budget: Duration::from_secs(110),
-            finalization_watchdog: None,
-            finalization_expired: Default::default(),
         },
     );
     let result = recordings.stop("failed-cleanup").await.unwrap();
@@ -166,18 +150,12 @@ async fn cancelled_stop_resumes_cleanup_without_losing_the_worker_result() {
     recordings.jobs.insert(
         "cancelled".into(),
         Recording {
-            stop: None,
-            job: Some(tokio::spawn(async {
+            worker: Worker::start(Duration::from_secs(110), |_| async {
                 Err(Error::new("RECORDING_FAILED", "Fixture exit failure"))
-            })),
+            }),
             result: None,
-            started: Instant::now(),
             temporary: root.path().join("partial.mp4"),
             android: Some(android),
-            finalization_started: None,
-            finalization_budget: Duration::from_secs(110),
-            finalization_watchdog: None,
-            finalization_expired: Default::default(),
         },
     );
     let removing = root.path().join("removing");
@@ -207,16 +185,12 @@ async fn failed_worker_has_a_stable_terminal_result() {
     recordings.jobs.insert(
         "failed".into(),
         Recording {
-            stop: None,
-            job: Some(tokio::spawn(async { panic!("Fixture worker failure") })),
+            worker: Worker::start(Duration::from_secs(10), |_| async {
+                panic!("Fixture worker failure")
+            }),
             result: None,
-            started: Instant::now(),
             temporary: PathBuf::from("unused-fixture"),
             android: None,
-            finalization_started: None,
-            finalization_budget: Duration::from_secs(10),
-            finalization_watchdog: None,
-            finalization_expired: Default::default(),
         },
     );
     let result = recordings.stop("failed").await.unwrap();
@@ -238,18 +212,12 @@ async fn releasing_terminal_recordings_preserves_their_evidence() {
         recordings.jobs.insert(
             id.clone(),
             Recording {
-                stop: None,
-                job: Some(tokio::spawn(async move {
+                worker: Worker::start(Duration::from_secs(10), |_| async move {
                     Ok(json!({"status":"complete","artifact":{"path":evidence}}))
-                })),
+                }),
                 result: None,
-                started: Instant::now(),
                 temporary: root.path().join("unused"),
                 android: None,
-                finalization_started: None,
-                finalization_budget: Duration::from_secs(10),
-                finalization_watchdog: None,
-                finalization_expired: Default::default(),
             },
         );
         let result = recordings.stop(&id).await.unwrap();

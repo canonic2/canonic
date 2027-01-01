@@ -1,5 +1,5 @@
 //! Optional operations on an authorized device. A backend owns evidence,
-//! platform support, session authority and diagnostic source options.
+//! platform support and session authority.
 use crate::ui::{
     Query, TextMatch,
     semantic::{Condition, Target},
@@ -25,76 +25,6 @@ pub fn validate_playback(name: &str, args: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-/// Diagnostic source formats and retained-evidence policies belong to the host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Diagnostic {
-    Open,
-    Start,
-    Status,
-    Read,
-    Stop,
-    Close,
-    Remove,
-    Analyze,
-    AnalysisStatus,
-    AnalysisCancel,
-    Query,
-    Compare,
-    Capabilities,
-    Plan,
-    Prepare,
-    Project,
-    Export,
-}
-
-impl Diagnostic {
-    pub const ALL: &'static [Self] = &[
-        Self::Open,
-        Self::Start,
-        Self::Status,
-        Self::Read,
-        Self::Stop,
-        Self::Close,
-        Self::Remove,
-        Self::Analyze,
-        Self::AnalysisStatus,
-        Self::AnalysisCancel,
-        Self::Query,
-        Self::Compare,
-        Self::Capabilities,
-        Self::Plan,
-        Self::Prepare,
-        Self::Project,
-        Self::Export,
-    ];
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Open => "diagnostics_open",
-            Self::Start => "diagnostics_start",
-            Self::Status => "diagnostics_status",
-            Self::Read => "diagnostics_read",
-            Self::Stop => "diagnostics_stop",
-            Self::Close => "diagnostics_close",
-            Self::Remove => "diagnostics_remove",
-            Self::Analyze => "diagnostics_analyze",
-            Self::AnalysisStatus => "diagnostics_analysis_status",
-            Self::AnalysisCancel => "diagnostics_analysis_cancel",
-            Self::Query => "diagnostics_query",
-            Self::Compare => "diagnostics_compare",
-            Self::Capabilities => "diagnostics_capabilities",
-            Self::Plan => "diagnostics_plan",
-            Self::Prepare => "diagnostics_prepare",
-            Self::Project => "diagnostics_project",
-            Self::Export => "diagnostics_export",
-        }
-    }
-    #[must_use]
-    pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|op| op.name() == name)
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Scope {
@@ -104,6 +34,15 @@ pub enum Scope {
         #[serde(rename = "appId")]
         app_id: String,
     },
+}
+
+impl Scope {
+    fn validate(&self) -> Result<()> {
+        if matches!(self, Self::App { app_id } if app_id.trim().is_empty()) {
+            return Err(Error::invalid("Missing app identity"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -171,11 +110,28 @@ pub enum Owner {
     Viewer,
 }
 
+/// Check the opaque viewer identity shared by requests and control handoffs.
+///
+/// # Errors
+/// Rejects an empty identity, more than 128 bytes or unsupported characters.
+pub fn validate_viewer_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(Error::invalid(
+            "viewerId must be a bounded opaque host identity",
+        ));
+    }
+    Ok(())
+}
+
 /// Device capabilities independent of connection setup or a particular runtime.
-/// `O` holds the backend's diagnostic source and evidence parameters.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
-pub enum Request<O = ()> {
+pub enum Request {
     AppList {
         #[serde(default)]
         all: bool,
@@ -273,17 +229,6 @@ pub enum Request<O = ()> {
         retain_clip: bool,
         accept_route_change: Option<bool>,
     },
-    #[serde(skip_deserializing)]
-    Diagnostics {
-        operation: Diagnostic,
-        options: O,
-    },
-}
-
-impl Serialize for Diagnostic {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.serialize_str(self.name())
-    }
 }
 
 impl Destination {
@@ -304,20 +249,35 @@ impl Destination {
     }
 }
 
-impl<O> Request<O> {
+impl Request {
     /// # Errors
     /// Reject invalid options before any call to the platform.
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::AppList {
                 name: Some(search), ..
-            } => search.matches_observed("", false).map(drop),
+            } => search.validate(),
             Self::UiSnapshot {
-                max_bytes, limit, ..
-            } if max_bytes.is_some_and(|n| !(1024..=65_536).contains(&n)) || limit == &Some(0) => {
-                Err(Error::invalid("Invalid snapshot bounds"))
+                scope,
+                max_bytes,
+                limit,
+                ..
+            } => {
+                scope.validate()?;
+                if max_bytes.is_some_and(|n| !(1024..=65_536).contains(&n))
+                    || limit.is_some_and(|n| !(1..=65_536).contains(&n))
+                {
+                    return Err(Error::invalid("Invalid snapshot bounds"));
+                }
+                Ok(())
             }
-            Self::UiFind { query, limit, .. } => {
+            Self::UiFind {
+                scope,
+                query,
+                limit,
+                ..
+            } => {
+                scope.validate()?;
                 if limit.is_some_and(|n| !(1..=200).contains(&n)) {
                     return Err(Error::invalid("Invalid match limit"));
                 }
@@ -348,6 +308,13 @@ impl<O> Request<O> {
             | Self::ControlRelease {
                 expected_version: 0,
             } => Err(Error::invalid("Missing control version")),
+            Self::ControlAcquire {
+                owner, viewer_id, ..
+            } => match (owner, viewer_id.as_deref()) {
+                (Owner::Agent, None) => Ok(()),
+                (Owner::Viewer, Some(id)) => validate_viewer_id(id),
+                _ => Err(Error::invalid("Supply viewerId only for a viewer")),
+            },
             Self::RecordingStart {
                 max_duration_ms: Some(ms),
             } if !(100..=600_000).contains(ms) => Err(Error::invalid("Invalid recording duration")),

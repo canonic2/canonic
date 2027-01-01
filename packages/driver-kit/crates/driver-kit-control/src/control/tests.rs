@@ -2,6 +2,23 @@
 use super::*;
 
 #[test]
+fn invalid_viewer_does_not_fence_the_active_owner() {
+    let now = Instant::now();
+    let authority = Authority::new("initial".into(), true);
+    let active = authority.admit("initial", now).unwrap();
+    assert!(owner(&json!({"owner":"viewer"})).is_err());
+    for id in ["", "two words", &"v".repeat(129)] {
+        assert!(owner(&json!({"owner":"viewer","viewerId":id})).is_err());
+        assert!(
+            authority
+                .plan(&active, Some(Owner::Viewer(id.into())), now)
+                .is_err()
+        );
+        assert_eq!(authority.admit("initial", now).unwrap(), active);
+    }
+}
+
+#[test]
 fn read_only_and_input_grant_registries_cannot_authorize_each_other() {
     let media = crate::grants::Grants::default();
     let input = crate::grants::Grants::default();

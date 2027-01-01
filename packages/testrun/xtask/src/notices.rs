@@ -41,7 +41,6 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-driver-kit-core",
     "canonic-driver-kit-desktop",
     "canonic-driver-kit-device",
-    "canonic-driver-kit-device-tools",
     "canonic-driver-kit-host",
     "canonic-driver-kit-http",
     "canonic-driver-kit-ios",

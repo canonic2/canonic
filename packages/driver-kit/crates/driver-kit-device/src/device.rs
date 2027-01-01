@@ -7,9 +7,11 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 mod matching;
+mod session;
 pub use matching::{
     Prepared, center, checked, describe, edit_query, enabled, find, nodes, read_value, satisfies,
 };
+pub use session::{Backend, Session};
 
 /// Replacement is never emulated by appending text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,10 +83,7 @@ impl Action {
             }
             Self::Key { key, modifiers }
                 if key.is_empty()
-                    || modifiers.len() > 4
-                    || modifiers
-                        .iter()
-                        .any(|m| !matches!(m.as_str(), "shift" | "alt" | "meta" | "control")) =>
+                    || canonic_driver_kit_core::keyboard::modifier_bits(modifiers).is_err() =>
             {
                 return Err(bad("invalid key or modifiers"));
             }
@@ -212,6 +211,9 @@ pub fn mobile_key(key: &str) -> Result<(String, Vec<&'static str>), String> {
         };
         if after.is_empty() {
             break;
+        }
+        if modifiers.contains(&modifier) {
+            return Err(format!("duplicate key modifier `{modifier}`"));
         }
         modifiers.push(modifier);
         rest = after;

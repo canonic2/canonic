@@ -387,17 +387,8 @@ impl Session {
             .as_str()
             .and_then(|id| Uuid::parse_str(id).ok())
             .ok_or_else(|| crate::error::Error::invalid("Use a UUID commandId"))?;
-        let mut request = json!({"action":"page_input","page":page,"actions":input["actions"]});
-        if !input["observation"].is_null() {
-            request["observation"] = input["observation"].clone();
-        }
-        let (_, envelope) = crate::browser::api::translate(
-            "act",
-            json!({"targetId":format!("browser:{}", page.connection_id),"actions":[request]}),
-        )?;
-        let request: Request =
-            serde_json::from_value(envelope["request"]["requests"][0].clone())
-                .map_err(|_| crate::error::Error::invalid("Invalid browser input"))?;
+        let request =
+            canonic_driver_kit_browser_runtime::browser::input::viewer_request(page, &input)?;
         self.submit_as(id, request, 30000, Some(credential))
             .map_err(|e| {
                 crate::error::Error::new(
