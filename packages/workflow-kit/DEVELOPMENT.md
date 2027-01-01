@@ -14,6 +14,8 @@ Each member lives in `crates/` and inherits the version and lints.
   and examples aligned. The compiler and executor share a private plan.
 - `workflow-kit-core` defines the concrete host actions and checks JSON data
   budgets. The engine and script adapters share these types.
+- `workflow-kit-runner` drives the engine with Tokio. Use its optional
+  Agent Kit, Connection Kit and Driver Kit adapters after host admission.
 - `workflow-kit-scripts` prepares literal scripts and separate inputs and
   checks the return protocol. Hosts own interpreter selection and I/O.
 
@@ -25,6 +27,7 @@ Choose commands for the behavior under development.
 cargo nextest run --locked -p canonic-workflow-kit --all-features --test integration preflight
 cargo nextest run --locked -p canonic-workflow-kit --test integration only_known_transient
 cargo nextest run --locked -p canonic-workflow-kit-scripts --test returns
+cargo nextest run --locked -p canonic-workflow-kit-runner --all-features
 cargo test --locked -p canonic-workflow-kit --example host portable_scripts
 ```
 

@@ -10,6 +10,9 @@
 - **Breaking:** Hosts receive the new `Capability::Agent`, `Action::Agent` and
   `Target::Agent`, and each `Dispatch` has an `output`. `agent::Exchange` builds the question, decodes the answer and allows one
   correction.
+- Run an admitted plan with `canonic-workflow-kit-runner`. Hosts can share
+  deadlines, cancellation, parallel work and optional adapters for agents,
+  connections, drivers and programs.
 
 ## 0.1.0
 

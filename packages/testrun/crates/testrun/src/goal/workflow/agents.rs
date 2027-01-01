@@ -4,14 +4,14 @@
 //! agents it can isolate: no tools, no project context, a new conversation
 //! for every step.
 use crate::goal::arguments::Inputs;
-use canonic_agent_kit_sessions::{ClaudeCode, Connection, Error};
-use canonic_workflow_kit::agent::{self, Exchange, Reply};
-use canonic_workflow_kit::{Agent, AgentSource, Completion, Contract, FailureKind, Source, Value};
+use canonic_agent_kit_sessions::{ClaudeCode, Connection};
+use canonic_workflow_kit::agent::{self, Exchange};
+use canonic_workflow_kit::{Agent, AgentSource, Contract, Source, Value};
+use canonic_workflow_kit_runner::agents::Question;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// The one harness that can guarantee the isolation above.
 const HARNESS: &str = "claude";
@@ -95,11 +95,11 @@ impl Agents {
             Source::Inline(text) => text,
             Source::File(path) => self.prompts.get(path)?,
         };
-        Some(Question {
-            cli: self.cli.clone(),
-            model: agent.model.clone().or_else(|| self.model.clone()),
-            exchange: Exchange::new(agent, prompt, input, output),
-        })
+        Some(Question::new(
+            self.cli.clone(),
+            agent.model.clone().or_else(|| self.model.clone()),
+            Exchange::new(agent, prompt, input, output),
+        ))
     }
 
     fn definition<'a>(&'a self, agent: &'a AgentSource) -> Option<&'a Agent> {
@@ -126,63 +126,4 @@ fn supported(harness: &str) -> Result<(), String> {
     Err(format!(
         "Testrun cannot isolate the `{harness}` harness. Use `{HARNESS}`"
     ))
-}
-
-pub(in crate::goal) struct Question {
-    cli: Arc<ClaudeCode>,
-    model: Option<String>,
-    exchange: Exchange,
-}
-
-impl Question {
-    /// Hold the whole conversation within the step's deadline. Dropping the
-    /// future stops the agent.
-    pub(in crate::goal) async fn answer(self, deadline: Instant) -> Completion {
-        tokio::time::timeout_at(deadline.into(), self.converse(deadline))
-            .await
-            .unwrap_or(Err(Error::Timeout))
-            .unwrap_or_else(|error| failure(&error))
-    }
-
-    async fn converse(mut self, deadline: Instant) -> Result<Completion, Error> {
-        let mut chat = self
-            .cli
-            .open_isolated(self.exchange.instructions(), self.model.as_deref())
-            .await?;
-        let left = || deadline.saturating_duration_since(Instant::now());
-        let mut answer = chat.ask(self.exchange.prompt(), left()).await?;
-        loop {
-            match self.exchange.receive(&answer) {
-                Reply::Accept(value) => return Ok(Completion::Success(value)),
-                Reply::Correct(correction) => answer = chat.ask(&correction, left()).await?,
-                Reply::Reject(problem) => {
-                    return Ok(Completion::Failure(FailureKind::Invalid, problem));
-                }
-            }
-        }
-    }
-}
-
-/// An agent without tools has no effects, so a failed request can be retried.
-fn failure(error: &Error) -> Completion {
-    let (kind, message) = match error {
-        Error::Login => (FailureKind::Denied, "The test agent is not signed in"),
-        Error::Configuration | Error::Request | Error::Refused => (
-            FailureKind::Denied,
-            "The test agent's account does not allow this request",
-        ),
-        Error::Process | Error::Response => (
-            FailureKind::Transient,
-            "The test agent stopped without an answer",
-        ),
-        Error::Limit => (
-            FailureKind::Invalid,
-            "The agent's answer exceeded the size limit",
-        ),
-        Error::Timeout => (
-            FailureKind::TimedOut,
-            "The test agent did not answer in time",
-        ),
-    };
-    Completion::Failure(kind, message.into())
 }

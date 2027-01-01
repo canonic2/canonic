@@ -12,6 +12,9 @@ on:
       - '.github/workflows/package-release.yml'
       - '.github/scripts/*release_notes.py'
       - 'LICENSE'
+      - 'packages/agent-kit/**'
+      - 'packages/connection-kit/**'
+      - 'packages/driver-kit/**'
       - 'packages/workflow-kit/**'
   workflow_dispatch:
 

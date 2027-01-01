@@ -85,6 +85,7 @@ steps:
             - -c
             - |
               while [ ! -f started ]; do sleep 0.05; done
+              echo primary-failure
               exit 3
 "#,
         &[],
@@ -103,6 +104,16 @@ steps:
             .transcript
             .contains("sibling-ready"),
         "{result:#?}"
+    );
+    assert_eq!(
+        result
+            .failure
+            .as_ref()
+            .unwrap()
+            .output
+            .as_deref()
+            .map(str::trim),
+        Some("primary-failure")
     );
     assert!(result.duration_ms < 15_000, "{result:#?}");
 }
@@ -812,8 +823,8 @@ async fn snapshot_acceptance_keeps_same_stem_goals_independent() {
 
 #[test]
 fn ui_workflows_dispatch_structured_actions_to_the_selected_surface() {
-    use crate::goal::run::workflow::command::{Command, Surface};
     use canonic_workflow_kit::{Action, Completion, Driver, Event, Workflow};
+    use canonic_workflow_kit_runner::drivers::{Command, Surface};
     for (source, surface, expected) in [
         (
             include_str!("../../../../../fixtures/apps/web/goals/workflow.yml"),

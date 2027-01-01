@@ -246,6 +246,14 @@ impl Run<'_> {
         }
     }
 
+    /// Earliest outstanding action deadline on the run clock. While a host
+    /// is preparing a dispatch it may need to stop for a different step.
+    /// Poll again at this instant to obtain the failure and its source line.
+    #[must_use]
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        self.root.next_deadline()
+    }
+
     /// Tickets the host still needs to finish or cancel, including after failure.
     #[must_use]
     pub fn outstanding(&self) -> Vec<u64> {

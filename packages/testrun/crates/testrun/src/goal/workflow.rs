@@ -6,13 +6,13 @@ mod agents;
 #[cfg(test)]
 mod tests;
 
-pub(super) use agents::{Agents, Question};
+use agents::Agents;
 
 use super::Loaded;
 use super::arguments::{Inputs, Values};
 use super::syntax::{self, Goal, Step, StepKind, SyntaxError};
 use canonic_connection_kit::{
-    Access, Account, Authentication, Connections, Method, Operation,
+    Access, Account, Authentication, Connections, Operation,
     store::{Memory, Secret},
 };
 use canonic_workflow_kit::{Capability, Map, Run, Target, Value, Workflow};
@@ -64,7 +64,8 @@ impl Prepared {
             };
             match target {
                 Target::Http { connection, method } => {
-                    let method = verb(method).ok_or_else(|| fail("Unsupported HTTP method"))?;
+                    let method = canonic_workflow_kit_runner::connections::method(method)
+                        .ok_or_else(|| fail("Unsupported HTTP method"))?;
                     if !self.connections.allows(connection, Operation::Http(method)) {
                         return Err(fail("The test connection does not allow this HTTP method"));
                     }
@@ -119,10 +120,6 @@ fn project_file(root: &Path, relative: &str) -> Option<String> {
         .read_to_string(&mut source)
         .ok()?;
     (source.len() <= LIMIT as usize).then_some(source)
-}
-
-pub(super) fn verb(name: &str) -> Option<Method> {
-    serde_json::from_value(Value::String(name.to_owned())).ok()
 }
 
 fn syntax_error(e: canonic_workflow_kit::Error) -> SyntaxError {

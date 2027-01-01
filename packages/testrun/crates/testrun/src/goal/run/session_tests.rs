@@ -4,11 +4,11 @@ use super::browser_session::{
     page::Condition,
 };
 use super::device_session::{self, Devices};
-use super::workflow::command::{Command, Surface};
 use canonic_driver_kit::{
     device,
     error::{Error, Result},
 };
+use canonic_workflow_kit_runner::drivers::{Command, Surface};
 use serde_json::{Value, json};
 use std::{
     future::ready,
@@ -561,34 +561,6 @@ fn device_positions_count_only_visible_matches() {
     assert_eq!(device::find(&tree, &selector).unwrap(), matches[1..]);
     selector.nth = Some(0);
     assert_eq!(device::find(&tree, &selector).unwrap(), Vec::<Value>::new());
-}
-
-#[test]
-fn structured_arguments_are_surface_specific_and_literal() {
-    let args = json!({"element":{"role":"button","name":"/Save/","nth":1}});
-    let Command::Click { element } = Surface::Device.decode("tap", args.clone()).unwrap() else {
-        panic!()
-    };
-    let element = element.element().unwrap();
-    assert!(element.mobile().is_ok());
-    assert_eq!(element.nth(), Some(1));
-    assert!(Surface::Browser.decode("tap", args).is_err());
-    assert!(Surface::Device.decode("click", json!({})).is_err());
-    assert!(
-        Surface::Browser
-            .decode("open", json!({"url":"about:blank","target":"scope-other"}))
-            .is_err()
-    );
-    assert!(
-        Surface::Device
-            .decode("open", json!({"url":"about:blank"}))
-            .is_err()
-    );
-    assert!(
-        Surface::Browser
-            .decode("reload", json!({"extra":true}))
-            .is_err()
-    );
 }
 
 #[tokio::test]

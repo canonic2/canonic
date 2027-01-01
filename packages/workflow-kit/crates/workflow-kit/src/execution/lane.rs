@@ -85,6 +85,13 @@ impl Lane {
         }
     }
 
+    pub(super) fn next_deadline(&self) -> Option<u64> {
+        if let State::Sent { deadline, .. } = self.state {
+            return deadline;
+        }
+        self.state.children().filter_map(Self::next_deadline).min()
+    }
+
     pub(super) fn expired(&self, now: u64) -> Option<Failure> {
         if let State::Sent {
             deadline: Some(deadline),
