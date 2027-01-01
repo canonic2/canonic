@@ -474,6 +474,55 @@ fn suggestions_disabled_history_reports_unavailable_evidence() {
 }
 
 #[test]
+fn incomplete_history_warns_everywhere_without_hiding_the_saved_records() {
+    let (root, context, connection) = fixture();
+    record(&context, Some("first"), false, false);
+    for (tool, field) in [
+        ("history_list", "/data/integrity_warning"),
+        ("suggestion_list", "/data/coverage/integrity_warning"),
+    ] {
+        let healthy = invoke(&context, &connection, tool, json!({}));
+        assert!(healthy.pointer(field).is_none(), "{healthy}");
+    }
+    let store = review::storage::Store::open(root.path()).unwrap();
+    let digest = store
+        .read_checkpoint()
+        .unwrap()
+        .history_generation
+        .strip_prefix("journal-")
+        .unwrap()
+        .to_owned();
+    let marker = crate::layout::state(Path::new(&context.project_root))
+        .join(format!("history-{digest}.error"));
+    std::fs::write(&marker, b"").unwrap();
+
+    let suggestions = listed(&context, &connection);
+    let coverage = &suggestions["data"]["coverage"];
+    assert_eq!(coverage["complete"], true, "{suggestions}");
+    assert_eq!(coverage["available"], true);
+    assert_eq!(suggestions["data"]["requests"].as_array().unwrap().len(), 1);
+    let warning = &coverage["integrity_warning"];
+    assert_eq!(warning["reason"], "records_not_saved");
+    assert!(warning["affected"]["from"].is_string());
+    assert!(warning["affected"]["to"].is_null());
+    assert_eq!(warning["affected"]["records"], "unknown");
+
+    let history = invoke(&context, &connection, "history_list", json!({}));
+    assert_eq!(history["data"]["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(history["data"]["available"], false);
+    assert_eq!(&history["data"]["integrity_warning"], warning);
+    for tool in ["status", "doctor"] {
+        let inspected = invoke(&context, &connection, tool, json!({}));
+        assert_eq!(
+            &inspected["data"]["history"]["integrity_warning"], warning,
+            "{tool}: {inspected}"
+        );
+    }
+    // Inspection neither clears the record nor adds to it.
+    assert_eq!(std::fs::read(&marker).unwrap(), b"");
+}
+
+#[test]
 fn suggestions_wire_projection_keeps_examples_actions_and_read_only_listing() {
     for agent in ["codex", "claude"] {
         let (_root, mut context, _connection) = fixture();

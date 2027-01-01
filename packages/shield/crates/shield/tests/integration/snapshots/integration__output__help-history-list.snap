@@ -23,10 +23,12 @@ Options:
           Show requests explicitly approved by an operator
       --no-debug-log
           Disable diagnostic logging, including automatic debug-build logs
-      --agent <AGENT>
-          Filter the requesting agent
       --cache-dir <CACHE_DIR>
           Folder for this project's compiled policy plans, chosen at init or MCP setup
+      --decision <DECISION>
+          Filter by the policy's decision, whatever happened afterwards [possible values: allow, ask, deny]
+      --agent <AGENT>
+          Filter the requesting agent
       --config <PATH>
           Shared configuration file; otherwise .shield/config.yml, then .config/shield/config.yml
       --session-id <SESSION_ID>

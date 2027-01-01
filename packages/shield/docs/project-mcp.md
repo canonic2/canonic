@@ -942,6 +942,9 @@ evicted or item-limited history can leave missing evidence. The scan reads the
 whole retained history, so other sessions' newer requests don't hide the
 selected session. `coverage.oldest_scanned_at` gives the time of the oldest
 record read; a session that started earlier was not fully covered.
+`coverage.complete` covers the saved records only. When Shield knows that some
+were not saved, `coverage.integrity_warning` gives the reason and any known
+[affected interval](project-review.md#request-history).
 `coverage.skipped_previous_policy` counts Asks recorded before the latest policy
 change that have no command to recheck. Partial command
 analysis appears as `review_status: unsupported`, with a history-inspection

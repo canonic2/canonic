@@ -1,5 +1,5 @@
 //! Request history joins observations with action authorization evidence.
-use super::{Context, Error};
+use super::{Context, Error, model::State};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -9,6 +9,8 @@ pub(super) fn redact_result(value: &mut Value) -> bool {
     let mut entry_paths = Vec::new();
     if let Some(entries) = value["entries"].as_array() {
         entry_paths.extend((0..entries.len()).map(|i| format!("/entries/{i}")));
+    } else if let Some(results) = value["results"].as_array() {
+        entry_paths.extend((0..results.len()).map(|i| format!("/results/{i}/data")));
     } else if value.get("entry_id").is_some() {
         entry_paths.push(String::new());
     }
@@ -27,120 +29,139 @@ pub(super) fn redact_result(value: &mut Value) -> bool {
     crate::evidence::redact_with_receipts(value, &paths)
 }
 
+/// Filters of a history list; a row must match every one that is set.
 #[derive(Default)]
 pub(super) struct Query<'a> {
-    pub entry: Option<&'a str>,
     pub denied: bool,
     pub approved: bool,
+    /// The policy's own decision, before any approval or refusal.
+    pub decision: Option<&'a str>,
     pub agent: Option<&'a str>,
     pub session: Option<&'a str>,
+    pub authorization_kind: Option<&'a str>,
+    pub grant_id: Option<&'a str>,
 }
 
-#[cfg(test)]
-pub(super) fn inspect(context: &Context, input: &Query<'_>) -> Result<Value, Error> {
-    inspect_filtered(context, input, None, None)
-}
-
-#[cfg(test)]
-pub(super) fn inspect_filtered(
-    context: &Context,
-    input: &Query<'_>,
-    authorization_kind: Option<&str>,
-    grant_id: Option<&str>,
-) -> Result<Value, Error> {
-    inspect_rows(context, input, authorization_kind, grant_id, true)
-}
-
-fn inspect_rows(
-    context: &Context,
-    input: &Query<'_>,
-    authorization_kind: Option<&str>,
-    grant_id: Option<&str>,
-    bounded: bool,
-) -> Result<Value, Error> {
-    if authorization_kind.is_some_and(|k| k != "session_grant") {
-        return Err(Error::Invalid("authorization_kind must be session_grant"));
-    }
-    let state = crate::review::storage::Store::open(std::path::Path::new(&context.project_root))?
-        .read_history()?;
-    state.check(context)?;
-    let entries = request_entries(&state.events)?;
-    let mut rows: Vec<_> = entries
-        .into_values()
-        .filter(|row| {
-            (!input.denied || row["denied"] == true)
-                && (!input.approved || row["approved"] == true)
-                && input.agent.is_none_or(|a| agent_matches(row, a))
-                && input
-                    .session
-                    .is_none_or(|s| row["provenance"]["session_id"] == s)
-                && authorization_kind.is_none_or(|k| row["authorization"]["kind"] == k)
-                && grant_id.is_none_or(|id| {
-                    row["authorization"]["grants"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|g| g["grant_id"] == id)
-                })
-        })
-        .collect();
-    rows.sort_by(|a, b| {
-        b["requested_at"]
-            .as_str()
-            .cmp(&a["requested_at"].as_str())
-            .then_with(|| b["_order"].as_u64().cmp(&a["_order"].as_u64()))
-    });
-    rows.truncate(state.settings.history_limit);
-    for row in &mut rows {
-        if let Some(fields) = row.as_object_mut() {
-            fields.remove("_order");
-        }
-        if bounded {
-            bound_entry(row);
-        }
-    }
-    if let Some(entry) = input.entry {
-        return rows
-            .into_iter()
-            .find(|r| r["entry_id"] == entry)
-            .ok_or(Error::Missing);
-    }
-    let truncated = rows.iter().any(|r| r["truncated"] == true);
-    let mut missing = Vec::new();
-    if truncated {
-        missing.push("some_command_evidence");
-    }
-    if !state.history_available {
-        missing.push("optional_history");
-    }
-    if state.history_evicted {
-        missing.push("evicted_history");
-    }
-    Ok(
-        json!({"policy_revision":(!state.policy_revision.is_empty()).then_some(&state.policy_revision),"enabled":state.settings.history_enabled,"limit":state.settings.history_limit,"available":state.history_available,"missing":missing,"truncated":truncated,"entries":rows}),
-    )
-}
-
-/// Both list pages and the complete observation route share the receipt owner.
-pub(super) fn page(context: &Context, name: &str, args: &Value) -> Result<Value, Error> {
-    use super::mcp::{boolean, text};
-    let entry = text(args, "entry_id")?;
-    let mut data = inspect_rows(
-        context,
-        &Query {
-            entry,
+impl<'a> Query<'a> {
+    fn parse(args: &'a Value) -> Result<Self, Error> {
+        use super::mcp::{boolean, text};
+        let query = Self {
             denied: boolean(args, "denied")?,
             approved: boolean(args, "approved")?,
+            decision: text(args, "decision")?,
             agent: text(args, "agent")?,
             session: text(args, "session_id")?,
-        },
-        text(args, "authorization_kind")?,
-        text(args, "grant_id")?,
-        false,
-    )?;
-    let query = super::page::query(context, name, args);
-    if let Some(id) = entry {
+            authorization_kind: text(args, "authorization_kind")?,
+            grant_id: text(args, "grant_id")?,
+        };
+        if query
+            .decision
+            .is_some_and(|decision| !["allow", "ask", "deny"].contains(&decision))
+        {
+            return Err(Error::Invalid("decision must be allow, ask or deny"));
+        }
+        if query
+            .authorization_kind
+            .is_some_and(|k| k != "session_grant")
+        {
+            return Err(Error::Invalid("authorization_kind must be session_grant"));
+        }
+        Ok(query)
+    }
+
+    fn matches(&self, row: &Value) -> bool {
+        (!self.denied || row["denied"] == true)
+            && (!self.approved || row["approved"] == true)
+            && self.decision.is_none_or(|d| policy_decision(row) == d)
+            && self.agent.is_none_or(|a| agent_matches(row, a))
+            && self
+                .session
+                .is_none_or(|s| row["provenance"]["session_id"] == s)
+            && self
+                .authorization_kind
+                .is_none_or(|k| row["authorization"]["kind"] == k)
+            && self.grant_id.is_none_or(|id| {
+                row["authorization"]["grants"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|g| g["grant_id"] == id)
+            })
+    }
+}
+
+/// One read of a project's retained requests, newest first. Every entry of a
+/// batch selects from it, so a batch holds one reader slot and sees one state.
+struct Snapshot {
+    rows: Vec<Value>,
+    /// The state they were read with. Its events moved into `rows`.
+    state: State,
+}
+
+impl Snapshot {
+    fn read(context: &Context) -> Result<Self, Error> {
+        let mut state =
+            crate::review::storage::Store::open(std::path::Path::new(&context.project_root))?
+                .read_history()?;
+        state.check(context)?;
+        let events = std::mem::take(&mut state.events);
+        let mut rows: Vec<_> = request_entries(&events)?.into_values().collect();
+        rows.sort_by(|a, b| {
+            b["requested_at"]
+                .as_str()
+                .cmp(&a["requested_at"].as_str())
+                .then_with(|| b["_order"].as_u64().cmp(&a["_order"].as_u64()))
+        });
+        for fields in rows.iter_mut().filter_map(Value::as_object_mut) {
+            fields.remove("_order");
+        }
+        Ok(Self { rows, state })
+    }
+
+    fn entry(&self, id: &str) -> Result<Value, Error> {
+        self.rows
+            .iter()
+            .take(self.state.settings.history_limit)
+            .find(|row| row["entry_id"] == id)
+            .cloned()
+            .ok_or_else(|| match &self.state.history_warning {
+                // Nothing was looked up, so the entry may well exist.
+                Some(warning) if warning["reason"] == "unreadable_history" => {
+                    Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Shield could not read the saved history",
+                    ))
+                }
+                _ => Error::Missing,
+            })
+    }
+
+    fn list(mut self, query: &Query<'_>) -> Value {
+        let state = self.state;
+        let limit = state.settings.history_limit;
+        self.rows.retain(|row| query.matches(row));
+        self.rows.truncate(limit);
+        let mut missing = Vec::new();
+        if !state.history_available {
+            missing.push("optional_history");
+        }
+        if state.history_evicted {
+            missing.push("evicted_history");
+        }
+        let revision = &state.policy_revision;
+        let mut data = json!({"policy_revision":(!revision.is_empty()).then_some(revision),"enabled":state.settings.history_enabled,"limit":limit,"available":state.history_available,"missing":missing,"truncated":false,"entries":self.rows});
+        if let Some(warning) = state.history_warning {
+            data["integrity_warning"] = warning;
+        }
+        data
+    }
+
+    /// One entry with its bounded observations, or a page of them all.
+    fn show(&self, context: &Context, name: &str, id: &str, args: &Value) -> Result<Value, Error> {
+        use super::mcp::text;
+        let mut data = self.entry(id)?;
         if text(args, "section")? == Some("observations") {
+            let query = super::page::query(context, name, args);
             let total = data["observations"].as_array().map_or(0, Vec::len);
             let rows = data["observations"].take();
             let mut rows: Vec<_> = rows
@@ -187,12 +208,43 @@ pub(super) fn page(context: &Context, name: &str, args: &Value) -> Result<Value,
             };
         }
         preview(&mut data);
-        return Ok(data);
+        Ok(data)
+    }
+}
+
+/// A page of the list, or the one entry `entry_id` selects.
+pub(super) fn page(context: &Context, name: &str, args: &Value) -> Result<Value, Error> {
+    use super::mcp::text;
+    if let Some(id) = text(args, "entry_id")? {
+        return Snapshot::read(context)?.show(context, name, id, args);
     }
     if text(args, "section")?.is_some() {
         return Err(Error::Invalid("history section requires entry_id"));
     }
-    super::page::bounded_with(name, &query, data, "entries", |row| compact(&row))
+    let query = Query::parse(args)?;
+    let data = Snapshot::read(context)?.list(&query);
+    let scope = super::page::query(context, name, args);
+    super::page::bounded_with(name, &scope, data, "entries", |row| compact(&row))
+}
+
+/// Several entries from one snapshot, each with its own outcome. A snapshot
+/// that cannot be read fails the whole call: no entry was looked up.
+pub(super) fn show_many(
+    context: &Context,
+    name: &str,
+    ids: &[String],
+    args: &Value,
+) -> Result<Vec<super::batch::ItemOutcome>, Error> {
+    let snapshot = Snapshot::read(context)?;
+    Ok(super::batch::parallel_map(ids, |id| {
+        snapshot.show(context, name, id, args)
+    }))
+}
+
+/// Every retained entry `query` selects, unpaged and in full.
+#[cfg(test)]
+pub(super) fn inspect(context: &Context, query: &Query<'_>) -> Result<Value, Error> {
+    Ok(Snapshot::read(context)?.list(query))
 }
 
 /// Longest shell source or text a list row repeats; `history_show` has it whole.
@@ -204,11 +256,7 @@ const SUMMARY_BYTES: usize = 1024;
 /// evaluation, request and observations.
 fn compact(row: &Value) -> Value {
     let evaluation = &row["evaluation"];
-    let decision = if evaluation["decision"].is_null() {
-        &evaluation["evaluation"]["decision"]
-    } else {
-        &evaluation["decision"]
-    };
+    let decision = policy_decision(row);
     let (command, mut truncated) = summary(&row["command"]);
     let mut compact = json!({"entry_id":row["entry_id"],"requested_at":row["requested_at"],
         "agent":row["provenance"]["agent"],"session_id":row["provenance"]["session_id"],
@@ -233,6 +281,17 @@ fn compact(row: &Value) -> Value {
         compact["command_truncated"] = json!(true);
     }
     compact
+}
+
+/// The decision policy made for an entry: hook entries record it directly,
+/// native runs inside their evaluation.
+fn policy_decision(row: &Value) -> &Value {
+    let evaluation = &row["evaluation"];
+    if evaluation["decision"].is_null() {
+        &evaluation["evaluation"]["decision"]
+    } else {
+        &evaluation["decision"]
+    }
 }
 
 /// An observed outcome's status, exit code and evidence kind, or `unobserved`.
@@ -520,6 +579,18 @@ mod tests {
             value["entries"][0]["observations"][0]["details"]["original_input"]["authorization"],
             "[REDACTED]"
         );
+        // A batch keeps the same slots of each entry it returns.
+        let mut batch = json!({"batch":true,"results":[
+            {"item":"missing","ok":false,"error":{"code":"missing"}},
+            {"item":"acme","ok":true,"data":{"entry_id":"acme","authorization":receipt,
+                "command":{"original_input":{"authorization":receipt}}}}]});
+        assert!(redact_result(&mut batch));
+        let entry = &batch["results"][1]["data"];
+        assert_eq!(entry["authorization"], receipt);
+        assert_eq!(
+            entry["command"]["original_input"]["authorization"],
+            "[REDACTED]"
+        );
     }
 
     fn decision(id: &str, host: &str, tool: &Value, outcome: &str) -> Value {
@@ -638,6 +709,60 @@ mod tests {
                 permission["provenance"]
             );
         }
+    }
+
+    #[test]
+    fn decision_filter_selects_policy_decisions_and_intersects_other_filters() {
+        let entry = |id: &str, outcome: &str, code: &str| {
+            let mut event = decision(id, "PreToolUse", &json!(id), outcome);
+            event["details"]["code"] = json!(code);
+            event
+        };
+        let mut native = entry("native", "ask", "approval-required");
+        native["details"]["evaluation"] = json!({"evaluation":{"decision":"ask"}});
+        let mut other = entry("other-agent", "ask", "approval-required");
+        other["provenance"]["agent"] = json!("claude");
+        let issued = json!({"kind":"run_grant_issued","links":{"request_id":"approved"}});
+        let rows = request_entries(&[
+            entry("allowed", "allow", "policy-allow"),
+            entry("denied", "deny", "policy-deny"),
+            entry("rewrite", "ask", "request-rewrite"),
+            entry("host", "ask", "host-policy"),
+            entry("approved", "ask", "approval-required"),
+            issued,
+            native,
+            other,
+        ])
+        .unwrap();
+        let selected = |args: Value| {
+            let query = Query::parse(&args).unwrap();
+            rows.iter()
+                .filter(|(_, row)| query.matches(row))
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            selected(json!({"decision":"ask"})),
+            ["approved", "host", "native", "other-agent", "rewrite"]
+        );
+        assert_eq!(selected(json!({"decision":"deny"})), ["denied"]);
+        assert_eq!(selected(json!({"decision":"allow"})), ["allowed"]);
+        assert_eq!(
+            selected(json!({"decision":"ask","agent":"claude"})),
+            ["other-agent"]
+        );
+        assert_eq!(
+            selected(json!({"decision":"ask","approved":true})),
+            ["approved"]
+        );
+        assert_eq!(
+            selected(json!({"decision":"ask","session_id":"other"})),
+            [] as [&str; 0]
+        );
+        assert!(matches!(
+            Query::parse(&json!({"decision":"maybe"})),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]

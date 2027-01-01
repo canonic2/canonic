@@ -276,6 +276,158 @@ fn explicit_history_project_is_read_only_and_does_not_rebind_the_connection() {
 }
 
 #[test]
+fn history_of_a_folder_without_records_says_what_to_correct() {
+    let (_root, context, connection) = fixture();
+    let refused = |tool: &str, mut args: Value, project: &Path| {
+        args["project"] = json!(project);
+        let error = invoke(&context, &connection, tool, args)["error"].clone();
+        let message = error["message"].as_str().unwrap().to_owned();
+        (error, message)
+    };
+    // A removed worktree names the selector to correct, not a project to repair.
+    let gone = Path::new(&context.project_root).join("worktrees/gone");
+    for (tool, args) in [
+        ("history_list", json!({})),
+        ("history_show", json!({"entry_id":"target-one"})),
+    ] {
+        let (error, message) = refused(tool, args, &gone);
+        assert_eq!(error["code"], "project_not_found", "{error}");
+        assert!(error["operator_route"].is_null(), "{error}");
+        assert!(message.contains(gone.to_str().unwrap()), "{message}");
+        assert!(message.contains("worktree's location"), "{message}");
+    }
+    // An existing folder without Shield is an enrollment question.
+    let plain = Path::new(&context.project_root).join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let (error, message) = refused("history_list", json!({}), &plain);
+    assert_eq!(error["code"], "invalid_input", "{error}");
+    assert!(message.contains("enrollment"), "{message}");
+    // A new worktree has the committed policy before Shield has run there.
+    std::fs::create_dir(plain.join(".shield")).unwrap();
+    std::fs::write(
+        plain.join(".shield/config.yml"),
+        "schema_version: 1\npacks: []\n",
+    )
+    .unwrap();
+    let (_, message) = refused("history_list", json!({}), &plain);
+    assert!(message.contains("no recorded history yet"), "{message}");
+}
+
+/// Records one decision per row: its entry ID, session and policy decision.
+fn record_decisions(context: &Context, rows: &[(&str, &str, &str)]) {
+    let store = Store::open(Path::new(&context.project_root)).unwrap();
+    for (id, session, decision) in rows {
+        let mut agent = context.clone();
+        agent.session_id = Some((*session).into());
+        store
+            .update(&agent, &|| Ok(()), |state| {
+                let event = state.event(
+                    "decision",
+                    &agent,
+                    json!({"request_id":id}),
+                    json!({}),
+                    json!({"operation":{"kind":"argv","executable":"acme","arguments":[]},
+                        "evaluation":{"decision":decision}}),
+                );
+                state.record(event);
+                Ok(Value::Null)
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn history_list_pages_one_decision_within_a_session() {
+    let (_root, context, connection) = fixture();
+    record_decisions(
+        &context,
+        &[
+            ("ask-one", "acme-one", "ask"),
+            ("allow-one", "acme-one", "allow"),
+            ("ask-other", "acme-two", "ask"),
+            ("deny-one", "acme-one", "deny"),
+            ("ask-two", "acme-one", "ask"),
+        ],
+    );
+    let mut args = json!({"decision":"ask","session_id":"acme-one","limit":1});
+    let first = invoke(&context, &connection, "history_list", args.clone());
+    assert_eq!(first["data"]["entries"].as_array().unwrap().len(), 1);
+    args["cursor"] = first["data"]["next_cursor"].clone();
+    let last = invoke(&context, &connection, "history_list", args.clone());
+    assert!(last["data"]["next_cursor"].is_null(), "{last}");
+    let mut seen = [&first, &last].map(|page| {
+        let row = &page["data"]["entries"][0];
+        assert_eq!(row["decision"], "ask");
+        row["entry_id"].as_str().unwrap()
+    });
+    seen.sort_unstable();
+    assert_eq!(seen, ["ask-one", "ask-two"]);
+    // A cursor belongs to the decision it was listed with.
+    args["decision"] = json!("deny");
+    assert_eq!(
+        invoke(&context, &connection, "history_list", args)["error"]["code"],
+        "invalid_cursor"
+    );
+}
+
+#[test]
+fn a_history_batch_reads_every_entry_through_one_reader_slot() {
+    let (root, context, connection) = fixture();
+    let ids: Vec<String> = (0..24).map(|i| format!("entry-{i:02}")).collect();
+    let rows: Vec<_> = ids
+        .iter()
+        .map(|id| (id.as_str(), "acme-one", "ask"))
+        .collect();
+    record_decisions(&context, &rows);
+    let store = Store::open(root.path()).unwrap();
+    let held = review::storage::history::hold_readers(&store, 1);
+    let mut asked = ids.clone();
+    asked.push("entry-missing".into());
+    let batch = invoke(
+        &context,
+        &connection,
+        "history_show",
+        json!({"entry_ids":asked}),
+    );
+    assert_eq!(batch["data"]["succeeded"], ids.len(), "{batch}");
+    let results = batch["data"]["results"].as_array().unwrap();
+    for (result, id) in results.iter().zip(&ids) {
+        assert_eq!(result["data"]["entry_id"], json!(id));
+    }
+    assert_eq!(results[ids.len()]["error"]["code"], "not-found");
+    drop(held);
+    // With no slot free the call is refused as retryable, never as not found.
+    let _held = review::storage::history::hold_readers(&store, 0);
+    for (tool, args) in [
+        ("history_show", json!({"entry_ids":ids})),
+        ("suggestion_list", json!({})),
+    ] {
+        let busy = invoke(&context, &connection, tool, args);
+        assert_eq!(busy["error"]["code"], "overloaded", "{busy}");
+    }
+}
+
+#[test]
+fn an_entry_in_unreadable_history_is_not_reported_as_missing() {
+    let (root, context, connection) = fixture();
+    record_decisions(&context, &[("ask-one", "acme-one", "ask")]);
+    let segment = std::fs::read_dir(crate::layout::state(root.path()))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .unwrap();
+    let saved = std::fs::read_to_string(&segment).unwrap();
+    std::fs::write(&segment, saved.replacen("acme-one", "acme-two", 1)).unwrap();
+    let shown = invoke(
+        &context,
+        &connection,
+        "history_show",
+        json!({"entry_id":"ask-one"}),
+    );
+    assert_eq!(shown["error"]["code"], "io_failure", "{shown}");
+}
+
+#[test]
 fn history_list_filters_one_session_and_returns_compact_rows() {
     let (root, context, connection) = fixture();
     let store = Store::open(root.path()).unwrap();
@@ -2505,6 +2657,13 @@ fn structured_error_messages_name_their_recovery() {
             "Restart the list without a cursor",
         ),
         (Error::Missing, "not_found", "List current records"),
+        (
+            Error::ProjectMissing {
+                path: "/acme/worktrees/gone".into(),
+            },
+            "project_not_found",
+            "omit project",
+        ),
         (
             Error::Overloaded,
             "overloaded",

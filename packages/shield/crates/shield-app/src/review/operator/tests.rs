@@ -134,11 +134,8 @@ fn joined_history_exposes_the_original_operation_and_preserves_ask_after_retry()
         Ok(json!({}))
     }).expect("observations");
     let input = crate::review::history::Query {
-        denied: false,
         approved: true,
-        agent: None,
-        session: None,
-        entry: None,
+        ..Default::default()
     };
     let history = super::history::inspect(&context, &input).expect("history");
     let entry = &history["entries"][0];
@@ -160,17 +157,8 @@ fn joined_history_retains_rewrite_disposition_and_explanation() {
         state.record(event);
         Ok(json!({}))
     }).unwrap();
-    let history = super::history::inspect(
-        &context,
-        &crate::review::history::Query {
-            denied: false,
-            approved: false,
-            agent: None,
-            session: None,
-            entry: None,
-        },
-    )
-    .unwrap();
+    let history =
+        super::history::inspect(&context, &crate::review::history::Query::default()).unwrap();
     let row = &history["entries"][0];
     assert_eq!(row["evaluation"]["decision"], "ask");
     assert_eq!(row["disposition"], "blocked");

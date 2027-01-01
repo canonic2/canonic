@@ -183,6 +183,10 @@ pub(crate) enum Error {
     Locked,
     #[error("review object was not found")]
     Missing,
+    /// The caller selected a project folder that isn't there. The path is as
+    /// the caller gave it.
+    #[error("project folder \"{}\" does not exist", path.display())]
+    ProjectMissing { path: std::path::PathBuf },
     /// The connection's agent made the request, but the project records no
     /// integration for that agent, so this connection cannot ask the person.
     #[error("this agent is not connected to Shield in this project")]
@@ -321,6 +325,7 @@ impl Error {
             | Self::RequiredPack { .. } => "invalid-review",
             Self::Locked => "review-locked",
             Self::Missing => "not-found",
+            Self::ProjectMissing { .. } => "project-not-found",
             Self::AgentNotConnected => "agent-not-connected",
             Self::ApprovalRequired => "approval-required",
             Self::EnforcementDisabled => "enforcement-disabled",
@@ -545,6 +550,17 @@ pub(crate) fn open(project: &Path) -> Result<Context, Error> {
     let (context, state) = open_checkpoint(&Store::open(project)?)?;
     integrations::rebind_launchers(&context, &state);
     Ok(context)
+}
+
+/// The canonical path of a project folder the caller selected. A folder that
+/// isn't there is the caller's selector to correct, so its error names it.
+pub(crate) fn selected_folder(path: &Path) -> Result<std::path::PathBuf, Error> {
+    path.canonicalize().map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Error::ProjectMissing {
+            path: path.to_owned(),
+        },
+        _ => Error::Io(error),
+    })
 }
 
 pub(crate) fn open_diagnostics(project: &Path) -> Result<Context, Error> {

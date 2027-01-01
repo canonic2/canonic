@@ -1,6 +1,7 @@
 //! Physical admission and kernel-owned reader pins for optional history.
 use super::{Error, File, OpenOptions, Path, STORE_LIMIT, State, Store, fs, private, regular};
 use crate::review::storage::{objects, private_files};
+use std::{thread, time::Duration};
 
 pub(super) const DIRECTORY_LIMIT: usize = 4096;
 const READERS: usize = 8;
@@ -57,6 +58,39 @@ pub(super) fn reader(store: &Store) -> Result<File, Error> {
             Ok(()) => return Ok(file),
             Err(fs::TryLockError::WouldBlock) => {}
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+    Err(Error::Locked)
+}
+
+/// Holds reader slots as other processes' reads would, leaving `free` of them.
+#[cfg(test)]
+pub(in crate::review) fn hold_readers(store: &Store, free: usize) -> Vec<File> {
+    (free..READERS).map(|_| reader(store).unwrap()).collect()
+}
+
+/// How often and how long an explicit read retries while every slot is held.
+/// A slot is held only while one captured view is read.
+const READER_ATTEMPTS: usize = 40;
+const READER_WAIT: Duration = Duration::from_millis(50);
+
+/// Waits for a reader slot before the caller takes the history lock: a callback
+/// that tries that lock only once would lose its record to a waiting reader.
+/// `None` leaves any problem other than busy slots to the capture itself, since
+/// converting an earlier checkpoint can still prepare the slots.
+pub(in crate::review) fn wait_for_reader(store: &Store) -> Result<Option<File>, Error> {
+    retry_reader(store, || thread::sleep(READER_WAIT))
+}
+
+fn retry_reader(store: &Store, mut wait: impl FnMut()) -> Result<Option<File>, Error> {
+    for attempt in 1..=READER_ATTEMPTS {
+        match reader(store) {
+            Err(Error::Locked) if attempt < READER_ATTEMPTS => {
+                crate::diagnostics::trace::count("history.reader_waits", 1);
+                wait();
+            }
+            Err(Error::Locked) => break,
+            slot => return Ok(slot.ok()),
         }
     }
     Err(Error::Locked)
@@ -252,6 +286,51 @@ mod tests {
     }
 
     #[test]
+    fn a_read_waits_for_a_slot_without_taking_the_history_lock() {
+        let (root, _) = crate::review::tests::enrolled();
+        let store = Store::open(root.path()).unwrap();
+        prepare_readers(&store).unwrap();
+        let mut held = hold_readers(&store, 0);
+        // A writer holds the lock throughout, so the wait cannot depend on it.
+        let writer = super::super::lock_optional(&store).unwrap();
+        let mut waits = 0;
+        let slot = retry_reader(&store, || {
+            waits += 1;
+            if waits == 3 {
+                held.pop();
+            }
+        })
+        .unwrap();
+        assert_eq!(waits, 3);
+        drop(writer);
+        // The capture uses that slot; no other one is free.
+        let state = store.read_checkpoint().unwrap();
+        assert!(super::super::capture_with(&store, &state, slot).is_ok());
+    }
+
+    #[test]
+    fn a_read_gives_up_as_busy_when_no_slot_comes_free() {
+        let (root, _) = crate::review::tests::enrolled();
+        let store = Store::open(root.path()).unwrap();
+        prepare_readers(&store).unwrap();
+        let _held = hold_readers(&store, 0);
+        let mut waits = 0;
+        assert!(matches!(
+            retry_reader(&store, || waits += 1),
+            Err(Error::Locked)
+        ));
+        assert_eq!(waits, READER_ATTEMPTS - 1);
+        // Busy is not damage: the read is refused and the records are kept.
+        let mut state = store.read_checkpoint().unwrap();
+        let view = super::super::capture(&store, &state);
+        assert!(matches!(
+            super::super::finish(view, &mut state),
+            Err(Error::Locked)
+        ));
+        assert!(super::super::recorded_failure(&store.directory, &state).is_none());
+    }
+
+    #[test]
     fn history_admission_counts_retired_generations_temporaries_and_corruption() {
         let (root, _) = crate::review::tests::enrolled();
         let store = Store::open(root.path()).unwrap();
@@ -323,7 +402,7 @@ mod tests {
         assert!(reader(&store).is_err());
         assert!(admit(&store, &state, 1).is_err());
         super::super::mark_failure(&store, &state);
-        let marker = super::super::error_path(&store, &state).unwrap();
+        let marker = super::super::error_path(&store.directory, &state).unwrap();
         assert_eq!(fs::metadata(marker).unwrap().len(), 0);
         assert_eq!(fs::metadata(&path).unwrap().len(), STORE_LIMIT as u64);
         fs::remove_file(&path).unwrap();

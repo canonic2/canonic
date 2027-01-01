@@ -599,11 +599,16 @@ shield history list
 shield history list --denied
 shield history list --approved --agent claude
 shield history list --denied --session-id SESSION_ID
+shield history list --decision ask
 shield history show ENTRY
 ```
 
 `--session-id` selects one agent conversation by the session ID its host
-reported, such as the ID in a Shield hook message.
+reported, such as the ID in a Shield hook message. `--decision` selects what the
+policy decided, `allow`, `ask` or `deny`, whatever happened afterwards. Use
+`--decision ask` to find every request that asked, including those nobody
+approved and those the agent had to rewrite. Filters combine: an entry must
+match all of them.
 
 Agents use the `history_list` and `history_show` MCP tools. `history_list`
 accepts the same filters, with `session_id` for one conversation, and returns
@@ -624,6 +629,24 @@ and `details` and observation-page routes retain it. Repeat the same project and
 cursor continuation. The connection retains its policy and approval target.
 For a target outside the connection's project, connect Shield in that target
 project instead; the selector does not widen the connection's filesystem scope.
+A `project_not_found` error names a selected folder that doesn't exist. Check
+where the worktree is, then retry with its current path.
+
+If history is still busy after a short wait, the command or tool call fails and
+can be retried. The saved entries are unaffected.
+
+When Shield knows that history is incomplete, the list adds an
+`integrity_warning`:
+
+| `reason` | What it means |
+| --- | --- |
+| `records_not_saved` | Some records could not be saved. The list still shows the others. `status` and `doctor` report this warning too |
+| `interrupted_write` | The last write did not finish, so its record is missing |
+| `unreadable_history` | The saved history is damaged, so the list shows no entries |
+
+`affected` gives the interval, where `null` or `unknown` means that Shield can't
+tell. `affected.from` is when the first failure happened. While history is
+incomplete, a period without entries doesn't prove that nothing was asked.
 
 Entries combine request decisions, operator decisions, and reported completion.
 The denied filter includes requests that Shield blocked during handoff, even

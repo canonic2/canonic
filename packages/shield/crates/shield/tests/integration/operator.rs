@@ -10,6 +10,25 @@ use serde_json::json;
 use std::fmt::Write;
 
 #[test]
+fn history_of_a_missing_project_names_the_folder() {
+    let root = TempDir::new().unwrap();
+    let missing = root.path().join("removed-worktree");
+    let output = cargo_bin_cmd!("shield")
+        .args(["--json", "--no-debug-log", "history", "list", "--project"])
+        .arg(&missing)
+        .env("HOME", root.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["error"]["code"], "project-not-found", "{result}");
+    let message = result["error"]["message"].as_str().unwrap();
+    assert!(message.contains(missing.to_str().unwrap()), "{message}");
+    assert!(message.contains("does not exist"), "{message}");
+    assert!(!missing.exists());
+}
+
+#[test]
 fn pack_updates_launch_preference_rejects_unknown_modes_without_starting_work() {
     let root = TempDir::new().unwrap();
     for mode in ["off", "cached"] {

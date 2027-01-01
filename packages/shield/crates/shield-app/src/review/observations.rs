@@ -407,6 +407,9 @@ pub(crate) struct AskedRequests {
     pub(crate) oldest_scanned_at: Option<String>,
     /// Asks before the latest policy change with no modeled command to recheck.
     pub(crate) skipped_previous_policy: usize,
+    /// What the journal is known to have lost. A complete scan covers every
+    /// saved record and cannot show one that was never saved.
+    pub(crate) warning: Option<Value>,
 }
 
 pub(crate) struct ReviewCommand<'a> {
@@ -471,13 +474,19 @@ fn has_modeled_command(explanation: &Value) -> bool {
 /// them to that agent session. Retain modeled decisions from earlier policy
 /// for rechecking, without counting them as current recurrence. The scan
 /// covers the whole retained window, since other sessions' newer records can
-/// precede a selected session's.
-pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> AskedRequests {
+/// precede a selected session's. Busy history is refused with
+/// [`Error::Locked`], so a caller never mistakes it for no requests.
+pub(crate) fn asked_requests(
+    root: &Path,
+    session: Option<&str>,
+    cap: usize,
+) -> Result<AskedRequests, Error> {
     let mut found: Vec<(Value, AskedRequest)> = Vec::new();
     let store = Store::open(root).and_then(|store| Ok((store.read_checkpoint()?, store)));
     let (state, store) = match store {
         Ok((state, store)) if state.settings.history_enabled => (state, store),
-        _ => return AskedRequests::default(),
+        Err(Error::Locked) => return Err(Error::Locked),
+        _ => return Ok(AskedRequests::default()),
     };
     let mut capped = false;
     let mut previous_policy = false;
@@ -563,15 +572,33 @@ pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> 
         }
         ControlFlow::Continue(())
     });
+    let (scan, available) = scan_outcome(scanned)?;
     for (_, request) in &mut found {
         request.finish();
     }
-    AskedRequests {
+    Ok(AskedRequests {
         requests: found.into_iter().map(|(_, request)| request).collect(),
-        complete: scanned.as_ref().is_ok_and(|complete| *complete) && !capped,
-        available: scanned.is_ok(),
+        complete: scan.complete && !capped,
+        available,
         oldest_scanned_at,
         skipped_previous_policy,
+        warning: scan.warning,
+    })
+}
+
+/// A scan and whether history could be read. Only busy history is an error:
+/// what a scan of damaged history read first is still evidence.
+fn scan_outcome(scanned: Result<history::Scan, Error>) -> Result<(history::Scan, bool), Error> {
+    match scanned {
+        Ok(scan) => Ok((scan, true)),
+        Err(Error::Locked) => Err(Error::Locked),
+        Err(_) => Ok((
+            history::Scan {
+                complete: false,
+                warning: Some(history::unreadable()),
+            },
+            false,
+        )),
     }
 }
 
