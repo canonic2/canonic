@@ -58,4 +58,12 @@ test('manifest CLI signs from one document, hides failed output and verifies off
     fs.writeFileSync(op, '#!/bin/sh\necho called > unexpected\nexit 1\n');
     assert.equal(run('verify').status, 0);
     assert.equal(fs.existsSync(path.join(dir, 'unexpected')), false);
+
+    // Without CANONIC_RELEASE_ML_DSA_PUBLIC_KEY, verify falls back to the committed release key.
+    const defaultVerify = spawnSync(process.execPath, [
+      path.join(import.meta.dirname, 'manifest.mjs'), 'verify',
+      'acme', '1.2.3', 'linux', 'artifact.zip', createHash('sha256').update('sample').digest('hex'),
+    ], { cwd: dir, env: { PATH: dir }, encoding: 'utf8' });
+    assert.notEqual(defaultVerify.status, 0);
+    assert.match(defaultVerify.stderr, /Invalid ML-DSA-65 release signature/);
   });

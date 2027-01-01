@@ -43,9 +43,12 @@ Commands:
       for a fix that a rerun of the saved run cannot pick up.
   install PACKAGE --candidate VERSION [--prefix DIR] [--with NAME]
       Install this host's target from that candidate into DIR/bin, default
-      ~/.local/bin, after checking its signature against the trusted keys in
-      the environment or .env. --with adds one of the product's optional
-      executables (repeatable); those already installed there are updated.
+      ~/.local/bin, after checking its ML-DSA-65 signature against
+      tools/release/software-release-ml-dsa-65.pub.pem (and requiring
+      CANONIC_RELEASE_ML_DSA_PUBLIC_KEY to match when set) plus platform
+      trusted keys from the environment or .env. --with adds one of the
+      product's optional executables (repeatable); those already installed
+      there are updated.
   publish PACKAGE VERSION
       Publish that same candidate: dispatch the release workflow with its
       run as candidate_run and wait for the GitHub release.

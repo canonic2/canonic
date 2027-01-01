@@ -23,7 +23,7 @@ export async function verifyProvenance(archive, { product, run, github }) {
     throw new Error(`${path.basename(archive)} was not built by ${product.workflow} run ${run}.`);
   }
   const folder = path.dirname(archive);
-  // The maintainer adds this signature after the download.
+  // The signing job adds this signature after the files are attested.
   const files = fs.readdirSync(folder).filter(file => file !== `${path.basename(archive)}.ml-dsa-65.sig`);
   const digests = await Promise.all(files.map(file => digest(path.join(folder, file))));
   const uncovered = attested.map(({ subjects }) => files.filter((file, index) =>

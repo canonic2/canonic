@@ -11,7 +11,7 @@ import { parseEnv } from 'node:util';
 import { SETTINGS, configuredPublisher, verifySigned } from '../../release/windows/signing.mjs';
 import { extractZip, windowsPackageRoot } from '../../release/windows/zip.mjs';
 import { readState, verifyTarget, workDirectory } from './candidate.mjs';
-import { verifyRelease } from './manifest.mjs';
+import { resolveReleaseKey, verifyRelease } from './manifest.mjs';
 import { checkMcpServer } from './mcp.mjs';
 import { afterInstallCommands, hostTarget } from './product.mjs';
 
@@ -127,8 +127,8 @@ export async function installCandidate({
   const folder = path.join(work, 'artifacts', `${product.name}-${target}`);
   const { file: archive, sha256 } = await verifyTarget(folder, { name: product.name, version, target, commit: state.commit });
   const trusted = trust(root, env);
-  if (!trusted.releaseKey) throw new Error('Set CANONIC_RELEASE_ML_DSA_PUBLIC_KEY to the reviewed release public key.');
-  verifyRelease({ product: product.name, version, target, file: archive, sha256 }, trusted.releaseKey);
+  const releaseKey = resolveReleaseKey(root, trusted.releaseKey);
+  verifyRelease({ product: product.name, version, target, file: archive, sha256 }, releaseKey);
   const windows = platform === 'win32';
   const top = windows ? windowsPackageRoot(product.name, version, target) : `${product.name}-${version}-${target}`;
   if (!windows) checkEntries(run('tar', ['-tzf', archive], `Listing ${path.basename(archive)}`), top);

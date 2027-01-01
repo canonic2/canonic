@@ -84,9 +84,9 @@ with its `.sha256` and `candidate.json` in each.
    candidate archives locally.
 3. **Install.** `install PACKAGE --candidate VERSION` installs this host's
    archive from the downloaded candidate into `~/.local/bin`, or into
-   `--prefix DIR`'s `bin`. It verifies the checksum and the candidate record,
-   the ML-DSA-65 signature and the platform signature against your
-   trusted keys. It uses `codesign` against the
+   `--prefix DIR`'s `bin`. It verifies the checksum, candidate record,
+   ML-DSA-65 signature (see [Additional release signatures](#additional-release-signatures)),
+   and platform signature against your trusted keys. It uses `codesign` against the
    Developer ID fingerprint on macOS, `cosign verify-blob` against the public
    key on Linux, Authenticode against `CANONIC_WINDOWS_SIGNING_PUBLISHER_ID`
    on Windows. It checks that the binary reports the version. When the product
@@ -165,12 +165,17 @@ A workflow that calls a shared release workflow passes the key on with
 
 ### Additional release signatures
 
-Use Node 24.6 or newer with ML-DSA-65. Set `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY`
-to the path of an independently reviewed public SPKI PEM. The signing
-workflow reads `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_PEM` from the protected
-`github-release` environment. That secret must match the committed public key;
-candidate signing fails closed when it is absent or does not match. Keep
-release signing separate from registry signing.
+Use Node 24.6 or newer with ML-DSA-65. Candidate installation verifies the
+ML-DSA-65 signature against the committed
+`tools/release/software-release-ml-dsa-65.pub.pem` by default. For an optional
+stricter check against a separately held key, set
+`CANONIC_RELEASE_ML_DSA_PUBLIC_KEY` in the environment or `.env` to the path
+of an independently reviewed public SPKI PEM; `install` requires that key to
+be readable and match the committed key, refusing the install otherwise. The
+signing workflow reads `CANONIC_RELEASE_ML_DSA_PRIVATE_KEY_PEM` from the
+protected `github-release` environment. That secret must match the committed
+public key; candidate signing fails closed when it is absent or does not match.
+Keep release signing separate from registry signing.
 
 `manifest.mjs sign-candidate PRODUCT VERSION TARGET FOLDER` is used by CI/CD
 after platform signing and notarization. It checks the candidate record and
@@ -184,15 +189,16 @@ target, file basename and lowercase SHA-256.
 available for locally built archives used in local testing. Do not use it on
 archives downloaded from a CI/CD candidate.
 
-Hub, Shield and Testrun public installers retrieve detached signatures from
-the matching GitHub release assets. Workbench signatures remain hosted by the
-Canonic website. All installers embed the reviewed public key and verify
-downloads with OpenSSL 3.5+ or Node.js 24.6+. An independently supplied
+Hub, Shield, Testrun and Workbench public installers retrieve detached
+signatures from the matching GitHub release assets (Workbench falls back to
+the Canonic website for older releases published before CI-signed assets).
+All installers embed the reviewed public key and verify downloads with
+OpenSSL 3.5+ or Node.js 24.6+. An independently supplied
 `CANONIC_RELEASE_ML_DSA_PUBLIC_KEY` must also match. Enforce freshness
 separately from the signature on a specific version.
 
-`install` reads the release key and these platform settings from the
-environment or the repository's `.env` file.
+`install` reads the optional release key check and these platform settings
+from the environment or the repository's `.env` file.
 
 - `CANONIC_MACOS_SIGNING_FINGERPRINT`: the SHA-1 fingerprint (40 hex digits)
   of the Developer ID Application certificate.
