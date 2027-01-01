@@ -927,6 +927,8 @@ pub(super) struct Facts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) arguments_known: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) filesystem_known: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) namespace: Option<&'static str>,
 }
 impl Facts {
@@ -936,6 +938,7 @@ impl Facts {
             unresolved_cd: None,
             environment_known: None,
             arguments_known: None,
+            filesystem_known: None,
             namespace: None,
         }
     }
@@ -949,6 +952,13 @@ impl Facts {
     }
     pub(super) fn arguments(mut self, known: bool) -> Self {
         self.arguments_known = Some(known);
+        self
+    }
+    /// Omitted when known; an absent field means no prior mutation was observed.
+    pub(super) fn filesystem(mut self, known: bool) -> Self {
+        if !known {
+            self.filesystem_known = Some(false);
+        }
         self
     }
     pub(super) fn namespace(mut self, namespace: &'static str) -> Self {

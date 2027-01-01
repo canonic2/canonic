@@ -18,10 +18,39 @@ pub(crate) fn git_scope_check(root: &Path, cwd: &Path, arguments: &[String]) -> 
         project_reads: None,
         wildcards_expanded: false,
     };
-    match output_protection(&request, root, cwd, true, guard).0 {
+    match output_protection(&request, root, cwd, guard).0 {
         Protection::None => "clear_at_preparation",
         Protection::Undetermined => "one_time_approval_required",
         _ => "protected_access_refused",
+    }
+}
+
+/// Per-operation shell state observed before this operation runs.
+#[derive(Clone, Copy)]
+pub(super) struct OperationContext {
+    pub(super) cwd_known: bool,
+    pub(super) filesystem_known: bool,
+}
+
+impl OperationContext {
+    pub(super) const KNOWN: Self = Self::cwd(true);
+
+    pub(super) const fn cwd(cwd_known: bool) -> Self {
+        Self {
+            cwd_known,
+            filesystem_known: true,
+        }
+    }
+
+    fn overlaid(self, value: &Value) -> Self {
+        Self {
+            cwd_known: value["context"]["cwd_known"]
+                .as_bool()
+                .unwrap_or(self.cwd_known),
+            filesystem_known: value["context"]["filesystem_known"]
+                .as_bool()
+                .unwrap_or(self.filesystem_known),
+        }
     }
 }
 
@@ -390,7 +419,15 @@ pub(super) fn inspected(
             .is_some_and(|coverage| coverage != "partial"),
         ..guard
     };
-    let finding = inspect_recorded(value, root, cwd, true, guard, access, &mut restorations);
+    let finding = inspect_recorded(
+        value,
+        root,
+        cwd,
+        OperationContext::KNOWN,
+        guard,
+        access,
+        &mut restorations,
+    );
     Inspection {
         finding,
         restorations,
@@ -446,18 +483,12 @@ fn access(request: &Value, gate_context: Option<(&Path, &Path)>) -> Access {
 /// What a command prints beyond the paths it names: a Git invocation's
 /// revision paths, patches and searches. Directory searches do not inspect
 /// descendants for protected files; explicitly named auxiliary reads still do.
-fn output_protection(
-    request: &Value,
-    root: &Path,
-    cwd: &Path,
-    cwd_known: bool,
-    guard: Guard<'_>,
-) -> Finding {
+fn output_protection(request: &Value, root: &Path, cwd: &Path, guard: Guard<'_>) -> Finding {
     output_recorded(
         request,
         root,
         cwd,
-        cwd_known,
+        OperationContext::KNOWN,
         guard,
         &mut Restorations::default(),
         false,
@@ -468,7 +499,7 @@ fn output_recorded(
     request: &Value,
     root: &Path,
     cwd: &Path,
-    cwd_known: bool,
+    context: OperationContext,
     guard: Guard<'_>,
     restorations: &mut Restorations,
     piped: bool,
@@ -488,18 +519,18 @@ fn output_recorded(
         .unwrap_or(executable);
     match leaf {
         "git" => {
-            let result = git::inspected(&arguments, root, cwd, cwd_known, guard);
+            let result = git::inspected(&arguments, root, cwd, context, guard);
             restorations.merge(result.restorations);
             result.finding
         }
         _ if native_name(leaf.as_ref(), "gate".as_ref())
             || native_name(leaf.as_ref(), "gate.exe".as_ref()) =>
         {
-            let staging = gate::force_staging(&arguments, root, cwd, cwd_known, guard);
+            let staging = gate::force_staging(&arguments, root, cwd, context.cwd_known, guard);
             if staging.0 == Protection::None
                 && crate::location::gate::matches_executable(executable)
             {
-                gate::named_paths(&arguments, root, cwd, cwd_known, guard)
+                gate::named_paths(&arguments, root, cwd, context.cwd_known, guard)
             } else {
                 staging
             }
@@ -1244,7 +1275,7 @@ fn inspect(
         value,
         root,
         cwd,
-        cwd_known,
+        OperationContext::cwd(cwd_known),
         guard,
         access,
         &mut Restorations::default(),
@@ -1255,7 +1286,7 @@ fn inspect_recorded(
     value: &Value,
     root: &Path,
     cwd: &Path,
-    cwd_known: bool,
+    context: OperationContext,
     guard: Guard<'_>,
     access: Access,
     restorations: &mut Restorations,
@@ -1266,32 +1297,47 @@ fn inspect_recorded(
                 .get("cwd")
                 .and_then(Value::as_str)
                 .map_or(cwd, Path::new);
-            let cwd_known = value["context"]["cwd_known"].as_bool().unwrap_or(cwd_known);
+            let context = context.overlaid(value);
             if fields
                 .keys()
                 .all(|key| ["executable", "arguments", "cwd", "project"].contains(&key.as_str()))
-                && let Some(finding) = touch_request(value, cwd, cwd_known, guard)
-                    .or_else(|| shell_syntax_check_request(value, cwd, cwd_known, guard))
+                && let Some(finding) = touch_request(value, cwd, context.cwd_known, guard)
+                    .or_else(|| shell_syntax_check_request(value, cwd, context.cwd_known, guard))
             {
                 return finding;
             }
-            if let Some(level) = unchecked(value, root, cwd, cwd_known, guard) {
+            if let Some(level) = unchecked(value, root, cwd, context.cwd_known, guard) {
                 return (level, None);
             }
-            let access = inspected_access(value, access, cwd_known.then_some((root, cwd)), guard);
-            let named = named_files(&value["request"], cwd, guard);
-            let output = output_recorded(
-                &value["request"],
-                root,
-                cwd,
-                cwd_known,
+            let access = inspected_access(
+                value,
+                access,
+                context.cwd_known.then_some((root, cwd)),
                 guard,
-                restorations,
-                value["stdin"] == "pipe",
             );
+            // A shell report's top-level `request` duplicates `operations[0]`
+            // without its `context`; inspect the recorded operation instead.
+            let has_operations = fields
+                .get("operations")
+                .and_then(Value::as_array)
+                .is_some_and(|operations| !operations.is_empty());
+            let (named, output) = if has_operations {
+                ((Protection::None, None), (Protection::None, None))
+            } else {
+                (
+                    named_files(&value["request"], cwd, guard),
+                    output_recorded(
+                        &value["request"],
+                        root,
+                        cwd,
+                        context,
+                        guard,
+                        restorations,
+                        value["stdin"] == "pipe",
+                    ),
+                )
+            };
             let assignments = checked_environment_paths(value, cwd, guard);
-            // The launched executable is checked as a write even when the
-            // operation only prints, restores or lists names.
             let executable_writes =
                 matches!(access, Access::Output | Access::Restore | Access::Listing);
             let has_literal = fields.get("literal").and_then(Value::as_str).is_some();
@@ -1300,51 +1346,20 @@ fn inspect_recorded(
                     fields
                         .iter()
                         .filter(|(key, _)| {
-                            !([
-                                "evaluation",
-                                "source",
-                                "source_units",
-                                "project",
-                                "cwd",
-                                "cwd_success",
-                                "cwd_failure",
-                                "logical_cwd_success",
-                                "context",
-                                "stdin",
-                            ]
-                            .contains(&key.as_str())
-                                || (has_literal && matches!(key.as_str(), "raw" | "fragments")))
+                            !skipped_recorded_field(key, has_literal, has_operations)
                         })
                         .map(|(key, v)| {
-                            if key == "words"
-                                && let Some(words) = v.as_array()
-                                && let Some(finding) =
-                                    recorded_words_finding(words, cwd, cwd_known, guard)
-                            {
-                                return finding;
-                            }
-                            if executable_writes
-                                && key == "words"
-                                && let Some(words) = v.as_array()
-                            {
-                                return strictest(words.iter().enumerate().map(|(index, word)| {
-                                    inspect_recorded(
-                                        word,
-                                        root,
-                                        cwd,
-                                        cwd_known,
-                                        guard,
-                                        if index == 0 { Access::Write } else { access },
-                                        restorations,
-                                    )
-                                }));
-                            }
-                            let access = if executable_writes && key == "executable" {
-                                Access::Write
-                            } else {
-                                access
-                            };
-                            inspect_recorded(v, root, cwd, cwd_known, guard, access, restorations)
+                            inspect_recorded_field(
+                                key,
+                                v,
+                                root,
+                                cwd,
+                                context,
+                                guard,
+                                access,
+                                executable_writes,
+                                restorations,
+                            )
                         }),
                 ),
             )
@@ -1352,11 +1367,73 @@ fn inspect_recorded(
         Value::Array(values) => strictest(
             values
                 .iter()
-                .map(|v| inspect_recorded(v, root, cwd, cwd_known, guard, access, restorations)),
+                .map(|v| inspect_recorded(v, root, cwd, context, guard, access, restorations)),
         ),
         Value::String(s) => inspect_path(s, cwd, guard, access),
         _ => (Protection::None, None),
     }
+}
+
+fn skipped_recorded_field(key: &str, has_literal: bool, has_operations: bool) -> bool {
+    matches!(
+        key,
+        "evaluation"
+            | "source"
+            | "source_units"
+            | "project"
+            | "cwd"
+            | "cwd_success"
+            | "cwd_failure"
+            | "logical_cwd_success"
+            | "context"
+            | "stdin"
+    ) || (has_literal && matches!(key, "raw" | "fragments"))
+        || (has_operations && key == "request")
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recursing recorded fields with the caller's inspection context"
+)]
+fn inspect_recorded_field(
+    key: &str,
+    value: &Value,
+    root: &Path,
+    cwd: &Path,
+    context: OperationContext,
+    guard: Guard<'_>,
+    access: Access,
+    executable_writes: bool,
+    restorations: &mut Restorations,
+) -> Finding {
+    if key == "words"
+        && let Some(words) = value.as_array()
+        && let Some(finding) = recorded_words_finding(words, cwd, context.cwd_known, guard)
+    {
+        return finding;
+    }
+    if executable_writes
+        && key == "words"
+        && let Some(words) = value.as_array()
+    {
+        return strictest(words.iter().enumerate().map(|(index, word)| {
+            inspect_recorded(
+                word,
+                root,
+                cwd,
+                context,
+                guard,
+                if index == 0 { Access::Write } else { access },
+                restorations,
+            )
+        }));
+    }
+    let access = if executable_writes && key == "executable" {
+        Access::Write
+    } else {
+        access
+    };
+    inspect_recorded(value, root, cwd, context, guard, access, restorations)
 }
 
 fn recorded_words_finding(

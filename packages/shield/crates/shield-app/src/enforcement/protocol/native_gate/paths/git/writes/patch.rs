@@ -25,6 +25,7 @@ impl Patch {
         };
         (operation["coverage"] == "literal-argv"
             && operation["context"]["cwd_known"] == true
+            && operation["context"]["filesystem_known"] != false
             && shell["request"]["executable"] == "git")
             .then(|| Self {
                 reports: OnceCell::new(),

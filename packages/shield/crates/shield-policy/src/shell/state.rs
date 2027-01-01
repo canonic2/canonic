@@ -111,6 +111,10 @@ pub(super) struct State {
     pub(super) edits_only: bool,
     /// What first made `filesystem_unknown` true here.
     pub(super) file_change_cause: Option<crate::location::FileChangeCause>,
+    /// An external program ran (or may run concurrently) with a modified
+    /// environment, which can redirect lookup, dynamic loading or tool config
+    /// without marking ordinary wildcard/cd evidence unknown.
+    pub(super) env_program_ran: bool,
     pub(super) environment_unknown: bool,
     pub(super) functions: BTreeMap<String, Vec<FunctionBinding>>,
     pub(super) defined_functions: BTreeSet<String>,
@@ -396,12 +400,18 @@ pub(super) fn taint(node: &Node, state: &mut State) {
     if may_change_files(node, state) {
         state.filesystem_mutation_by(changing_command(node));
     }
+    state.env_program_ran |= may_run_env_program(node, state);
     bindings_effect(node, state);
 }
 
 /// [`changes_files`] judges commands by name, which a function can shadow.
 pub(super) fn may_change_files(node: &Node, state: &State) -> bool {
     !state.functions.is_empty() || changes_files(node)
+}
+
+/// Whether `node` may run an external program with a modified environment.
+pub(super) fn may_run_env_program(node: &Node, state: &State) -> bool {
+    runs_env_program(node, state.environment_unknown)
 }
 
 /// The literal name of the first pipeline stage in `node` that may change files.
@@ -467,68 +477,153 @@ pub(super) fn only_reads(node: &Node, state: &State) -> bool {
     reads && !state.environment_unknown && !may_change_files(node, state)
 }
 
+fn variable_reaches_programs(name: &str) -> bool {
+    name.bytes().any(|byte| byte.is_ascii_uppercase())
+        || bindings::shell_setting(name)
+        || bindings::dynamic_variable(name)
+}
+
+/// Whether `node` can modify variables that reach later child commands in the
+/// same shell scope.
+fn sets_environment(node: &Node) -> bool {
+    match node {
+        Node::Command { words, .. } => {
+            let prefix = words
+                .iter()
+                .take_while(|word| assignment(&word.raw))
+                .count();
+            if prefix == words.len() {
+                return words.iter().any(|word| {
+                    word.raw.split_once('=').is_some_and(|(name, _)| {
+                        variable_reaches_programs(name.strip_suffix('+').unwrap_or(name))
+                    })
+                });
+            }
+            words[prefix].literal.as_deref().is_none_or(|name| {
+                matches!(
+                    name,
+                    "export" | "unset" | "set" | "declare" | "typeset" | "local" | "source" | "."
+                ) || (name == "printf"
+                    && words[prefix + 1..].iter().any(|word| {
+                        word.literal
+                            .as_deref()
+                            .is_none_or(|arg| arg.starts_with("-v"))
+                    }))
+            })
+        }
+        Node::Sequence { children } => children.iter().any(sets_environment),
+        Node::Binary {
+            operator,
+            left,
+            right,
+        } => {
+            !matches!(operator.as_str(), "|" | "|&")
+                && (sets_environment(left) || sets_environment(right))
+        }
+        Node::Group { subshell, body } => !subshell && sets_environment(body),
+        Node::Decorated { body, .. } | Node::Redirected { body, .. } => sets_environment(body),
+        Node::For { variable, body, .. } => {
+            variable_reaches_programs(variable) || sets_environment(body)
+        }
+        Node::Conditional { condition, yes, no } => {
+            sets_environment(condition)
+                || sets_environment(yes)
+                || no.as_deref().is_some_and(sets_environment)
+        }
+        Node::Loop {
+            condition, body, ..
+        } => sets_environment(condition) || sets_environment(body),
+        Node::Case { arms, .. } => arms.iter().any(|arm| sets_environment(&arm.body)),
+        Node::ArithmeticLoop { .. } | Node::Opaque { .. } | Node::Expression { .. } => true,
+        Node::Background { .. } | Node::Function { .. } => false,
+    }
+}
+
+/// Whether `node` may launch an external program under a changed environment.
+fn runs_env_program(node: &Node, env_changed: bool) -> bool {
+    match node {
+        Node::Command { words, .. } => {
+            let launched = &words[words
+                .iter()
+                .take_while(|word| assignment(&word.raw))
+                .count()..];
+            let env = env_changed || launched.len() < words.len();
+            env && launched.first().is_some_and(|word| {
+                word.literal.as_deref().is_none_or(|name| {
+                    !matches!(
+                        name,
+                        ":" | "true" | "false" | "pwd" | "echo" | "printf" | "cd"
+                    )
+                })
+            })
+        }
+        Node::Redirected { body, .. }
+        | Node::Group { body, .. }
+        | Node::Background { body }
+        | Node::Decorated { body, .. } => runs_env_program(body, env_changed),
+        Node::Sequence { children } => {
+            let mut env = env_changed;
+            for child in children {
+                if runs_env_program(child, env) {
+                    return true;
+                }
+                env |= sets_environment(child);
+            }
+            false
+        }
+        Node::Binary {
+            operator,
+            left,
+            right,
+        } => {
+            let right_env =
+                env_changed || (!matches!(operator.as_str(), "|" | "|&") && sets_environment(left));
+            runs_env_program(left, env_changed) || runs_env_program(right, right_env)
+        }
+        Node::Loop {
+            condition, body, ..
+        } => {
+            let loop_env = env_changed || sets_environment(condition) || sets_environment(body);
+            runs_env_program(condition, loop_env) || runs_env_program(body, loop_env)
+        }
+        Node::For { variable, body, .. } => {
+            let loop_env =
+                env_changed || variable_reaches_programs(variable) || sets_environment(body);
+            runs_env_program(body, loop_env)
+        }
+        Node::ArithmeticLoop { body, .. } => runs_env_program(body, true),
+        Node::Conditional { condition, yes, no } => {
+            let body_env = env_changed || sets_environment(condition);
+            runs_env_program(condition, env_changed)
+                || runs_env_program(yes, body_env)
+                || no
+                    .as_deref()
+                    .is_some_and(|no| runs_env_program(no, body_env))
+        }
+        Node::Case { arms, .. } => {
+            let mut env = env_changed;
+            for arm in arms {
+                if runs_env_program(&arm.body, env) {
+                    return true;
+                }
+                env |= sets_environment(&arm.body);
+            }
+            false
+        }
+        Node::Opaque { .. } | Node::Function { .. } => env_changed,
+        Node::Expression { .. } => false,
+    }
+}
+
 /// Whether running `node` may create, link, rename or remove a file. Unknown
 /// commands and unresolved words count as changes.
 fn changes_files(node: &Node) -> bool {
-    let runs_commands =
-        |words: &[super::structure::Word]| words.iter().any(|word| !word.substitutions.is_empty());
-    // An output, or a substitution in a target or heredoc, which runs a command.
-    let redirections_change = |redirections: &[super::structure::Redirection]| {
-        redirections.iter().any(|redirect| {
-            (redirect.operator != "<" && super::inert_redirection(redirect).is_none())
-                || !redirect.target.substitutions.is_empty()
-                || redirect
-                    .heredoc
-                    .as_ref()
-                    .is_some_and(|body| body.expand && body.source.contains(['$', '`']))
-        })
-    };
     match node {
         Node::Command {
             words,
             redirections,
             ..
-        } => {
-            let launched = &words[words
-                .iter()
-                .take_while(|word| assignment(&word.raw))
-                .count()..];
-            let assigned = launched.len() < words.len();
-            // A wildcard names files, not options, unless a match can start with `-`.
-            let operand = |word: &super::structure::Word| {
-                word.literal.clone().or_else(|| {
-                    super::glob::pattern(word)
-                        .filter(|pattern| !pattern.starts_with(['*', '?', '[', '-']))
-                        .map(str::to_owned)
-                })
-            };
-            // No operand makes these write, so `--include=*.rs` needs no match.
-            let only_reads = launched
-                .first()
-                .and_then(|word| word.literal.as_deref())
-                .is_some_and(|name| {
-                    matches!(name, ":" | "true" | "false" | "pwd" | "echo")
-                        || crate::location::inspects_only(name, None)
-                });
-            redirections_change(redirections)
-                || runs_commands(words)
-                || !only_reads
-                    && launched
-                        .iter()
-                        .map(operand)
-                        .collect::<Option<Vec<_>>>()
-                        .is_none_or(|words| {
-                            let shell_syntax = !assigned
-                                && !words.is_empty()
-                                && crate::location::shell_check_file(
-                                    &words[0],
-                                    &words[1..].iter().map(String::as_str).collect::<Vec<_>>(),
-                                )
-                                .is_some();
-                            !words.is_empty()
-                                && super::filesystem_may_change(&words, shell_syntax, assigned)
-                        })
-        }
+        } => command_changes_files(words, redirections),
         Node::Redirected { body, redirections } => {
             redirections_change(redirections) || changes_files(body)
         }
@@ -560,6 +655,67 @@ fn changes_files(node: &Node) -> bool {
         Node::Opaque { .. } | Node::Function { .. } => true,
         Node::Expression { words, .. } => runs_commands(words),
     }
+}
+
+fn runs_commands(words: &[super::structure::Word]) -> bool {
+    words.iter().any(|word| !word.substitutions.is_empty())
+}
+
+/// An output, or a substitution in a target or heredoc, which runs a command.
+fn redirections_change(redirections: &[super::structure::Redirection]) -> bool {
+    redirections.iter().any(|redirect| {
+        (redirect.operator != "<" && super::inert_redirection(redirect).is_none())
+            || !redirect.target.substitutions.is_empty()
+            || redirect
+                .heredoc
+                .as_ref()
+                .is_some_and(|body| body.expand && body.source.contains(['$', '`']))
+    })
+}
+
+fn command_changes_files(
+    words: &[super::structure::Word],
+    redirections: &[super::structure::Redirection],
+) -> bool {
+    let launched = &words[words
+        .iter()
+        .take_while(|word| assignment(&word.raw))
+        .count()..];
+    let assigned = launched.len() < words.len();
+    // A wildcard names files, not options, unless a match can start with `-`.
+    let operand = |word: &super::structure::Word| {
+        word.literal.clone().or_else(|| {
+            super::glob::pattern(word)
+                .filter(|pattern| !pattern.starts_with(['*', '?', '[', '-']))
+                .map(str::to_owned)
+        })
+    };
+    // No operand makes these write, so `--include=*.rs` needs no match.
+    let only_reads = launched
+        .first()
+        .and_then(|word| word.literal.as_deref())
+        .is_some_and(|name| {
+            matches!(name, ":" | "true" | "false" | "pwd" | "echo")
+                || crate::location::inspects_only(name, None)
+        });
+    redirections_change(redirections)
+        || runs_commands(words)
+        || !only_reads
+            && launched
+                .iter()
+                .map(operand)
+                .collect::<Option<Vec<_>>>()
+                .is_none_or(|words| {
+                    let shell_syntax = !assigned
+                        && !words.is_empty()
+                        && crate::location::shell_check_file(
+                            &words[0],
+                            &words[1..].iter().map(String::as_str).collect::<Vec<_>>(),
+                        )
+                        .is_some();
+                    !words.is_empty()
+                        && super::filesystem_may_change(&words, shell_syntax, assigned)
+                })
 }
 
 fn bindings_effect(node: &Node, state: &mut State) {

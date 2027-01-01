@@ -6944,3 +6944,114 @@ fn unsupported_shapes_never_return_a_safe_prefix() {
         assert!(opaque_executable(executable));
     }
 }
+
+fn merge_filesystem_known(
+    dialect: Dialect,
+    source: &str,
+    cwd: &str,
+    evaluator: &Evaluator,
+) -> bool {
+    let report = analyze(source, dialect, cwd, cwd, evaluator).unwrap();
+    let merge = report["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| {
+            op["request"]["executable"] == "git"
+                && op["request"]["arguments"]
+                    .as_array()
+                    .is_some_and(|args| args.first().and_then(Value::as_str) == Some("merge"))
+        })
+        .unwrap_or_else(|| panic!("missing git merge in {source}: {report}"));
+    merge["context"]["filesystem_known"]
+        .as_bool()
+        .unwrap_or(true)
+}
+
+#[test]
+fn operation_context_marks_filesystem_unknown_after_mutating_commands() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    std::fs::create_dir(cwd.join("sub")).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let evaluator = evaluator();
+    for (dialect, source) in [
+        (Dialect::Posix, "git fetch && git merge --ff-only"),
+        (Dialect::Posix, "git fetch; git merge --ff-only"),
+        (Dialect::Posix, "git fetch || git merge --ff-only"),
+        (Dialect::Posix, "git fetch | git merge --ff-only"),
+        (Dialect::Posix, "git merge --ff-only | git fetch"),
+        (Dialect::Posix, "(git fetch) && git merge --ff-only"),
+        (Dialect::Posix, "git fetch & git merge --ff-only"),
+        (Dialect::Posix, "git merge --ff-only & git fetch"),
+        (Dialect::Posix, "sh -c 'git fetch' && git merge --ff-only"),
+        (Dialect::Posix, "git fetch && sh -c 'git merge --ff-only'"),
+        (Dialect::Posix, "env git fetch && git merge --ff-only"),
+        (Dialect::Posix, "git fetch && env git merge --ff-only"),
+        (
+            Dialect::Posix,
+            "find . -exec git fetch ';' && git merge --ff-only",
+        ),
+        (Dialect::Posix, "echo ref > out.txt && git merge --ff-only"),
+        (Dialect::Powershell, "git fetch; git merge --ff-only"),
+        (Dialect::Cmd, "git fetch && git merge --ff-only"),
+        (Dialect::Cmd, "git fetch & git merge --ff-only"),
+    ] {
+        assert!(
+            !merge_filesystem_known(dialect, source, cwd, &evaluator),
+            "{dialect:?} {source}"
+        );
+    }
+    for (dialect, source) in [
+        (Dialect::Posix, "git merge --ff-only"),
+        (Dialect::Posix, "cd sub && git merge --ff-only"),
+        (Dialect::Posix, "git status && git merge --ff-only"),
+        (Dialect::Posix, "git diff --stat && git merge --ff-only"),
+        (Dialect::Posix, "echo ok && git merge --ff-only"),
+        (
+            Dialect::Posix,
+            "for f in sub; do git log -1 -- \"$f\"; done && git merge --ff-only",
+        ),
+        (
+            Dialect::Posix,
+            "git status >/dev/null 2>&1 && git merge --ff-only",
+        ),
+        (Dialect::Posix, "git merge --ff-only && git fetch"),
+        (Dialect::Powershell, "git status; git merge --ff-only"),
+        (Dialect::Cmd, "git status && git merge --ff-only"),
+    ] {
+        assert!(
+            merge_filesystem_known(dialect, source, cwd, &evaluator),
+            "{dialect:?} {source}"
+        );
+    }
+}
+
+#[test]
+fn environment_changes_mark_later_git_filesystem_unknown() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    std::fs::create_dir(cwd.join("sub")).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let evaluator = evaluator();
+    for source in [
+        "GIT_EXTERNAL_DIFF=true git diff && git merge --ff-only",
+        "RIPGREP_CONFIG_PATH=./rg.conf rg needle sub && git merge --ff-only",
+        "PATH=./bin ls && git merge --ff-only",
+        "PATH=./bin node --version && git merge --ff-only",
+        "ZDOTDIR=./evil; zsh -n sub && git merge --ff-only",
+        "PATH=./bin ls $X && git merge --ff-only",
+        "export PATH=./bin; grep -e \"$PAT\" sub && git merge --ff-only",
+        "GIT_EXTERNAL_DIFF=./fetch.sh; git diff | git merge --ff-only",
+        "GIT_EXTERNAL_DIFF=./fetch.sh; git merge --ff-only | git diff",
+        "{ GIT_EXTERNAL_DIFF=./fetch.sh; git diff; } | git merge --ff-only",
+        "for x in 1 2; do git diff; PATH=./bin; done | git merge --ff-only",
+        "PATH=./bin ls | git merge --ff-only",
+        "git merge --ff-only | PATH=./bin ls",
+    ] {
+        assert!(
+            !merge_filesystem_known(Dialect::Posix, source, cwd, &evaluator),
+            "{source}"
+        );
+    }
+}

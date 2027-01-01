@@ -11,14 +11,16 @@
 //! Branch switches, hard resets, merges, rebases, picks, stashes and cleans
 //! move the tree to committed content, which an agent can commit itself.
 //! They follow ordinary policy while a read-only Git query finds that the
-//! tracked policy files stay as they are; when they would change, or the
-//! query cannot tell, the user decides. Under explicit access only Shield's
-//! private state is protected, so policy decides the routine commands whose
-//! result no query predicts, such as a pull.
+//! tracked policy files stay as they are; when they would change, when an
+//! earlier or concurrent command in the same shell request can mutate files or
+//! refs under legacy policy, or when the query cannot tell, the user decides.
+//! Under explicit access only Shield's private state is protected, so policy
+//! decides the routine commands whose result no query predicts, such as a pull,
+//! while queries still run to check private state and sequencer/rebase steps.
 use super::{Access, Invocation, Reach, classify, resolve_existing};
-#[cfg(test)]
-use crate::enforcement::protocol::native_gate::paths::Guard;
 use crate::enforcement::protocol::native_gate::paths::{Finding, Protection};
+#[cfg(test)]
+use crate::enforcement::protocol::native_gate::paths::{Guard, OperationContext};
 use std::path::{Path, PathBuf};
 mod patch;
 pub(in crate::enforcement::protocol::native_gate::paths) use patch::Patch;
@@ -39,7 +41,14 @@ pub(super) fn policy_files(
     cwd_known: bool,
     guard: Guard<'_>,
 ) -> Finding {
-    policy_files_with(arguments, root, cwd, cwd_known, guard, &ask_git)
+    policy_files_with(
+        arguments,
+        root,
+        cwd,
+        OperationContext::cwd(cwd_known),
+        guard,
+        &ask_git,
+    )
 }
 
 /// Answers a query with read-only Git in the target's folder and layout.
@@ -60,7 +69,7 @@ fn policy_files_with(
     arguments: &[&str],
     root: &Path,
     cwd: &Path,
-    cwd_known: bool,
+    context: OperationContext,
     guard: Guard<'_>,
     ask: Ask<'_>,
 ) -> Finding {
@@ -69,7 +78,7 @@ fn policy_files_with(
     };
     inspect_with(
         &invocation,
-        &invocation.reach(root, cwd, cwd_known, guard),
+        &invocation.reach(root, cwd, context, guard),
         ask,
     )
     .finding
@@ -230,10 +239,13 @@ fn stash_all(target: &Target, invocation: &Invocation<'_>, ask: Ask<'_>) -> Opti
                 .filter(|path| path.starts_with(worktree)),
         );
         let staged = Query::Staged { paths };
-        return Some(match ask(target, &staged) {
-            Some(false) => none(),
-            _ => (Protection::UnverifiedStashIndex, None),
-        });
+        return Some(
+            if target.reach.filesystem_known && ask(target, &staged) == Some(false) {
+                none()
+            } else {
+                (Protection::UnverifiedStashIndex, None)
+            },
+        );
     }
     // With no verified selection, `--all` can remove ignored files anywhere.
     Some(target.check([":/"]))
@@ -275,10 +287,13 @@ fn literal_relative(path: &str) -> bool {
 }
 
 /// The plan's answer: ordinary policy when every query finds the protected
-/// files unchanged, else the user decides. Queries run only where Git runs
-/// in a known folder with no settings that could change what it reads. A result
-/// no query predicts is the user's too, except under explicit access, where
-/// policy decides it.
+/// files unchanged, else the user decides. Under legacy policy, queries run
+/// only where Git runs in a known folder with no settings that could change
+/// what it reads and no earlier or concurrent operation in the request that can
+/// mutate files or refs. Under explicit access, queries still run after an
+/// earlier mutation so existing private-state changes, rebase/sequencer `exec`
+/// steps and host Git verification stay guarded. A result no query predicts is
+/// the user's too, except under explicit access, where policy decides it.
 fn settle(plan: Plan, target: &Target, ordinary: bool, ask: Ask<'_>) -> Finding {
     let explicit = target.reach.guard.explicit_access();
     let queries = match plan {
@@ -287,7 +302,7 @@ fn settle(plan: Plan, target: &Target, ordinary: bool, ask: Ask<'_>) -> Finding 
         Plan::Unpredictable | Plan::Asks => return undetermined(),
         Plan::Queries(queries) => queries,
     };
-    if !target.known || !ordinary {
+    if !target.known || !ordinary || (!explicit && !target.reach.filesystem_known) {
         return undetermined();
     }
     for query in &queries {

@@ -2,7 +2,7 @@
 
 use super::{
     Analysis, CandidateEvaluation, Coverage, Data, Decision, Dialect, Error, Gaps, Invocation,
-    LiteralLaunch, Operation, ReportFacts, Request, RootArgv, State, structure::Span,
+    LiteralLaunch, Operation, Request, RootArgv, State, structure::Span,
 };
 use std::path::Path;
 
@@ -30,7 +30,7 @@ impl Analysis<'_> {
         let launch = LiteralLaunch::default();
         let (mut outer, _) = self.contextual_evaluation(&request, state, &launch)?;
         if outer.decision == Decision::Deny {
-            return self.find_operation(span, request, outer, "literal-argv");
+            return self.find_operation(span, request, outer, state, "literal-argv");
         }
         let Some((start, program)) = self.find_exec_shape(span, &request, state) else {
             return self.unvalidated_find_exec(span);
@@ -41,7 +41,8 @@ impl Analysis<'_> {
         };
         let walk_policy = self.contextual_argv(&walk, state, &launch)?;
         let walk_unmatched = walk_policy.fallback_only_ask();
-        let walk_decision = self.find_operation(span, walk, walk_policy, "find-exec-walk")?;
+        let walk_decision =
+            self.find_operation(span, walk, walk_policy, state, "find-exec-walk")?;
         if walk_decision == Decision::Deny {
             return Ok(Decision::Deny);
         }
@@ -72,7 +73,8 @@ impl Analysis<'_> {
                 .evaluator
                 .find_batch_invariant(&child.executable, self.checkpoint)?)
             && !child_policy.fallback_only_ask();
-        let child_decision = self.find_operation(span, child, child_policy, "find-exec-child")?;
+        let child_decision =
+            self.find_operation(span, child, child_policy, state, "find-exec-child")?;
         if child_decision == Decision::Deny {
             return Ok(Decision::Deny);
         }
@@ -83,7 +85,7 @@ impl Analysis<'_> {
         if outer.fallback_only_ask() {
             return self.unvalidated_find_exec(span);
         }
-        let outer_decision = self.find_operation(span, request, outer, "literal-argv")?;
+        let outer_decision = self.find_operation(span, request, outer, state, "literal-argv")?;
         Ok(outer_decision.max(walk_decision).max(child_decision))
     }
 
@@ -99,10 +101,7 @@ impl Analysis<'_> {
             || self.source_unit != 0
             || state.cwd_unknown
             || state.environment_unknown
-            || state.filesystem_unknown
-            || self
-                .working_files
-                .is_some_and(|scope| scope.filesystem_unknown)
+            || !self.filesystem_known(state)
             || !matches!(
                 request.executable.as_str(),
                 "find" | "/usr/bin/find" | "/bin/find"
@@ -144,6 +143,7 @@ impl Analysis<'_> {
         span: Span,
         request: Request,
         evaluation: CandidateEvaluation,
+        state: &State,
         model: &'static str,
     ) -> Result<Decision, Error> {
         let decision = evaluation.decision;
@@ -161,7 +161,7 @@ impl Analysis<'_> {
                         gaps: Gaps::default(),
                         effects: None,
                         evaluation_model: model,
-                        context: ReportFacts::cwd(true).environment(true),
+                        context: self.state_facts(state),
                         policy_request: None,
                         transition: None,
                         stdin: None,
