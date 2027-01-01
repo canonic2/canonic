@@ -173,8 +173,9 @@ A page's [`sizes`](pages-and-scenarios.md#sizes) decide which sizes are
 enabled.
 
 A [layered image page](layered-images.md#see-it-on-the-canvas) is the size of
-its file's canvas. The size switcher is unavailable while one is showing, and
-its artboard has no edges to drag.
+its file's canvas, or of the file's first artboard when it holds several. The
+size switcher is unavailable while one is showing, and its artboard has no
+edges to drag.
 
 ## Zoom and pan
 
