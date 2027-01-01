@@ -61,6 +61,7 @@ pub const CAPABILITIES: &[&str] = &[
     "trust-downloaded-code-v1",
     "argument-path-file-kind-v1",
     "executable-location-v1",
+    rules::EXECUTABLE_LOCATION_V2,
     "environment-unset-or-empty-v1",
     rules::command_environment::CAPABILITY,
     rules::executable_blake3::CAPABILITY,

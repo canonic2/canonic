@@ -661,6 +661,19 @@ struct Target {
     follow: bool,
 }
 
+/// The program a request starts, or the marker file above it. `follow` resolves
+/// a link in the final name.
+fn executable_target(path: PathBuf, follow: bool) -> Target {
+    Target {
+        action: "read",
+        role: "executable",
+        path,
+        recursive: false,
+        descendants: Descendants::All,
+        follow,
+    }
+}
+
 enum PathCheckFailure {
     Unavailable(&'static str),
     Mismatch(&'static str),
@@ -1098,7 +1111,27 @@ impl Observer {
             return unavailable;
         }
         let policy = &predicate["path"];
-        if let Some(code) = self.executable_entry_location(path.clone(), policy, patterns)? {
+        let protected = self.protected_exclusions(true);
+        let (path, follow) = if predicate["resolve"] == "folder" {
+            let Some(entry) = self.observed(&absolute, false) else {
+                return unavailable;
+            };
+            // The entry may link to a program elsewhere, as a virtual
+            // environment's interpreter does, but neither may be excluded. The
+            // location check below leaves links unresolved, including those
+            // `exclude` names, so it can't decide this.
+            for path in [&path, &entry] {
+                if let Some(code) = self.executable_exclusion(path, policy, &protected) {
+                    return Ok(Some(code));
+                }
+            }
+            (entry, false)
+        } else {
+            (path, true)
+        };
+        if let Some(code) =
+            self.executable_entry_location(path.clone(), follow, policy, &protected, patterns)?
+        {
             return Ok(Some(code));
         }
         let Some(marker) = predicate.get("marker") else {
@@ -1121,7 +1154,7 @@ impl Observer {
             .as_object_mut()
             .ok_or(Error::Syntax)?
             .remove("match");
-        self.executable_entry_location(marker_path, &marker_policy, patterns)
+        self.executable_entry_location(marker_path, true, &marker_policy, &protected, patterns)
     }
 
     fn existing_entry(&self, path: &Path) -> Option<(PathBuf, fs::Metadata)> {
@@ -1213,25 +1246,29 @@ impl Observer {
     fn executable_entry_location(
         &self,
         path: PathBuf,
+        follow: bool,
         predicate: &Value,
+        protected: &[PathBuf],
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
-        let exclusions = self.protected_exclusions(true);
-        if let Some(code) = self.is_protected_entry(&path, &exclusions) {
+        if let Some(code) = self.is_protected_entry(&path, protected) {
             return Ok(Some(code));
         }
-        self.path(
-            predicate,
-            &Target {
-                action: "read",
-                role: "executable",
-                path,
-                recursive: false,
-                descendants: Descendants::All,
-                follow: true,
-            },
-            patterns,
-        )
+        self.path(predicate, &executable_target(path, follow), patterns)
+    }
+
+    /// Why the protected paths or the predicate's `exclude` list refuse `path`,
+    /// wherever it is.
+    fn executable_exclusion(
+        &self,
+        path: &Path,
+        predicate: &Value,
+        protected: &[PathBuf],
+    ) -> Option<&'static str> {
+        self.is_protected_entry(path, protected).or_else(|| {
+            self.check_path_exclusions(path, &executable_target(path.into(), true), predicate)
+                .map(PathCheckFailure::code)
+        })
     }
     pub(crate) fn cwd(
         &self,

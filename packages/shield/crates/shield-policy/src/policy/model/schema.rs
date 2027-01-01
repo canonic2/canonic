@@ -223,13 +223,34 @@ fn argument_paths() -> Value {
     paths["dependentRequired"] = json!({"operand_indices":["operands"]});
     paths
 }
+fn executable_location() -> Value {
+    let mut location = object(
+        json!({
+            "path":object(
+                json!({"within":object(json!({"root":{"enum":["project","read","write"]}}),&["root"]),
+                    "exclude":list(reference("path_reference"),0),"match":reference("text")}),
+                &["within"],
+            ),
+            "marker":object(
+                json!({"file":nonempty(255),"levels_above":{"type":"integer","minimum":1,"maximum":16}}),
+                &["file", "levels_above"],
+            ),
+            "resolve":{"const":"folder","description":"Check the folder that holds the executable, which may itself link to a program elsewhere, as a virtual environment's Python does. Omit to check the file the links lead to."}
+        }),
+        &["path"],
+    );
+    location["description"] = json!(
+        "Checks where an executable named by a path is. An Allow rule needs root project or write."
+    );
+    location
+}
 fn domains() -> Value {
     let url = object(
         json!({"schemes":{"type":"array","minItems":1,"items":{"enum":["http","https"]}},"hosts":{"type":"array","minItems":1,"maxItems":256,"items":nonempty(4096)},"ports":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"integer","minimum":1,"maximum":65535}},"path":reference("text"),"subdomains":{"type":"boolean"}}),
         &["schemes", "hosts"],
     );
     let common = json!({"cwd":reference("path"),"environment":reference("environment")});
-    let argv = json!({"arguments":reference("arguments"),"argument_paths":argument_paths(),"graphql":reference("graphql"),"targets":one_of(vec![reference("target"),list(reference("target"),1)]),"possible_effects":{"type":"array","minItems":1,"maxItems":11,"items":{"enum":["repository-write","worktree-write","data-removal","history-rewrite","network","code-execution","daemon-write","image-build","host-exposure","privileged-runtime","configuration"]}}});
+    let argv = json!({"arguments":reference("arguments"),"argument_paths":argument_paths(),"executable_location":executable_location(),"graphql":reference("graphql"),"targets":one_of(vec![reference("target"),list(reference("target"),1)]),"possible_effects":{"type":"array","minItems":1,"maxItems":11,"items":{"enum":["repository-write","worktree-write","data-removal","history-rewrite","network","code-execution","daemon-write","image-build","host-exposure","privileged-runtime","configuration"]}}});
     let shell = json!({"source":reference("text"),"dialect_version":one_of(vec![nonempty(4096),object(json!({"exact":nonempty(4096)}),&["exact"])])});
     let file = json!({"sources":reference("quantified"),"destination":reference("path"),"recursive":{"type":"boolean"},"targets":one_of(vec![reference("target"),list(reference("target"),1)])});
     let web = json!({"query":reference("text"),"url":reference("url"),"method":reference("method"),"request_fields":reference("field_map")});

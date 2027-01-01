@@ -590,6 +590,157 @@ fn trusted_execution_checks_only_the_script_when_it_takes_its_own_arguments() {
 }
 
 #[test]
+fn trusted_execution_accepts_declared_flags_before_the_script() {
+    let temporary = assert_fs::TempDir::new().unwrap();
+    let project = temporary.path().join("project");
+    std::fs::create_dir_all(project.join("tools")).unwrap();
+    std::fs::write(project.join("tools/check.py"), "").unwrap();
+    std::fs::write(temporary.path().join("outside.py"), "").unwrap();
+
+    let grammar = json!({"kind":"options","prefix":[],"flags":["-B","-u"],"values":[],
+        "parse":"stop_at_operand","operands":{"match":{"regex":".+"},"min":1}});
+    let rules = crate::policy::rules::document(&[json!({"id":"project-tools",
+        "decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"python3",
+            "cwd":{"within":{"root":"project"}},"arguments":grammar},
+        "requirements":{"argument_paths":{"grammar":grammar,"operand_indices":[0],
+            "operands":{"kind":"file","path":{"within":{"root":"project"}}}}},
+        "on_unmet":{"decision":"ask"}})])
+    .unwrap()
+    .to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let cwd = project.to_str().unwrap();
+    for (source, expected) in [
+        ("python3 tools/check.py --verbose", "allow"),
+        ("python3 -B tools/check.py --verbose ../out.json", "allow"),
+        ("python3 -u -B -- tools/check.py", "allow"),
+        ("python3 -B tools/check.py -i", "allow"),
+        ("python3 -B ../outside.py tools/check.py", "ask"),
+        ("python3 -i tools/check.py", "ask"),
+        ("python3 -B -i tools/check.py", "ask"),
+        ("python3 -B -c pass tools/check.py", "ask"),
+        ("python3 -B - tools/check.py", "ask"),
+        ("python3 -B", "ask"),
+    ] {
+        let report = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+        assert_eq!(report["decision"], expected, "{source}: {report}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn trusted_execution_covers_virtual_environments_in_folders_the_agent_may_write() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::Path,
+    };
+
+    let temporary = assert_fs::TempDir::new().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let base = root.join("python3.14");
+    fs::write(&base, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+    // As `python -m venv` does, each interpreter links to one outside the project.
+    let environment = |folder: &Path| {
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        fs::write(folder.join("pyvenv.cfg"), "").unwrap();
+        symlink(&base, folder.join("bin/python")).unwrap();
+    };
+    let [project, scratch, readable] = ["project", "scratch", "readable"].map(|name| {
+        environment(&root.join(name).join("envs/tests"));
+        root.join(name)
+    });
+    fs::write(project.join("check.py"), "").unwrap();
+    fs::create_dir(project.join("bin")).unwrap();
+    symlink(&base, project.join("bin/python")).unwrap();
+    symlink(readable.join("envs/tests"), project.join("linked")).unwrap();
+    // The rule excludes this folder by the name of a link to it.
+    environment(&project.join("restricted"));
+    symlink(project.join("restricted"), project.join("blocked")).unwrap();
+    environment(&project.join("dangling"));
+    fs::remove_file(project.join("dangling/bin/python")).unwrap();
+    symlink(root.join("missing"), project.join("dangling/bin/python")).unwrap();
+
+    let evaluator = |resolve: bool| {
+        let mut location = json!({"path":{"within":{"root":"write"},
+                "exclude":[{"root":"project","path":"blocked"}],
+                "match":{"regex":"(?:.+/)?bin/python"}},
+            "marker":{"file":"pyvenv.cfg","levels_above":2}});
+        if resolve {
+            location["resolve"] = json!("folder");
+        }
+        let rules = crate::policy::rules::document(&[json!({"id":"environment-python",
+            "decision":"allow","trust_execution":true,
+            "conditions":{"domain":"argv","executable":{"regex":"(?:.*/)?bin/python[0-9.]*"},
+                "cwd":{"within":{"root":"project"}},
+                "arguments":{"kind":"exact","values":["check.py"]}},
+            "requirements":{"executable_location":location},
+            "on_unmet":{"decision":"ask"}})])
+        .unwrap()
+        .to_string();
+        let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+            .unwrap()
+            .capture(&[], Some(&rules))
+            .unwrap();
+        Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap()
+    };
+    let folder = evaluator(true);
+    let cwd = project.to_str().unwrap();
+    let decide = |source: &str, evaluator: &Evaluator, protected: &[std::path::PathBuf]| {
+        let files = crate::location::WorkingFiles {
+            read: vec![readable.clone()],
+            write: vec![scratch.clone()],
+            protected: protected.to_vec(),
+            ..Default::default()
+        };
+        analyze_with_working_files(
+            source,
+            Dialect::Bash,
+            cwd,
+            None,
+            cwd,
+            evaluator,
+            &|| Ok(()),
+            Some(&files),
+        )
+        .unwrap()
+    };
+    let run = |folder: &Path| format!("'{}/envs/tests/bin/python' check.py", folder.display());
+    let source = "envs/tests/bin/python check.py";
+    for source in [source, &run(&project), &run(&scratch)] {
+        let report = decide(source, &folder, &[]);
+        assert_eq!(report["decision"], "allow", "{source}: {report}");
+    }
+    let asks = |report: Value, code: &str| {
+        assert_eq!(report["decision"], "ask", "{report}");
+        let code = format!("\"code\":\"{code}\"");
+        assert!(report.to_string().contains(&code), "{code}: {report}");
+    };
+    for (source, code) in [
+        (run(&readable).as_str(), "location_outside"),
+        ("linked/bin/python check.py", "location_outside"),
+        ("blocked/bin/python check.py", "location_excluded"),
+        ("restricted/bin/python check.py", "location_excluded"),
+        // No pyvenv.cfg above it, and a link to nothing.
+        ("bin/python check.py", "evidence_unavailable"),
+        ("dangling/bin/python check.py", "evidence_unavailable"),
+    ] {
+        asks(decide(source, &folder, &[]), code);
+    }
+    // Neither the environment nor the program it links to can be protected.
+    for protected in [project.join("envs/tests"), base.clone()] {
+        asks(decide(source, &folder, &[protected]), "location_excluded");
+    }
+    // Without `resolve: folder` the check follows the link out of the project.
+    asks(decide(source, &evaluator(false), &[]), "location_outside");
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one table of list and pipeline forms shares the rule fixture"

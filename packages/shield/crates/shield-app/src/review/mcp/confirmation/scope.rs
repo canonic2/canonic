@@ -293,6 +293,7 @@ fn predicates(value: &Value, domain: &str, conditions: bool) -> String {
                 format!("request field constraints: {}", text(value))
             }
             "argument_paths" => argument_paths(value),
+            "executable_location" => executable_location(value),
             "query" => format!("search query: {}", text(value)),
             "method" => format!("HTTP method: {}", text(value)),
             "source" => format!("shell source: {}", text(value)),
@@ -433,6 +434,22 @@ fn argument_paths(value: &Value) -> String {
         ));
     }
     parts.join("; ")
+}
+
+fn executable_location(value: &Value) -> String {
+    let link = if value["resolve"] == "folder" {
+        ", which may link to a program elsewhere"
+    } else {
+        ""
+    };
+    let marker = value.get("marker").map_or_default(|marker| {
+        format!(
+            "; requires file {}, {} levels above it",
+            text(&marker["file"]),
+            text(&marker["levels_above"])
+        )
+    });
+    format!("executable file{link}: {}{marker}", path(&value["path"]))
 }
 
 fn argument_path(selection: &Value) -> String {

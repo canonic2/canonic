@@ -34,10 +34,11 @@ fn executable_location_pack() -> Value {
 }
 
 #[test]
-fn executable_location_schema_rejects_invalid_or_authorizing_rules() {
+fn executable_location_schema_rejects_invalid_or_undeclared_rules() {
     let pack = executable_location_pack();
     assert!(Pack::from_yaml(&pack.to_string()).is_ok());
     for (pointer, invalid) in [
+        // An Allow rule also needs executable-location-v2.
         ("/rules/0/decision", json!("allow")),
         (
             "/rules/0/decision",

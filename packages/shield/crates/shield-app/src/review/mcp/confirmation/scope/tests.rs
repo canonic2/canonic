@@ -241,6 +241,22 @@ fn confirmation_keeps_required_arguments_and_mcp_fields_visible() {
 }
 
 #[test]
+fn confirmation_says_which_executables_a_location_check_accepts() {
+    let mut requirements = json!({"executable_location":{"path":{"within":{"root":"write"}}}});
+    assert_eq!(
+        predicates(&requirements, "argv", false),
+        "executable file: within approved write folders"
+    );
+    let location = &mut requirements["executable_location"];
+    location["resolve"] = json!("folder");
+    location["marker"] = json!({"file":"pyvenv.cfg","levels_above":2});
+    assert_eq!(
+        predicates(&requirements, "argv", false),
+        "executable file, which may link to a program elsewhere: within approved write folders; requires file pyvenv.cfg, 2 levels above it"
+    );
+}
+
+#[test]
 fn confirmation_names_the_only_operands_checked_as_paths() {
     let mut requirements = json!({"argument_paths":{
         "grammar":{"kind":"options","prefix":[],"flags":[],"values":[],"operands":true},
