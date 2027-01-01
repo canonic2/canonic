@@ -353,8 +353,10 @@ pub(super) fn wait_for_operation(root: &Path, arguments: &Value, context: &Conte
         let phase = view["phase"]
             .as_str()
             .or_else(|| view["operation"]["phase"].as_str());
+        let pending =
+            matches!(phase, Some("accepted" | "effect_pending")) || view["forget_pending"] == true;
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() || !matches!(phase, Some("accepted" | "effect_pending")) {
+        if left.is_zero() || !pending {
             return envelopes::success(2, view);
         }
         #[cfg(unix)]

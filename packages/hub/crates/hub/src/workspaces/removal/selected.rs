@@ -423,6 +423,7 @@ impl Engine {
             workspace_id: workspace.id.clone(),
             kind: "cleanup".into(),
             before_remove: None,
+            task_unreadable: false,
             roots: BTreeMap::new(),
             items: vec![Item::Selected {
                 borrowed: !managed,

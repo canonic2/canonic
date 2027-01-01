@@ -21,6 +21,7 @@ use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 pub(crate) mod assessment;
 #[cfg(unix)]
 mod checkout_users;
+pub(crate) mod forgets;
 mod hooks;
 mod preparation;
 pub(crate) mod retention;
@@ -29,29 +30,16 @@ mod selected;
 #[cfg(unix)]
 mod tests;
 
+pub(crate) use forgets::Forget;
+
 /// Top-level entries per reset; a larger inventory refuses instead of growing unbounded.
 const MAX_ENTRIES: usize = 65_536;
-
-/// Finished forgets whose last view the manager keeps for later polls.
-const FORGET_OUTCOMES: usize = 64;
 
 /// Recent removal previews whose digest a confirmation may still name.
 const REVIEWED_INVENTORIES: usize = 16;
 
 /// Gate removal plans remembered as live until an attempt acts on them.
 const LIVE_GATE_PLANS: usize = 16;
-
-/// A removal that forgets its workspace record, as the manager remembers it.
-#[derive(Debug, Clone)]
-pub(crate) struct Forget {
-    pub(crate) operation: String,
-    /// The confirmed selection, which a retried request must repeat.
-    pub(crate) selection: super::model::CleanupSelection,
-    /// The view taken just before the forget, which outlives the operation's
-    /// registry record; with `forgotten` or `forget_error` once `done`.
-    pub(crate) view: Option<Value>,
-    pub(crate) done: bool,
-}
 
 /// Adds a forgetting removal's state to its operation view: `forget_pending`
 /// while it runs, so a waiting caller keeps polling, then its outcome. A
@@ -77,33 +65,31 @@ pub(crate) fn with_forget_outcome(
             Ok(view)
         }
         Ok(mut view) => {
-            if let Some(error) = forget
-                .view
-                .as_ref()
-                .and_then(|last| last.get("forget_error"))
-            {
-                view["forget_error"] = error.clone();
+            if let Some(last) = forget.view.as_ref() {
+                if let Some(error) = last.get("forget_error") {
+                    view["forget_error"] = error.clone();
+                }
+                if let Some(error) = last.get("outcome_not_persisted") {
+                    view["outcome_not_persisted"] = error.clone();
+                }
             }
             Ok(view)
         }
         Err(error) if error.code == "operation_missing" => match forget.view {
-            Some(mut view) => {
+            Some(mut view) if !forget.done || view.get("forgotten").is_some() => {
                 if !forget.done {
                     view["forget_pending"] = json!(true);
                 }
                 Ok(view)
             }
-            None => Err(error),
+            _ => Err(error),
         },
         Err(error) => Err(error),
     }
 }
 
 fn forgotten(engine: &Engine, id: &str) -> Result<Option<Forget>> {
-    Ok(lock(&engine.removal_forgets)?
-        .iter()
-        .find(|forget| forget.operation == id)
-        .cloned())
+    Ok(lock(&engine.removal_forgets)?.find(id))
 }
 
 /// One exact target of a confirmed destructive operation.
@@ -204,6 +190,15 @@ pub(crate) struct Inventory {
     items: Vec<Item>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before_remove: Option<hooks::Plan>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) task_unreadable: bool,
+}
+
+/// Whether `agent_usage` reported an unreadable committed task record.
+fn task_unreadable_usage(usage: &Value) -> bool {
+    usage["observations"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|entry| entry["task_unreadable"] == true))
 }
 
 /// The requested cleanup, compared with recorded operations for retries.
@@ -842,6 +837,9 @@ impl Engine {
         {
             inventory.before_remove = Self::removal_hooks(workspace, &root)?;
         }
+        inventory.task_unreadable = usage
+            .as_ref()
+            .is_some_and(|(_, observations)| task_unreadable_usage(observations));
         let digest = process::digest(&inventory)?;
         let Some(confirm) = input.confirm else {
             if input.kind == "cleanup" {
@@ -943,26 +941,37 @@ impl Engine {
         let engine = Arc::clone(self);
         let operation = operation.to_owned();
         let generation = generation.to_owned();
+        let attempt = self.pins.next_cleanup_attempt();
+        let pin = match self.pins.cleanup_guard(attempt) {
+            Ok(pin) => Some(pin),
+            Err(error) => {
+                eprintln!("hub manager: cleanup pin for {operation} was not acquired: {error}");
+                None
+            }
+        };
         std::thread::spawn(move || {
+            let _pin = pin;
             // Mark the forget before any effect, so no poll sees the removal
             // finished before its record is forgotten.
             let selection = engine.forgetting_selection(&operation).ok().flatten();
             if let Some(selection) = &selection {
                 engine.set_forget(Forget {
                     operation: operation.clone(),
+                    attempt,
                     selection: selection.clone(),
                     view: None,
                     done: false,
+                    pending: false,
                 });
             }
             match engine.run_cleanup(&operation, &generation) {
                 Ok(()) => {
                     if let Some(selection) = selection {
-                        engine.forget_after_removal(&operation, selection);
+                        engine.forget_after_removal(&operation, attempt, selection);
                     }
                 }
                 Err(error) => {
-                    engine.drop_forget(&operation);
+                    engine.drop_forget(&operation, attempt);
                     if let Err(record) =
                         engine.cleanup_error(&operation, &generation, &error, recovering)
                     {
@@ -974,18 +983,10 @@ impl Engine {
     }
 
     /// Records or replaces a removal's forget, keeping only the most recent
-    /// [`FORGET_OUTCOMES`] finished ones.
+    /// finished ones.
     fn set_forget(&self, forget: Forget) {
-        let Ok(mut forgets) = lock(&self.removal_forgets) else {
-            return;
-        };
-        forgets.retain(|kept| kept.operation != forget.operation);
-        forgets.push(forget);
-        while forgets.iter().filter(|forget| forget.done).count() > FORGET_OUTCOMES {
-            let Some(oldest) = forgets.iter().position(|forget| forget.done) else {
-                break;
-            };
-            forgets.remove(oldest);
+        if let Ok(mut forgets) = lock(&self.removal_forgets) {
+            forgets.upsert(forget);
         }
     }
 
@@ -1016,6 +1017,7 @@ impl Engine {
                 && fresh.workspace_id == reviewed.workspace_id
                 && fresh.kind == reviewed.kind
                 && fresh.before_remove == reviewed.before_remove
+                && fresh.task_unreadable == reviewed.task_unreadable
         };
         let data_within = |fresh: &Inventory, reviewed: &Inventory| {
             same(fresh, reviewed)
@@ -1088,10 +1090,10 @@ impl Engine {
         plans.len() != known
     }
 
-    /// Drops a removal's forget: the removal did not finish cleanly.
-    fn drop_forget(&self, operation: &str) {
+    /// Drops a removal's forget for `attempt`: the removal did not finish cleanly.
+    fn drop_forget(&self, operation: &str, attempt: u64) {
         if let Ok(mut forgets) = lock(&self.removal_forgets) {
-            forgets.retain(|forget| forget.operation != operation);
+            forgets.remove_attempt(operation, attempt);
         }
     }
 
@@ -1122,6 +1124,7 @@ impl Engine {
     fn forget_after_removal(
         self: &Arc<Self>,
         operation: &str,
+        attempt: u64,
         selection: super::model::CleanupSelection,
     ) {
         let mut view = match self.registered_operation_view(operation, true) {
@@ -1132,18 +1135,23 @@ impl Engine {
                 view
             }
             // Something was kept, or the view is unreadable: the record stays.
-            _ => return self.drop_forget(operation),
+            _ => return self.drop_forget(operation, attempt),
         };
         // The branches the checks kept are named while the inventory exists.
         self.report_kept_branches(&mut view);
-        // Polls while the record is forgotten, and after, see this view.
-        let mut forget = Forget {
-            operation: operation.into(),
-            selection,
-            view: Some(view.clone()),
-            done: false,
-        };
-        self.set_forget(forget.clone());
+        // Checkpoint the pre-forget view on disk before deleting the registry
+        // records so a crash between forget and post-save still recovers.
+        let _ = self.record_and_persist_forget(
+            Forget {
+                operation: operation.into(),
+                attempt,
+                selection: selection.clone(),
+                view: Some(view.clone()),
+                done: false,
+                pending: true,
+            },
+            false,
+        );
         let workspace = view["operation"]["workspace_id"]
             .as_str()
             .unwrap_or_default()
@@ -1154,9 +1162,34 @@ impl Engine {
                 view["forget_error"] = json!({"code":error.code,"message":error.message});
             }
         }
-        forget.view = Some(view);
-        forget.done = true;
-        self.set_forget(forget);
+        // Publish `done: true` and persist atomically under the store and
+        // forgets locks so waiting callers observe completion only after the
+        // outcome is durable, or observe `outcome_not_persisted` immediately.
+        if let Err(error) = self.record_and_persist_forget(
+            Forget {
+                operation: operation.into(),
+                attempt,
+                selection,
+                view: Some(view),
+                done: true,
+                pending: false,
+            },
+            true,
+        ) {
+            eprintln!("hub manager: forgotten removal outcomes were not saved: {error}");
+        }
+    }
+
+    fn record_and_persist_forget(&self, forget: Forget, report_failure: bool) -> Result<()> {
+        let operation = forget.operation.clone();
+        let store = lock(&self.store)?;
+        let mut forgets = lock(&self.removal_forgets)?;
+        forgets.upsert(forget);
+        let result = forgets.save(&store);
+        if report_failure && let Err(error) = &result {
+            forgets.mark_not_persisted(&operation, error);
+        }
+        result
     }
 
     /// Runs a journaled cleanup's effects under the workspace's mutation lock.
@@ -1168,7 +1201,7 @@ impl Engine {
             .ok_or_else(|| Error::new("operation_missing", "operation ID is not registered"))?
             .workspace_id
             .clone();
-        {
+        let agent_usage = {
             let workspace = {
                 let store = lock(&self.store)?;
                 let op = &store.state.operations[operation];
@@ -1184,10 +1217,11 @@ impl Engine {
                         .map(|_| store.state.workspaces[&workspace_id].clone())
                 }
             };
-            if let Some(workspace) = workspace {
-                self.agent_usage(&workspace)?;
+            match workspace {
+                Some(workspace) => Some(self.agent_usage(&workspace)?.1),
+                None => None,
             }
-        }
+        };
         let mutex = self.workspace_lock(&workspace_id)?;
         let _workspace = lock(&mutex)?;
         let (op, workspace) = {
@@ -1239,6 +1273,15 @@ impl Engine {
             return self.finish_cleanup(&op, Phase::Failed, Some(&error.code), None, |_| {});
         }
         let inventory = read_inventory(&cleanup, &workspace)?;
+        if !inventory.task_unreadable && agent_usage.as_ref().is_some_and(task_unreadable_usage) {
+            return self.finish_cleanup(
+                &op,
+                Phase::Failed,
+                Some("inventory_changed"),
+                None,
+                |_| {},
+            );
+        }
         if self.crash_point("reset_before_effects") {
             return Ok(());
         }
@@ -1872,6 +1915,7 @@ impl Engine {
                 workspace_id: workspace.id.clone(),
                 kind: "remove".into(),
                 before_remove: None,
+                task_unreadable: false,
                 roots: BTreeMap::new(),
                 items: vec![Item::GateCheckout {
                     discard_changes,
@@ -1910,6 +1954,7 @@ impl Engine {
             workspace_id: workspace.id.clone(),
             kind: "remove".into(),
             before_remove: None,
+            task_unreadable: false,
             roots: BTreeMap::new(),
             items: vec![Item::Checkout {
                 directory: receipt.directory.clone(),
@@ -1968,6 +2013,10 @@ impl Engine {
         results: Option<BTreeMap<String, Outcome>>,
         update: impl FnOnce(&mut Workspace),
     ) -> Result<()> {
+        let delete_checkout = op
+            .cleanup
+            .as_ref()
+            .is_some_and(|cleanup| cleanup.delete_checkout);
         storage::Store::commit_released(lock(&self.store)?, |state| {
             owned(state, op, &self.manager_id)?;
             let saved = state.operations.get_mut(&op.id).expect("operation exists");
@@ -1992,7 +2041,12 @@ impl Engine {
             );
             super::root::record_retirement(state, &op.workspace_id);
             Ok(())
-        })
+        })?;
+        if delete_checkout && phase != Phase::Succeeded {
+            let version = self.version();
+            super::checkouts::refresh_checkout(&version.root, &version.state, &op.workspace_id);
+        }
+        Ok(())
     }
 
     fn cleanup_error(
@@ -2002,6 +2056,7 @@ impl Engine {
         error: &Error,
         recovering: bool,
     ) -> Result<()> {
+        let mut refresh_workspace = None;
         storage::Store::commit_released(lock(&self.store)?, |state| {
             let op = state
                 .operations
@@ -2009,6 +2064,9 @@ impl Engine {
                 .ok_or_else(|| Error::new("operation_missing", "operation ID is not registered"))?;
             if op.generation_id != generation || op.phase.terminal() {
                 return Ok(());
+            }
+            if op.cleanup.as_ref().is_some_and(|c| c.delete_checkout) {
+                refresh_workspace = Some(op.workspace_id.clone());
             }
             // Gate refused this call before effects. A previous attempt may
             // already have deleted the checkout or run a hook. Keep that
@@ -2032,7 +2090,12 @@ impl Engine {
                 super::model::MAX_FAILURE_MESSAGE_CHARS,
             ));
             Ok(())
-        })
+        })?;
+        if let Some(workspace_id) = refresh_workspace {
+            let version = self.version();
+            super::checkouts::refresh_checkout(&version.root, &version.state, &workspace_id);
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2854,6 +2917,7 @@ fn data_set(
         workspace_id: workspace.id.clone(),
         kind: "reset".into(),
         before_remove: None,
+        task_unreadable: false,
         roots,
         items,
     }

@@ -402,6 +402,11 @@ pub(crate) fn render(data: &Value) -> (String, u8) {
             } else {
                 let _ = write!(out, "\n  - {address} ({id})");
             }
+            if let Some(warning) =
+                crate::interface::output::unreadable_task_message(&entry["agent_usage"])
+            {
+                let _ = write!(out, "\n    warning: {warning}");
+            }
         }
         for entry in data["skipped"].as_array().into_iter().flatten() {
             let item = crate::escape_controls(entry["item"].as_str().unwrap_or("workspace"));
@@ -999,5 +1004,44 @@ mod tests {
 
         // Pure read batch leaves no active local writer owner.
         assert!(!workspaces::manager::transport::local_active());
+    }
+
+    #[test]
+    fn batch_removal_review_renders_unreadable_task_warning_for_affected_items() {
+        let preview = serde_json::json!({
+            "confirmation_required": true,
+            "action": "remove",
+            "count": 2,
+            "digest": "0123456789abcdef0123456789abcdef",
+            "workspaces": [
+                {
+                    "address": "acme#clean",
+                    "workspace_id": "11111111111111111111111111111111",
+                    "stops": []
+                },
+                {
+                    "address": "acme#damaged",
+                    "workspace_id": "22222222222222222222222222222222",
+                    "stops": [],
+                    "agent_usage": {
+                        "observations": [{
+                            "task_unreadable": true,
+                            "uncertain": true,
+                            "check": "digest",
+                            "reason": "corrupt_state"
+                        }],
+                        "uncertain_use_requires_explicit_confirmation": true
+                    }
+                }
+            ]
+        });
+        let (rendered, code) = render(&preview);
+        assert_eq!(code, 0);
+        assert!(rendered.contains("acme#clean"), "{rendered}");
+        assert!(rendered.contains("acme#damaged"), "{rendered}");
+        assert!(
+            rendered.contains("warning: Committed task record could not be read (digest)"),
+            "{rendered}"
+        );
     }
 }

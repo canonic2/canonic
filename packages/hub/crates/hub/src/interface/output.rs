@@ -84,12 +84,12 @@ pub(crate) fn render_result(
     let (mut output, code) = render(command, data, style);
     if data["confirmation_required"] == true
         && let Some(workspace) = data["workspace_id"].as_str()
-        && let Some(details) = cleanup_command(cli, command, workspace, true)
+        && let Some(details) = cleanup_command(cli, command, &[workspace], true)
     {
         let _ = write!(output, "\nDetails: {details}");
         if !interactive()
             && let Some(digest) = data["digest"].as_str()
-            && let Some(apply) = cleanup_command(cli, command, workspace, false)
+            && let Some(apply) = cleanup_command(cli, command, &[workspace], false)
         {
             let _ = write!(output, "\nApply: {apply} --confirm {}", shell_quote(digest));
         }
@@ -915,6 +915,7 @@ pub(crate) fn cleanup_review(command: &Command, data: &Value, style: Style) -> S
         );
     }
     checkout_users(&mut out, &data["checkout_users"]);
+    unreadable_task_warning(&mut out, &data["agent_usage"]);
     if let Some(hooks) = data["hooks"]["before_remove"]
         .as_array()
         .filter(|hooks| !hooks.is_empty())
@@ -949,6 +950,31 @@ pub(crate) fn cleanup_review(command: &Command, data: &Value, style: Style) -> S
         );
     }
     out.trim_end().to_owned()
+}
+
+/// Warning text when a workspace's committed task could not be read during
+/// removal planning, shared by single-workspace and batch reviews.
+pub(crate) fn unreadable_task_message(agent_usage: &Value) -> Option<String> {
+    let unreadable = agent_usage["observations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["task_unreadable"] == true)?;
+    let check = unreadable["check"]
+        .as_str()
+        .or_else(|| unreadable["reason"].as_str())
+        .unwrap_or("corrupt_state");
+    Some(format!(
+        "Committed task record could not be read ({check}); verify no agent is using this checkout before deleting."
+    ))
+}
+
+/// Warns when the workspace's committed task could not be read during removal
+/// planning, so agent usage could not be verified automatically.
+fn unreadable_task_warning(out: &mut String, agent_usage: &Value) {
+    if let Some(message) = unreadable_task_message(agent_usage) {
+        detail(out, "warning", &message);
+    }
 }
 
 /// The processes working in a checkout that is about to be deleted.
@@ -1076,14 +1102,18 @@ fn cleanup_resources(data: &Value, reset: bool) -> (Vec<String>, Vec<String>) {
     (deletes, keeps)
 }
 
-/// Reproduce the reviewed workspace and options. JSON without a digest inspects
-/// the selected inventory; the terminal form asks again before applying it.
+/// Reproduce the reviewed workspace(s) and options. JSON without a digest
+/// inspects the selected inventory; the terminal form asks again before
+/// applying it.
 pub(crate) fn cleanup_command(
     cli: &crate::interface::cli::Cli,
     command: &Command,
-    workspace: &str,
+    workspaces: &[impl AsRef<str>],
     json: bool,
 ) -> Option<String> {
+    if workspaces.is_empty() {
+        return None;
+    }
     let (verb, flags, request, no_wait) = match command {
         Command::Workspace {
             command:
@@ -1126,10 +1156,18 @@ pub(crate) fn cleanup_command(
             .root
     };
     let format = if json { " --json" } else { "" };
+    let target = if workspaces.len() == 1 {
+        format!("-w {}", shell_quote(workspaces[0].as_ref()))
+    } else {
+        workspaces
+            .iter()
+            .map(|workspace| shell_quote(workspace.as_ref()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let mut command = format!(
-        "hub --project {}{format} workspace {verb} -w {}{flags}",
+        "hub --project {}{format} workspace {verb} {target}{flags}",
         shell_quote(&root.to_string_lossy()),
-        shell_quote(workspace)
     );
     if !json {
         if no_wait {

@@ -45,9 +45,21 @@ const RECEIPT_LIMIT: u64 = 1024 * 1024;
 /// Reconciliations in one process run one at a time; the kernel lock alone
 /// would refuse a second one from the same process instead of waiting.
 static RECONCILE: Mutex<()> = Mutex::new(());
-/// Reconciliations started after a workspace change, joined before a CLI
-/// process exits so a short command still finishes them.
-static BACKGROUND: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+/// Coalesced background reconciliations started after workspace changes, joined
+/// before a CLI process exits so a short command still finishes them.
+#[cfg(unix)]
+struct Background {
+    queued: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    active: bool,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+static BACKGROUND: Mutex<Background> = Mutex::new(Background {
+    queued: BTreeMap::new(),
+    active: false,
+    worker: None,
+});
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -431,63 +443,126 @@ fn handed_over(checkout: &Path) -> bool {
         .is_some()
 }
 
-/// Reconciles every checkout in `checkouts` of `project`, for a change in
-/// the project's membership, handing it to Shield where Shield publishes.
-/// Returns the reports of checkouts that changed or failed. Hub keeps no
-/// workspace record, and so sees no membership change, off Unix.
+/// Reconciles one checkout, handing over to Shield only when Hub has already
+/// handed over this checkout before (new checkouts hand over during their own
+/// creation, setup or launch).
 #[cfg(unix)]
-pub(crate) fn reconcile_all(
-    project: &Path,
-    checkouts: impl IntoIterator<Item = PathBuf>,
-) -> Vec<(PathBuf, Report)> {
-    checkouts
-        .into_iter()
-        .filter(|checkout| checkout.is_dir())
-        .map(|checkout| {
-            // A checkout Shield never took over yet is handed over by its own
-            // creation, setup or launch; doing it here too would run Shield's
-            // setup twice in a new workspace, or again after a refusal.
-            let report = if handed_over(&checkout) {
-                reconcile_and_hand_over(project, &checkout)
-            } else {
-                reconcile(project, &checkout)
-            };
-            (checkout, report)
-        })
-        .filter(|(_, report)| !report.changed.is_empty() || !report.errors.is_empty())
-        .collect()
+fn reconcile_one(project: &Path, checkout: &Path) -> Report {
+    if handed_over(checkout) {
+        reconcile_and_hand_over(project, checkout)
+    } else {
+        reconcile(project, checkout)
+    }
 }
 
-/// Runs [`reconcile_all`] on its own thread, off the caller's locks, and
-/// reports failures on standard error. [`finish_background`] waits for it.
+#[cfg(unix)]
+fn checkout_gone(project: &Path, checkout: &Path) -> bool {
+    !checkout.is_dir()
+        || (checkout != project
+            && crate::workspaces::checkouts::is_removing_or_deleted(project, checkout))
+}
+
+#[cfg(unix)]
+fn reconcile_background_checkout(project: &Path, checkout: &Path) {
+    if checkout_gone(project, checkout) {
+        return;
+    }
+    let report = reconcile_one(project, checkout);
+    if report.errors.is_empty() || checkout_gone(project, checkout) {
+        return;
+    }
+    for (agent, error) in &report.errors {
+        eprintln!(
+            "hub: directory access for {agent} in {} was not updated: {error}",
+            checkout.display()
+        );
+    }
+}
+
+#[cfg(unix)]
+struct ClearActive {
+    cleared: bool,
+}
+
+#[cfg(unix)]
+impl Drop for ClearActive {
+    fn drop(&mut self) {
+        if self.cleared {
+            return;
+        }
+        BACKGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active = false;
+    }
+}
+
+#[cfg(unix)]
+fn run_background() {
+    let mut clear = ClearActive { cleared: false };
+    loop {
+        let next = {
+            let mut state = BACKGROUND.lock().unwrap_or_else(PoisonError::into_inner);
+            let next = state.queued.pop_first();
+            if next.is_none() {
+                state.active = false;
+                clear.cleared = true;
+            }
+            next
+        };
+        let Some((project, checkouts)) = next else {
+            break;
+        };
+        // Filter the whole project pass against one registry snapshot, falling
+        // back to a fresh per-checkout check only when reconciliation errors.
+        for checkout in crate::workspaces::checkouts::filter_eligible(&project, &checkouts) {
+            reconcile_background_checkout(&project, &checkout);
+        }
+    }
+}
+
+/// Coalesces [`reconcile_one`] work per project on one background thread, off
+/// the caller's locks, skipping checkouts deleted or selected for deletion and
+/// reporting remaining failures on standard error. [`finish_background`] waits
+/// for it. Hub keeps no workspace record, and so sees no membership change, off
+/// Unix.
 #[cfg(unix)]
 pub(crate) fn reconcile_in_background(project: PathBuf, checkouts: Vec<PathBuf>) {
-    let work = move || {
-        for (checkout, report) in reconcile_all(&project, checkouts) {
-            for (agent, error) in &report.errors {
-                eprintln!(
-                    "hub: directory access for {agent} in {} was not updated: {error}",
-                    checkout.display()
-                );
-            }
-        }
-    };
-    let mut pending = BACKGROUND.lock().unwrap_or_else(PoisonError::into_inner);
-    pending.retain(|handle| !handle.is_finished());
+    if checkouts.is_empty() {
+        return;
+    }
+    let mut state = BACKGROUND.lock().unwrap_or_else(PoisonError::into_inner);
+    state.queued.entry(project).or_default().extend(checkouts);
+    if state.active {
+        return;
+    }
     match std::thread::Builder::new()
         .name("hub-directory-access".into())
-        .spawn(work)
+        .spawn(run_background)
     {
-        Ok(handle) => pending.push(handle),
-        Err(_) => eprintln!("hub: directory access was not reconciled after a workspace change"),
+        Ok(handle) => {
+            state.active = true;
+            state.worker = Some(handle);
+        }
+        Err(_) => {
+            eprintln!("hub: directory access was not reconciled after a workspace change");
+        }
     }
 }
 
 /// Waits for the reconciliations [`reconcile_in_background`] started, so a
 /// CLI process exits only after finishing them.
 pub(crate) fn finish_background() {
-    let pending = std::mem::take(&mut *BACKGROUND.lock().unwrap_or_else(PoisonError::into_inner));
-    for handle in pending {
+    #[cfg(unix)]
+    loop {
+        let handle = BACKGROUND
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .worker
+            .take();
+        let Some(handle) = handle else {
+            break;
+        };
         let _ = handle.join();
     }
 }

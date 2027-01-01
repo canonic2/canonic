@@ -1175,9 +1175,11 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "corrupt_state");
-        // The refusal names the failed check and the file to preserve.
+        // The refusal names the failed check, the file to preserve and the removal recovery route.
         assert_eq!(error.context["check"], "digest", "{error:?}");
         assert_eq!(error.context["expected"], reference.digest.as_str());
+        assert_eq!(error.context["workspace_id"], workspace.as_str());
+        assert_eq!(error.context["next_actions"][0]["tool"], "workspace_remove");
         assert!(
             error.message.contains(&path.display().to_string()),
             "{error:?}"

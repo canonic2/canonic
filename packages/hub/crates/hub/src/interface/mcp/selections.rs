@@ -65,7 +65,7 @@ impl Selection {
     }
 
     /// The result when the host cannot show the question.
-    fn unavailable(&self) -> Value {
+    pub(super) fn unavailable(&self) -> Value {
         match &self.purpose {
             Purpose::Arguments(_) => fallback(),
             Purpose::Hooks(review) => envelopes::workspace_error(&review.refusal()),

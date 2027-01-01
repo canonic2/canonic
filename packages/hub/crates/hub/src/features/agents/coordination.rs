@@ -427,8 +427,16 @@ impl Engine {
 
     /// Fresh bounded probes precede checkout-deletion locks; missing evidence is
     /// reported in the existing explicit confirmation rather than treated live.
+    /// An unreadable committed task record also reports uncertain agent usage so
+    /// a damaged task never blocks workspace cleanup behind a circular refusal.
     pub(crate) fn agent_usage(&self, workspace: &Workspace) -> Result<(u64, Value)> {
-        let (_, doc) = self.content_read(&workspace.id)?;
+        let (_, doc) = match self.content_read(&workspace.id) {
+            Ok(content) => content,
+            Err(error) if error.code == "corrupt_state" => {
+                return self.unreadable_task_usage(&workspace.id, &error);
+            }
+            Err(error) => return Err(error),
+        };
         let live: Vec<_> = doc
             .agents
             .values()
@@ -487,6 +495,34 @@ impl Engine {
         Ok((
             doc.revision,
             json!({"observations":observations,"probe_limit":2,"uncertain_use_requires_explicit_confirmation":true}),
+        ))
+    }
+
+    fn unreadable_task_usage(&self, workspace_id: &str, error: &Error) -> Result<(u64, Value)> {
+        let revision = lock(&self.store)?
+            .state
+            .planning
+            .get(workspace_id)
+            .map_or(0, |reference| reference.revision);
+        let mut observation = json!({
+            "task_unreadable": true,
+            "uncertain": true,
+            "reason": error.code,
+            "message": error.message,
+        });
+        if let Some(check) = error.context.get("check") {
+            observation["check"] = check.clone();
+        }
+        if let Some(path) = error.context.get("path") {
+            observation["path"] = path.clone();
+        }
+        Ok((
+            revision,
+            json!({
+                "observations": [observation],
+                "probe_limit": 2,
+                "uncertain_use_requires_explicit_confirmation": true,
+            }),
         ))
     }
 

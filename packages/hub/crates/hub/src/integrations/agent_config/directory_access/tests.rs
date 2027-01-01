@@ -306,3 +306,19 @@ fn another_process_reconciling_the_checkout_is_not_interleaved() {
     assert_eq!(report.changed, ["claude"]);
     assert_eq!(present(&checkout), no_roots());
 }
+
+#[test]
+fn background_reconciliation_coalesces_and_skips_removed_checkouts() {
+    let (_temp, root) = checkout();
+    let project = root.join("acme");
+    let kept = root.join("acme-kept");
+    let missing = root.join("acme-missing");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&kept).unwrap();
+    claude_settings(&kept, &["/acme/sibling"]);
+    owned(&kept, &[("claude", &["/acme/sibling"])]);
+    reconcile_in_background(project.clone(), vec![kept.clone(), missing.clone()]);
+    reconcile_in_background(project.clone(), vec![kept.clone(), missing]);
+    finish_background();
+    assert_eq!(present(&kept), no_roots());
+}

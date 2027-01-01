@@ -274,6 +274,140 @@ fn record(
     })
 }
 
+/// Whether `workspace_id` currently has an active (non-terminal) cleanup
+/// operation that deletes its checkout. Settled `RecoveryRequired` operations
+/// are excluded so surviving checkouts still receive membership refreshes.
+#[cfg(unix)]
+fn deleting_checkout(state: &Registry, workspace_id: &str) -> bool {
+    state.operations.live().any(|(_, op)| {
+        op.workspace_id == workspace_id
+            && !op.phase.terminal()
+            && op
+                .cleanup
+                .as_ref()
+                .is_some_and(|cleanup| cleanup.delete_checkout)
+    })
+}
+
+/// Whether `workspace`'s checkout is still kept: neither marked deleted nor
+/// targeted by an active checkout-deleting cleanup operation.
+#[cfg(unix)]
+fn keeps_checkout(state: &Registry, workspace: &Workspace) -> bool {
+    workspace
+        .removal
+        .as_ref()
+        .is_none_or(|retired| retired.checkout != "deleted")
+        && !deleting_checkout(state, &workspace.id)
+}
+
+#[cfg(unix)]
+fn is_removing_or_deleted_in(state: &Registry, project: &Path, checkout: &Path) -> bool {
+    let canonical_checkout = checkout.canonicalize().ok();
+    let target = canonical_checkout.as_deref().unwrap_or(checkout);
+    for workspace in state.workspaces.values() {
+        let recorded = project.join(&workspace.checkout.path);
+        let same = recorded == checkout
+            || recorded == target
+            || recorded
+                .canonicalize()
+                .is_ok_and(|resolved| resolved == target);
+        if same && keeps_checkout(state, workspace) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `checkout` in `project` is currently undergoing checkout deletion,
+/// has already had its checkout deleted, or no longer belongs to any workspace
+/// in the project's registry. Returns `false` for active workspaces, tombstones
+/// that kept their checkout, or when state cannot be read.
+#[cfg(unix)]
+pub(crate) fn is_removing_or_deleted(project: &Path, checkout: &Path) -> bool {
+    let state_root = project.join(project::STATE);
+    if !state_root.join("format.json").exists() {
+        return false;
+    }
+    let Ok(state) = super::storage::Store::snapshot(&state_root) else {
+        return false;
+    };
+    is_removing_or_deleted_in(&state, project, checkout)
+}
+
+/// Filters a project's queued checkouts against one registry snapshot,
+/// precomputing the set of kept checkout paths once so eligibility scales with
+/// `O(W + C log W)` rather than `O(C * W)` canonicalizations.
+#[cfg(unix)]
+pub(crate) fn filter_eligible(
+    project: &Path,
+    checkouts: &std::collections::BTreeSet<PathBuf>,
+) -> Vec<PathBuf> {
+    let state_root = project.join(project::STATE);
+    let snapshot = state_root
+        .join("format.json")
+        .exists()
+        .then(|| super::storage::Store::snapshot(&state_root).ok())
+        .flatten();
+    let kept: Option<std::collections::BTreeSet<PathBuf>> = snapshot.as_ref().map(|state| {
+        let mut paths = std::collections::BTreeSet::new();
+        for workspace in state.workspaces.values() {
+            if !keeps_checkout(state, workspace) {
+                continue;
+            }
+            let recorded = project.join(&workspace.checkout.path);
+            if let Ok(resolved) = recorded.canonicalize() {
+                paths.insert(resolved);
+            }
+            paths.insert(recorded);
+        }
+        paths
+    });
+    checkouts
+        .iter()
+        .filter(|checkout| {
+            if !checkout.is_dir() {
+                return false;
+            }
+            if checkout.as_path() == project {
+                return true;
+            }
+            let Some(kept) = &kept else {
+                return true;
+            };
+            kept.contains(checkout.as_path())
+                || checkout
+                    .canonicalize()
+                    .is_ok_and(|resolved| kept.contains(&resolved))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Queues a directory-access refresh for `workspace_id`'s checkout after a
+/// checkout-deleting cleanup fails, is cancelled, or needs recovery, so a
+/// checkout skipped during sibling deletions drops any stale sibling grants.
+#[cfg(unix)]
+pub(crate) fn refresh_checkout(root: &Path, state: &Registry, workspace_id: &str) {
+    let Some(workspace) = state.workspaces.get(workspace_id) else {
+        return;
+    };
+    if !keeps_checkout(state, workspace) {
+        return;
+    }
+    let project_root = project::root_of(root);
+    let checkout = project_root.join(&workspace.checkout.path);
+    if !checkout.is_dir() {
+        return;
+    }
+    crate::integrations::agent_config::directory_access::reconcile_in_background(
+        project_root.to_owned(),
+        vec![checkout],
+    );
+}
+
+#[cfg(not(unix))]
+pub(crate) fn refresh_checkout(_: &Path, _: &Registry, _: &str) {}
+
 /// Rewrites the record of the state folder `root` when the stored one differs
 /// or is missing, not private, or not a single link. Best effort: a record
 /// that could not be written leaves new checkouts unlisted until the next
@@ -291,21 +425,32 @@ pub(crate) fn publish(root: &Path, root_id: &str, state: &Registry) {
         eprintln!("hub: the per-user workspace record was not updated: {error}");
         return;
     }
-    // Membership changed: bring each member's directory access up to date,
-    // and withdraw Hub's grants from checkouts the record no longer lists.
+    // Membership changed: bring each surviving member's directory access up to
+    // date, and withdraw Hub's grants from departed checkouts that were kept.
+    // Checkouts undergoing deletion, already deleted, or replaced are skipped.
     // Attached checkouts are borrowed, so Hub writes no settings in them.
-    let listed = |record: &Record| -> Vec<PathBuf> {
-        record
-            .workspaces
-            .iter()
-            .map(|l| l.checkout.clone())
-            .collect()
-    };
     let mut members = vec![current.project.clone()];
-    members.extend(listed(&current));
-    for checkout in stored.as_ref().map_or_default(listed) {
-        if !members.contains(&checkout) {
-            members.push(checkout);
+    for listed in &current.workspaces {
+        if !deleting_checkout(state, &listed.id) {
+            members.push(listed.checkout.clone());
+        }
+    }
+    if let Some(previous) = stored.as_ref() {
+        for listed in &previous.workspaces {
+            if current
+                .retained_bindings
+                .iter()
+                .any(|entry| entry.id == listed.id)
+            {
+                continue;
+            }
+            if state
+                .workspaces
+                .get(&listed.id)
+                .is_some_and(|workspace| keeps_checkout(state, workspace))
+            {
+                members.push(listed.checkout.clone());
+            }
         }
     }
     // Off the caller's store lock: Shield's setup in a member can take a while.
@@ -676,5 +821,157 @@ mod tests {
             members_of(&record, &feature, &feature),
             Vec::<PathBuf>::new()
         );
+    }
+
+    fn insert_cleanup_op(
+        state: &mut Registry,
+        project: &Path,
+        ws_id: &str,
+        phase: super::super::model::Phase,
+        delete_checkout: bool,
+        tombstone: Option<&str>,
+    ) {
+        let op_id = super::super::model::id().expect("operation id");
+        let reg_id = state.workspaces[ws_id].operation_id.clone();
+        let arguments = state.operations[&reg_id].arguments.clone();
+        let cleanup = super::super::model::Cleanup {
+            kind: if delete_checkout { "cleanup" } else { "remove" }.into(),
+            delete_checkout,
+            discard_changes: false,
+            digest: delete_checkout.then(|| "0".repeat(64)),
+            inventory: delete_checkout.then(|| project.join(project::STATE).join("inventory.json")),
+            results: std::collections::BTreeMap::new(),
+        };
+        let op = super::super::model::Operation {
+            id: op_id.clone(),
+            workspace_id: ws_id.to_owned(),
+            generation_id: op_id.clone(),
+            manager_id: op_id.clone(),
+            arguments,
+            phase,
+            cancellation_requested: false,
+            detail: None,
+            message: None,
+            failure_context: std::collections::BTreeMap::new(),
+            checkout_hooks: None,
+            checkout_agent_setup: None,
+            checkout_agent_setup_reason: None,
+            runtime_id: None,
+            runtime_command: None,
+            root_workspace: None,
+            cleanup: Some(cleanup),
+        };
+        state.operations.insert(op_id.clone(), op);
+        state.requests.insert(op_id.clone(), op_id.clone());
+        if let Some(checkout_state) = tombstone {
+            state.workspaces.get_mut(ws_id).expect("workspace").removal =
+                Some(super::super::model::Tombstone {
+                    operation_id: op_id,
+                    removed_at: 1,
+                    checkout: checkout_state.into(),
+                });
+        }
+    }
+
+    fn seed_checkout_lifecycle_fixture(
+        project: &Path,
+        base: &Path,
+    ) -> (std::sync::Arc<super::super::engine::Engine>, [String; 5]) {
+        let engine = std::sync::Arc::new(
+            super::super::engine::Engine::open(&project.join(project::STATE)).expect("open engine"),
+        );
+        let names = ["active", "removing", "deleted", "retained", "recovering"];
+        let ids: [String; 5] = names.map(|name| {
+            let path = base.join(format!("acme-{name}"));
+            let req = super::super::model::id().expect("request id");
+            let (op, _) = engine
+                .reserve(name.into(), project, &path, &req)
+                .expect("reserve workspace");
+            engine
+                .work(&op.id, &op.generation_id, false)
+                .expect("complete attach");
+            op.workspace_id
+        });
+        {
+            let mut store = engine.store.lock().expect("lock store");
+            store
+                .update(|state| {
+                    use super::super::model::Phase;
+                    insert_cleanup_op(state, project, &ids[1], Phase::EffectPending, true, None);
+                    insert_cleanup_op(
+                        state,
+                        project,
+                        &ids[2],
+                        Phase::Succeeded,
+                        true,
+                        Some("deleted"),
+                    );
+                    insert_cleanup_op(
+                        state,
+                        project,
+                        &ids[3],
+                        Phase::Succeeded,
+                        false,
+                        Some("retained"),
+                    );
+                    insert_cleanup_op(state, project, &ids[4], Phase::RecoveryRequired, true, None);
+                    Ok(())
+                })
+                .expect("seed lifecycle operations");
+        }
+        (engine, ids)
+    }
+
+    #[test]
+    fn removing_and_deleted_checkouts_are_detected_while_active_and_retained_stay_eligible() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let project = base.join("acme");
+        let active = base.join("acme-active");
+        let removing = base.join("acme-removing");
+        let deleted = base.join("acme-deleted");
+        let retained = base.join("acme-retained");
+        let recovering = base.join("acme-recovering");
+        let forgotten = base.join("acme-forgotten");
+        for folder in [
+            &project,
+            &active,
+            &removing,
+            &deleted,
+            &retained,
+            &recovering,
+            &forgotten,
+        ] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let (engine, ids) = seed_checkout_lifecycle_fixture(&project, &base);
+        {
+            let store = engine.store.lock().unwrap();
+            assert!(!deleting_checkout(&store.state, &ids[0]));
+            assert!(deleting_checkout(&store.state, &ids[1]));
+            assert!(!deleting_checkout(&store.state, &ids[4]));
+        }
+        super::super::engine::release(engine);
+
+        assert!(!is_removing_or_deleted(&project, &active));
+        assert!(!is_removing_or_deleted(&project, &retained));
+        assert!(!is_removing_or_deleted(&project, &recovering));
+        assert!(is_removing_or_deleted(&project, &removing));
+        assert!(is_removing_or_deleted(&project, &deleted));
+        assert!(is_removing_or_deleted(&project, &forgotten));
+        let all = std::collections::BTreeSet::from([
+            project.clone(),
+            active.clone(),
+            retained.clone(),
+            recovering.clone(),
+            removing,
+            deleted,
+            forgotten,
+        ]);
+        assert_eq!(
+            filter_eligible(&project, &all),
+            vec![project, active, recovering, retained]
+        );
+        crate::integrations::agent_config::directory_access::finish_background();
     }
 }

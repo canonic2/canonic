@@ -1181,19 +1181,43 @@ impl Store {
     }
 
     pub(crate) fn handover_outcomes(&self, bytes: &[u8]) -> Result<()> {
+        self.publish_outcomes(
+            "handover-history.json",
+            1024 * 1024,
+            "handover_history",
+            "outcome publication cannot verify its path or capacity",
+            bytes,
+        )
+    }
+
+    pub(crate) fn removal_forgets(&self, bytes: &[u8]) -> Result<()> {
+        self.publish_outcomes(
+            super::removal::forgets::FILE,
+            super::removal::forgets::MAX_BYTES,
+            "removal_forgets",
+            "forgotten removal outcomes cannot verify path or capacity",
+            bytes,
+        )
+    }
+
+    fn publish_outcomes(
+        &self,
+        file: &str,
+        limit: usize,
+        code: &str,
+        detail: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
         if !self.owns_writer() {
             return Err(Error::new(
                 "handover_fenced",
                 "outcome publication needs the current writer",
             ));
         }
-        if !self.opened_here() || self.poisoned || bytes.len() > 1024 * 1024 {
-            return Err(Error::new(
-                "handover_history",
-                "outcome publication cannot verify its path or capacity",
-            ));
+        if !self.opened_here() || self.poisoned || bytes.len() > limit {
+            return Err(Error::new(code, detail));
         }
-        atomic(&self.root.join("handover-history.json"), bytes)
+        atomic(&self.root.join(file), bytes)
     }
 
     #[cfg(unix)]
@@ -1566,7 +1590,8 @@ fn remove_interrupted_writes(root: &Path) {
         if (name.starts_with("journal.")
             || name.starts_with("registry.")
             || name.starts_with("format.")
-            || name.starts_with("manager."))
+            || name.starts_with("manager.")
+            || name.starts_with("removal-forgets."))
             && name.ends_with(".pending")
             && entry.file_type().is_ok_and(|kind| kind.is_file())
         {
