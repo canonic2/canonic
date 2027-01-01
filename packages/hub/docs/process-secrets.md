@@ -309,6 +309,22 @@ destinations:
 | Keeper Secrets Manager | `kind: keeper-secrets-manager`, absolute `ksm` `executable`, `record_uid`, `field`, and `config_entry`. Store the initialized client configuration as base64. The field type or label must select one string. [Keeper CLI setup](https://docs.keeper.io/keeperpam/secrets-manager/secrets-manager-command-line-interface) · [Get a record](https://docs.keeper.io/keeperpam/secrets-manager/secrets-manager-command-line-interface/secret-command#get) |
 | CyberArk Conjur | `kind: cyberark-conjur`, `endpoint`, optional `api_prefix` such as `api`, `account`, `login`, `variable`, and `api_key_entry`. Use an API key scoped to the configured variable. [Conjur API example](https://github.com/cyberark/conjur-quickstart) |
 
+For other readers, use the following provider fields. Each executable must
+be an absolute path to a trusted installation. Use a dedicated signed-in
+profile. CLI login fields are `username` or `password`.
+
+| Kind | Settings |
+| --- | --- |
+| `1password-cli` | `executable` for op, `account`, `reference` using vault, item and field IDs as above. An OTP field can end in `?attribute=otp` |
+| `bitwarden` | `executable` for bw, `session_entry` in the host credential store, `item` ID and `field` |
+| `lastpass`, `dashlane`, `nordpass` | `executable` for lpass, dcli or np, `item` ID and `field` |
+| `proton-pass` | `executable` for pass-cli, `share` ID, `item` ID and `field` |
+| `keepass` | KeePassXC CLI `executable`, absolute `database` and `key_file`, `entry` path and `field` for a key-file-only database |
+| `sops` | `executable`, absolute encrypted `file` and ordered `keys`, for example `[app, token]` |
+| `pulumi-esc` | Pulumi CLI `executable`, `environment` as org/project/name and dotted `property` selecting a string |
+| `openbao` | Same settings as Vault KV v2 |
+| `akeyless` | API `endpoint`, absolute `name` of a static secret and `token_entry` |
+
 Use an HTTPS origin such as `https://vault.example.com` as the endpoint. A CI
 job provisions its provider's signed assertion into the configured absolute,
 owner-private file. Hub uses it during authentication and supplies the selected

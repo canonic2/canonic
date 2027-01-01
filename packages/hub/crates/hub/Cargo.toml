@@ -18,6 +18,7 @@ path = "src/bin/hub-proxy-connector.rs"
 
 [dependencies]
 canonic-cli-update = { path = "../../../cli-update" }
+canonic-connection-kit = { path = "../../../connection-kit/crates/connection-kit", version = "0.1.0", features = ["providers"] }
 canonic-connection-kit-oauth = { path = "../../../connection-kit/crates/connection-kit-oauth", version = "0.1.0" }
 canonic-connection-kit-store = { path = "../../../connection-kit/crates/connection-kit-store", version = "0.1.0" }
 canonic-hub-foundation = { path = "../hub-foundation", features = ["mcp-errors"] }
@@ -51,7 +52,6 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs
 webpki-roots = "1.0"
 base64 = "0.23"
 url = "2.5.9"
-keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 
 [build-dependencies]
 sha2.workspace = true
@@ -68,7 +68,6 @@ signal-hook = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "0.15.0"
-security-framework = "3.7"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_IO", "Win32_System_Threading"] }

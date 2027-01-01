@@ -10,7 +10,7 @@ The virtual workspace keeps its lockfile and common settings at the root.
 Each member lives in `crates/` and inherits the version and lints.
 
 - `connection-kit` binds accounts and dispatches authorized requests. It
-  exports the components as `oauth` and `store`.
+  exports the components as `oauth` and `store`. The optional `providers` feature adds the provider catalog, host resource interface and credential broker. Enable `native` for OS password lookup. Tests use synthetic host resources and fixture executables.
 - `connection-kit-oauth` implements the [OAuth client](docs/oauth.md) and
   bearer challenge parsing. The host owns session metadata.
 - `connection-kit-store` owns memory and native stores. Platform adapters

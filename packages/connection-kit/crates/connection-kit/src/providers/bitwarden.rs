@@ -1,7 +1,7 @@
 //! Reads a Bitwarden Secrets Manager secret using its machine-account CLI.
 
+use super::Result;
 use super::{Resolver, Settings, cli, error, id, keychain, origin, string};
-use crate::workspaces::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, time::Instant};
@@ -21,10 +21,10 @@ impl Settings for Bitwarden {
 }
 
 impl Resolver for Bitwarden {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         let endpoint = origin(&self.endpoint, "Bitwarden")?;
         let secret_id = id(&self.secret_id)?;
-        let token = keychain::token(&self.token_entry)?;
+        let token = keychain::token(host, &self.token_entry)?;
         let data = cli::json(
             &self.executable,
             &[
@@ -66,10 +66,13 @@ fn exact_value(data: &Value, secret_id: &str) -> Result<String> {
 #[test]
 fn bitwarden_reads_only_the_requested_secret_id() {
     let data = serde_json::json!({"id":"fixture-id","value":"fixture"});
-    assert_eq!(exact_value(&data, "fixture-id").unwrap(), "fixture");
+    assert_eq!(
+        exact_value(&data, "fixture-id").expect("fixture"),
+        "fixture"
+    );
     assert!(exact_value(&data, "different").is_err());
     assert_eq!(
-        exact_value(&serde_json::json!([&data]), "fixture-id").unwrap(),
+        exact_value(&serde_json::json!([&data]), "fixture-id").expect("fixture"),
         "fixture"
     );
     assert!(exact_value(&serde_json::json!([&data, &data]), "fixture-id").is_err());

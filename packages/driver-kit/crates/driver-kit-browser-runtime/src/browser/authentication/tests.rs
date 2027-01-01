@@ -15,6 +15,7 @@ fn css(selector: &str) -> Locator {
 fn journey() -> Journey {
     Journey {
         origin: ORIGIN.into(),
+        trusted: None,
         username: Some(css("#username")),
         password: css("#password"),
         submit: css("#submit"),

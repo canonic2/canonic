@@ -1,7 +1,7 @@
 //! Bounded local vendor CLI execution with a clean environment and private output.
 
+use super::Result;
 use super::{RESPONSE_LIMIT, error, parse_json};
-use crate::workspaces::Result;
 use serde_json::Value;
 use std::{
     io::Read,
@@ -19,8 +19,23 @@ pub(super) fn json(
     environment: &[(&str, &str)],
     deadline: Instant,
 ) -> Result<Value> {
-    let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
-    super::super::check_deadline(deadline)?;
+    parse_json(&output(
+        executable,
+        arguments,
+        home,
+        environment,
+        deadline.min(Instant::now() + Duration::from_secs(8)),
+    )?)
+}
+
+pub(super) fn output(
+    executable: &Path,
+    arguments: &[&str],
+    home: Option<&Path>,
+    environment: &[(&str, &str)],
+    deadline: Instant,
+) -> Result<Zeroizing<Vec<u8>>> {
+    super::check_deadline(deadline)?;
     let executable = executable
         .is_absolute()
         .then(|| executable.canonicalize().ok())
@@ -85,19 +100,19 @@ pub(super) fn json(
             if !status.success() {
                 return Err(unavailable());
             }
-            return parse_json(&bytes);
+            return Ok(bytes);
         }
         wait(deadline)?;
     }
 }
 
 fn wait(deadline: Instant) -> Result<()> {
-    super::super::check_deadline(deadline)?;
+    super::check_deadline(deadline)?;
     thread::sleep(Duration::from_millis(10));
     Ok(())
 }
 
-fn unavailable() -> crate::workspaces::Error {
+fn unavailable() -> super::Error {
     error(
         "secret_provider_unavailable",
         "vendor CLI failed; verify the host executable and its authentication",
@@ -112,11 +127,9 @@ impl Drop for OwnedChild {
             // The leader has never been reaped on this path, so its PID
             // cannot yet identify another command.
             #[cfg(unix)]
-            if let Ok(pid) = i32::try_from(child.id()) {
-                let _ = nix::sys::signal::killpg(
-                    nix::unistd::Pid::from_raw(pid),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
+            {
+                let group = rustix::process::Pid::from_child(child);
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -141,7 +154,7 @@ mod tests {
             &[("FIXTURE_TOKEN", "fixture")],
             deadline,
         )
-        .unwrap();
+        .expect("fixture");
         assert_eq!(result["value"], "fixture");
         let failure = json(
             Path::new("/bin/sh"),
@@ -150,7 +163,7 @@ mod tests {
             &[("FIXTURE_TOKEN", "private-fixture")],
             deadline,
         )
-        .unwrap_err();
+        .expect_err("expected refusal");
         assert_eq!(failure.code, "secret_provider_unavailable");
         assert!(!failure.message.contains("private-fixture"));
     }
@@ -165,7 +178,7 @@ mod tests {
             &[],
             deadline,
         )
-        .unwrap_err();
+        .expect_err("expected refusal");
         assert_eq!(failure.code, "secret_provider_timeout");
         assert!(Instant::now().saturating_duration_since(deadline) < Duration::from_secs(2));
     }

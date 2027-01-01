@@ -18,6 +18,12 @@ Add only the crates your application needs, or enable a platform feature on
   tracing and capture. For HTTP contexts alone use `canonic-driver-kit-http`.
   On Linux, browser capture requires the GStreamer core and base development
   packages. HTTP clients can build without them.
+  For browser sign-in with an external broker, add `trusted: None` to Rust
+  `authentication::Journey` literals. The JSON shape is unchanged. A trusted
+  Rust host can attach a one-use `TrustedLogin` to a private page instead.
+  Custom `Pages` implementations must supply `main_document` with a committed
+  HTTP or HTTPS origin and the matching frame generation from the browser
+  protocol. Sign-in and status refuse when this evidence is unavailable.
 - **Android** (`canonic-driver-kit-android`): ADB transport, UI hierarchy,
   gestures, screenshots, app management, network control and playback helper.
   Requires JDK 17+ and Android SDK platform 36 / Build Tools 36.0.0 at build time.

@@ -1,8 +1,7 @@
 //! Reads a single AWS Secrets Manager ARN with an explicit AWS CLI profile.
 
+use super::Result;
 use super::{Resolver, Settings, cli, error, id, string};
-use crate::integrations::mcp_auth::{Home, Overrides};
-use crate::workspaces::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, time::Instant};
@@ -23,15 +22,10 @@ impl Settings for Aws {
 }
 
 impl Resolver for Aws {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         arn(&self.secret_arn, id(&self.region)?)?;
         let profile = id(&self.profile)?;
-        let home = Home::locate(&Overrides::from_environment()).map_err(|_| {
-            error(
-                "secret_provider_config",
-                "could not resolve the host AWS profile directory",
-            )
-        })?;
+        let home = super::home(host, Self::ID)?;
         let data = cli::json(
             &self.executable,
             &[
@@ -48,7 +42,7 @@ impl Resolver for Aws {
                 "--no-cli-pager",
                 "--no-cli-auto-prompt",
             ],
-            home.dir().parent(),
+            Some(&home),
             &[
                 ("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true"),
                 ("AWS_EC2_METADATA_DISABLED", "true"),
@@ -118,7 +112,7 @@ fn aws_requires_the_exact_arn_and_reads_one_optional_json_key() {
     assert!(arn(requested, "us-east-1").is_err());
     let data = serde_json::json!({"ARN": requested, "SecretString":"{\"TOKEN\":\"fixture\",\"OTHER\":\"different\"}"});
     assert_eq!(
-        exact_value(&data, requested, Some("TOKEN")).unwrap(),
+        exact_value(&data, requested, Some("TOKEN")).expect("fixture"),
         "fixture"
     );
     assert!(exact_value(&data, "another", None).is_err());

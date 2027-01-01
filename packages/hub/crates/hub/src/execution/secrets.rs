@@ -476,9 +476,12 @@ impl<'a> Resolver<'a> {
                     )?
                 };
                 authorize(grant, &self.checkout, self.approved_revision.as_deref())?;
-                let value = grant.provider.resolve(deadline)?;
+                let mut value = grant
+                    .provider
+                    .resolve(&providers::Resources, deadline)
+                    .map_err(|failure| Error::new(failure.code, failure.message))?;
                 Ok((
-                    value,
+                    std::mem::take(&mut *value),
                     format!("{}:{name}", grant.provider.name()),
                     Some(super::process::digest(grant)?),
                 ))
@@ -896,24 +899,6 @@ fn diagnostic_field(path: &str) -> Option<&str> {
             byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'[' | b']' | b'?')
         }))
     .then_some(path)
-}
-
-fn read_assertion(path: &Path) -> Result<Zeroizing<String>> {
-    let error = || {
-        Error::new(
-            "secret_sign_in_required",
-            "provision the configured private CI workload assertion file",
-        )
-    };
-    if !path.is_absolute() {
-        return Err(error());
-    }
-    let bytes = private_bytes(path, providers::VALUE_LIMIT).map_err(|_| error())?;
-    let value = std::str::from_utf8(&bytes).map_err(|_| error())?.trim();
-    if value.is_empty() || value.contains(char::is_whitespace) {
-        return Err(error());
-    }
-    Ok(Zeroizing::new(value.into()))
 }
 
 pub(crate) fn private_bytes(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>> {

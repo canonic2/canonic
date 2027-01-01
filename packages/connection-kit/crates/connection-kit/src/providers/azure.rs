@@ -1,9 +1,9 @@
 //! Reads one Azure Key Vault secret with an Entra service principal.
 
+use super::Result;
 use super::{
     Resolver, Settings, agent, append_path, bearer, error, id, keychain, origin, response, string,
 };
-use crate::workspaces::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Instant;
@@ -27,7 +27,7 @@ impl Settings for Azure {
 }
 
 impl Resolver for Azure {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         let vault = origin(&self.endpoint, "Azure Key Vault")?;
         if !vault
             .host_str()
@@ -50,7 +50,7 @@ impl Resolver for Azure {
 
         let tenant = id(&self.tenant_id)?;
         let client = id(&self.client_id)?;
-        let secret_material = keychain::token(&self.client_secret_entry)?;
+        let secret_material = keychain::token(host, &self.client_secret_entry)?;
         let mut token_url = origin("https://login.microsoftonline.com", "Microsoft Entra")?;
         append_path(&mut token_url, &[tenant, "oauth2", "v2.0", "token"])?;
         let form = Zeroizing::new(
@@ -109,14 +109,14 @@ fn exact_value(data: &Value, vault: &Url, secret: &str, version: Option<&str>) -
 #[cfg(test)]
 #[test]
 fn azure_requires_a_matching_vault_name_and_pinned_version() {
-    let vault = origin("https://fixture.vault.azure.net", "Azure").unwrap();
+    let vault = origin("https://fixture.vault.azure.net", "Azure").expect("fixture");
     let data = serde_json::json!({"id":"https://fixture.vault.azure.net/secrets/api-token/abcdef","value":"fixture"});
     assert_eq!(
-        exact_value(&data, &vault, "API-TOKEN", None).unwrap(),
+        exact_value(&data, &vault, "API-TOKEN", None).expect("fixture"),
         "fixture"
     );
     assert!(exact_value(&data, &vault, "api-token", Some("another")).is_err());
     assert!(exact_value(&data, &vault, "other", None).is_err());
-    let other = origin("https://other.vault.azure.net", "Azure").unwrap();
+    let other = origin("https://other.vault.azure.net", "Azure").expect("fixture");
     assert!(exact_value(&data, &other, "api-token", None).is_err());
 }

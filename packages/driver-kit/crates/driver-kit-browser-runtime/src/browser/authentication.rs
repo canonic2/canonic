@@ -37,6 +37,9 @@ const BROKER_CODES: [&str; 6] = [
     "UNAVAILABLE",
 ];
 
+mod trusted;
+pub use trusted::TrustedLogin;
+
 /// The application's sign-in screen, outcome detectors and identity reader.
 /// Locators are document-independent; element references are refused.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,6 +47,9 @@ const BROKER_CODES: [&str; 6] = [
 pub struct Journey {
     /// The exact origin whose main document may receive credential values.
     pub origin: String,
+    /// Rust-only login capability for a private session. Use None for an external broker.
+    #[serde(skip)]
+    pub trusted: Option<TrustedLogin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<Locator>,
     pub password: Locator,
@@ -65,6 +71,10 @@ pub struct Journey {
     pub identity: Option<Locator>,
 }
 impl Journey {
+    fn check_authority(&self) -> Result<(), Error> {
+        self.trusted.as_ref().map_or(Ok(()), TrustedLogin::check)
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         super::settings::validate_origin(&self.origin)?;
         if !(self.origin.starts_with("https://") || self.origin.starts_with("http://")) {
@@ -441,9 +451,18 @@ async fn resolve(
     Ok(values)
 }
 
+/// One observation of the browser's committed origin and frame generation.
+pub type DocumentRead<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Result<(String, Reference), Error>> + Send + 'a>>;
+
 /// The owned browser operations a journey composes. Implementations run them
 /// through the backend's own input owner and refuse unenforceable secrecy.
 pub trait Pages {
+    /// Return the committed main document's origin and generation together.
+    /// Use browser protocol evidence. No page-provided script result can authorize input.
+    fn main_document(&mut self, _page: Reference, _deadline: Instant) -> DocumentRead<'_> {
+        Box::pin(async { Err("DOCUMENT_UNAVAILABLE".into()) })
+    }
     fn run(
         &mut self,
         request: super::contract::Request,
@@ -463,46 +482,19 @@ pub trait Pages {
     ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
-fn evaluate(page: Reference, expression: &str) -> super::contract::Request {
-    super::contract::Request::Evaluate {
-        scope: page,
-        expression: format!("async () => JSON.stringify(await ({expression})())"),
-        is_function: Some(true),
-        argument: Default::default(),
-        return_handle: false,
-    }
+/// Parse only committed HTTP(S) URLs from the browser. Never retain full URLs.
+#[must_use]
+pub fn committed_origin(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    matches!(url.scheme(), "https" | "http").then(|| url.origin().ascii_serialization())
 }
-fn evaluated(value: &Value) -> Result<Value, Error> {
-    serde_json::from_str(value["value"]["value"].as_str().ok_or("BACKEND_PROTOCOL")?)
-        .map_err(|_| Error::from("BACKEND_PROTOCOL"))
-}
-/// The main document's origin and frame reference. A frame reference names
-/// one document, so actions bound to it refuse after a navigation.
+
 async fn document(
     pages: &mut impl Pages,
     page: Reference,
     deadline: Instant,
 ) -> Result<(String, Reference), Error> {
-    let origin = evaluated(
-        &pages
-            .run(evaluate(page, "() => location.origin"), deadline)
-            .await?,
-    )?;
-    let read = pages
-        .run(
-            super::contract::Request::PageRead {
-                page,
-                frame: None,
-                locator: None,
-                read: Read::Count,
-                max_bytes: 4096,
-            },
-            deadline,
-        )
-        .await?;
-    let frame =
-        Reference::deserialize(&read["frame"]).map_err(|_| Error::from("BACKEND_PROTOCOL"))?;
-    Ok((origin.as_str().ok_or("BACKEND_PROTOCOL")?.to_owned(), frame))
+    pages.main_document(page, deadline).await
 }
 /// Whether `locator` is visible now, or `None` when no probe evaluated before
 /// `deadline`. A probe that times out may not have run at all, so only a met
@@ -734,7 +726,13 @@ pub fn validate_sign_in(
     journey: &Journey,
     expected: Option<&str>,
 ) -> Result<(), &'static str> {
-    validate_name(broker, "INVALID_BROKER_NAME")?;
+    if journey.trusted.is_some() {
+        if !broker.is_empty() {
+            return Err("INVALID_BROKER_NAME");
+        }
+    } else {
+        validate_name(broker, "INVALID_BROKER_NAME")?;
+    }
     validate_name(account, "INVALID_ACCOUNT_NAME")?;
     validate_status(journey, expected)
 }
@@ -785,7 +783,7 @@ pub async fn execute(
                 journey: &journey,
                 expected_identity: expected_identity.as_deref(),
             };
-            sign_in(pages, &broker_directory()?, request, deadline).await
+            run_sign_in(pages, None, request, deadline).await
         }
         Request::AuthStatus {
             page,
@@ -815,6 +813,15 @@ pub async fn sign_in(
     request: SignIn<'_>,
     deadline: Instant,
 ) -> Result<Value, Error> {
+    run_sign_in(pages, Some(directory), request, deadline).await
+}
+
+async fn run_sign_in(
+    pages: &mut impl Pages,
+    directory: Option<&Path>,
+    request: SignIn<'_>,
+    deadline: Instant,
+) -> Result<Value, Error> {
     request.validate()?;
     let SignIn {
         page,
@@ -831,6 +838,7 @@ pub async fn sign_in(
         return Err(error);
     }
     match state(pages, page, journey, deadline).await? {
+        State::SignedIn if journey.trusted.is_some() => return Err("NOT_ON_SIGN_IN".into()),
         State::SignedIn => {
             let identity =
                 identity(pages, page, journey, expected_identity, None, deadline).await?;
@@ -845,16 +853,63 @@ pub async fn sign_in(
         }
         State::SignedOut => {}
     }
-    let values = resolve(directory, broker, account, &journey.origin, deadline).await?;
+    let values = if let Some(trusted) = &journey.trusted {
+        trusted.resolve(page, account, &origin, deadline).await?
+    } else {
+        let root;
+        let directory = if let Some(directory) = directory {
+            directory
+        } else {
+            root = broker_directory()?;
+            &root
+        };
+        resolve(directory, broker, account, &journey.origin, deadline).await?
+    };
     // The decision binds the document: a navigation while resolving refuses.
     let (current_origin, current) = document(pages, page, deadline).await?;
     if current_origin != journey.origin || current != frame {
         return Err("DOCUMENT_CHANGED".into());
     }
     pages.secret_policy(page)?;
+    journey.check_authority()?;
     let context = pages.withhold_request_bodies(page)?;
     let entered = enter(pages, page, frame, journey, &values, deadline).await;
     pages.release_request_bodies(context).await;
+    if journey.trusted.is_some() {
+        let confirm = async {
+            entered?;
+            journey.check_authority()?;
+            let (origin, frame) = document(pages, page, deadline).await?;
+            if origin != journey.origin {
+                return Err(Error::from("ORIGIN_MISMATCH"));
+            }
+            if state(pages, page, journey, deadline).await? != State::SignedIn {
+                return Err("SIGN_IN_OUTCOME_UNKNOWN".into());
+            }
+            identity(
+                pages,
+                page,
+                journey,
+                expected_identity,
+                Some(&values),
+                deadline,
+            )
+            .await?;
+            if document(pages, page, deadline).await? != (origin, frame) {
+                return Err("DOCUMENT_CHANGED".into());
+            }
+            journey.check_authority()
+        }
+        .await;
+        // Nothing observed on a credential page is safe diagnostic text.
+        // Input may already have reached it, so a new attempt is unsafe.
+        confirm.map_err(|error| {
+            Error::from(error.code).with_partial(json!({"dispatchCompleted":true}))
+        })?;
+        return Ok(
+            json!({"action":"signed_in","signedIn":true,"valuesReturned":false,"replayed":false}),
+        );
+    }
     let otp_entered = entered?;
     let identity = identity(
         pages,
@@ -864,12 +919,53 @@ pub async fn sign_in(
         Some(&values),
         deadline,
     )
-    .await;
-    drop(values);
-    let identity = identity?;
+    .await?;
     Ok(
         json!({"page":page,"action":"signed_in","signedIn":true,"identity":identity,"broker":broker,"account":account,"origin":journey.origin,"otpEntered":otp_entered,"valuesReturned":false,"replayed":false}),
     )
+}
+
+async fn enter_code(
+    pages: &mut impl Pages,
+    page: Reference,
+    journey: &Journey,
+    otp: &Locator,
+    values: &Values,
+    deadline: Instant,
+) -> Result<(), Error> {
+    let Some(code) = &values.otp else {
+        let mut error = Error::from("MFA_REQUIRED");
+        error.partial =
+            Some(json!({"page":page,"submitted":true,"brokerSuppliesOtp":false,"replayed":false}));
+        return Err(error);
+    };
+    // Submission can navigate anywhere: the code goes only to the
+    // journey's origin, in the document showing the field.
+    let (origin, shown) = document(pages, page, deadline)
+        .await
+        .map_err(|error| entry_error(error, "outcome", page))?;
+    if origin != journey.origin {
+        let mut error = Error::from("ORIGIN_MISMATCH");
+        error.partial = Some(
+            json!({"page":page,"step":"otp","submitted":true,"origin":origin,"expectedOrigin":journey.origin,"otpEntered":false,"valuesReturned":false,"replayed":false,"nextAction":"auth_status"}),
+        );
+        return Err(error);
+    }
+    journey.check_authority()?;
+    pages
+        .run(fill(page, shown, otp, code), deadline)
+        .await
+        .map_err(|error| entry_error(error, "otp", page))?;
+    let submit = journey
+        .otp_submit
+        .as_ref()
+        .ok_or("JOURNEY_OTP_INCOMPLETE")?;
+    journey.check_authority()?;
+    pages
+        .run(click(page, shown, submit), deadline)
+        .await
+        .map_err(|error| entry_error(error, "otp_submit", page))?;
+    Ok(())
 }
 
 /// Enters the values into the checked document `frame`, submits once and
@@ -888,6 +984,7 @@ async fn enter(
             .await
             .map_err(|error| entry_error(error, "username", page))?;
     }
+    journey.check_authority()?;
     pages
         .run(
             fill(page, frame, &journey.password, &values.password),
@@ -895,6 +992,7 @@ async fn enter(
         )
         .await
         .map_err(|error| entry_error(error, "password", page))?;
+    journey.check_authority()?;
     pages
         .run(click(page, frame, &journey.submit), deadline)
         .await
@@ -938,37 +1036,7 @@ async fn enter(
                 .map_err(|error| entry_error(error, step, page))?
                 == Some(true)
         {
-            let Some(code) = &values.otp else {
-                let mut error = Error::from("MFA_REQUIRED");
-                error.partial = Some(
-                    json!({"page":page,"submitted":true,"brokerSuppliesOtp":false,"replayed":false}),
-                );
-                return Err(error);
-            };
-            // Submission can navigate anywhere: the code goes only to the
-            // journey's origin, in the document showing the field.
-            let (origin, shown) = document(pages, page, deadline)
-                .await
-                .map_err(|error| entry_error(error, step, page))?;
-            if origin != journey.origin {
-                let mut error = Error::from("ORIGIN_MISMATCH");
-                error.partial = Some(
-                    json!({"page":page,"step":"otp","submitted":true,"origin":origin,"expectedOrigin":journey.origin,"otpEntered":false,"valuesReturned":false,"replayed":false,"nextAction":"auth_status"}),
-                );
-                return Err(error);
-            }
-            pages
-                .run(fill(page, shown, otp, code), deadline)
-                .await
-                .map_err(|error| entry_error(error, "otp", page))?;
-            let submit = journey
-                .otp_submit
-                .as_ref()
-                .ok_or("JOURNEY_OTP_INCOMPLETE")?;
-            pages
-                .run(click(page, shown, submit), deadline)
-                .await
-                .map_err(|error| entry_error(error, "otp_submit", page))?;
+            enter_code(pages, page, journey, otp, values, deadline).await?;
             otp_entered = true;
             continue;
         }

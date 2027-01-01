@@ -1,10 +1,10 @@
 //! Reads one version from Google Cloud Secret Manager.
 
+use super::Result;
 use super::{
     Resolver, Settings, VALUE_LIMIT, agent, append_path, bearer, error, id, keychain, origin,
     secret_text,
 };
-use crate::workspaces::Result;
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -37,7 +37,7 @@ impl Settings for Google {
 }
 
 impl Resolver for Google {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         let project = id(&self.project_number)?;
         if !numeric(project) {
             return Err(error(
@@ -65,25 +65,12 @@ impl Resolver for Google {
             ],
         )?;
         let token = match &self.auth {
-            Authentication::Keychain { entry } => keychain::token(entry)?,
-            Authentication::AccessTokenFile { path } => {
-                let failure = || {
-                    error(
-                        "secret_sign_in_required",
-                        "provision the configured private Google OAuth access token file",
-                    )
-                };
-                if !path.is_absolute() {
-                    return Err(failure());
-                }
-                let bytes =
-                    super::super::private_bytes(path, VALUE_LIMIT).map_err(|_| failure())?;
-                let value = std::str::from_utf8(&bytes).map_err(|_| failure())?.trim();
-                if value.is_empty() || value.contains(char::is_whitespace) {
-                    return Err(failure());
-                }
-                Zeroizing::new(value.to_owned())
-            }
+            Authentication::Keychain { entry } => keychain::token(host, entry)?,
+            Authentication::AccessTokenFile { path } => super::private_token(
+                host,
+                path,
+                "provision the configured private Google OAuth access token file",
+            )?,
         };
         let data = bearer(&agent(deadline)?, &url, &token)?;
         exact_value(&data, &parent, version)
@@ -131,8 +118,14 @@ fn exact_value(data: &Value, parent: &str, selected: &str) -> Result<String> {
 fn google_rejects_cross_secret_or_version_responses_and_decodes_text() {
     let parent = "projects/123/secrets/api-key/versions/";
     let data = serde_json::json!({"name":format!("{parent}7"),"payload":{"data":STANDARD.encode("fixture\n")}});
-    assert_eq!(exact_value(&data, parent, "latest").unwrap(), "fixture\n");
-    assert_eq!(exact_value(&data, parent, "7").unwrap(), "fixture\n");
+    assert_eq!(
+        exact_value(&data, parent, "latest").expect("fixture"),
+        "fixture\n"
+    );
+    assert_eq!(
+        exact_value(&data, parent, "7").expect("fixture"),
+        "fixture\n"
+    );
     assert!(exact_value(&data, parent, "8").is_err());
     assert!(exact_value(&data, "projects/234/secrets/api-key/versions/", "latest").is_err());
 }

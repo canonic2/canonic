@@ -1,10 +1,10 @@
 //! Resolves one shared secret using an Infisical Universal Auth identity.
 
+use super::Result;
 use super::{
     Resolver, Settings, agent, append_path, bearer, error, id, keychain, origin, path_segments,
     post, string,
 };
-use crate::workspaces::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -28,7 +28,7 @@ impl Settings for Infisical {
 }
 
 impl Resolver for Infisical {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         let mut url = origin(&self.endpoint, "Infisical")?;
         let mut login = url.clone();
         let secret = id(&self.secret)?;
@@ -57,7 +57,7 @@ impl Resolver for Infisical {
             &["api", "v1", "auth", "universal-auth", "login"],
         )?;
         let client_id = id(&self.client_id)?;
-        let client_secret = keychain::token(&self.client_secret_entry)?;
+        let client_secret = keychain::token(host, &self.client_secret_entry)?;
         let data = post(
             &agent(deadline)?,
             login.as_str(),
@@ -101,7 +101,7 @@ fn exact_value(
 fn infisical_requires_the_exact_project_environment_folder_and_key() {
     let mut data = json!({"secret":{"workspace":"project","environment":"dev","secretPath":"/billing","type":"shared","secretKey":"TOKEN","secretValue":"fixture"}});
     assert_eq!(
-        exact_value(&data, "project", "dev", "/billing", "TOKEN").unwrap(),
+        exact_value(&data, "project", "dev", "/billing", "TOKEN").expect("fixture"),
         "fixture"
     );
     assert!(exact_value(&data, "another", "dev", "/billing", "TOKEN").is_err());

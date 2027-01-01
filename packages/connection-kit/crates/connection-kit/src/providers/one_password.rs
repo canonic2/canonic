@@ -1,7 +1,7 @@
 //! Fetches a single field through 1Password Connect.
 
-use super::{Resolver, Settings, agent, append_path, error, get, id, keychain, origin, string};
-use crate::workspaces::Result;
+use super::Result;
+use super::{Resolver, Settings, agent, append_path, bearer, error, id, keychain, origin, string};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Instant;
@@ -20,23 +20,17 @@ impl Settings for Connect {
 }
 
 impl Resolver for Connect {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         let (vault, item, field) = reference(&self.reference)?;
         let mut url = origin(&self.endpoint, "1Password")?;
         append_path(&mut url, &["v1", "vaults", vault, "items", item])?;
-        let token = keychain::token(&self.token_entry)?;
-        let data = get(
-            &agent(deadline)?,
-            &url,
-            "Authorization",
-            &format!("Bearer {}", token.as_str()),
-            None,
-        )?;
+        let token = keychain::token(host, &self.token_entry)?;
+        let data = bearer(&agent(deadline)?, &url, &token)?;
         field_value(&data, vault, item, field)
     }
 }
 
-fn reference(reference: &str) -> Result<(&str, &str, &str)> {
+pub(super) fn reference(reference: &str) -> Result<(&str, &str, &str)> {
     let parts = reference
         .strip_prefix("op://")
         .unwrap_or("")
@@ -80,15 +74,15 @@ fn field_value(data: &Value, vault: &str, item: &str, field: &str) -> Result<Str
 fn connect_requires_exact_vault_item_and_unique_field() {
     use serde_json::json;
     let mut item = json!({"id":"item", "vault":{"id":"vault"}, "fields":[{"id":"token","value":"fixture\n$\n"}]});
-    let (vault, id, field) = reference("op://vault/item/token").unwrap();
+    let (vault, id, field) = reference("op://vault/item/token").expect("fixture");
     assert_eq!(
-        field_value(&item, vault, id, field).unwrap(),
+        field_value(&item, vault, id, field).expect("fixture"),
         "fixture\n$\n"
     );
     assert!(field_value(&item, "another", id, field).is_err());
     item["fields"]
         .as_array_mut()
-        .unwrap()
+        .expect("fixture")
         .push(json!({"id":"token","value":"ambiguous"}));
     assert!(field_value(&item, vault, id, field).is_err());
 }

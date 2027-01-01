@@ -1,10 +1,10 @@
 //! Resolves one Vault KV v2 field with token or JWT authentication.
 
+use super::Result;
 use super::{
     Resolver, Settings, agent, append_path, error, get, id, keychain, origin, path_segments, post,
     string,
 };
-use crate::workspaces::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Instant};
@@ -39,8 +39,24 @@ impl Settings for Vault {
     const AUTHENTICATION: &'static [&'static str] = &["keychain_token", "workload_identity"];
 }
 
+/// `OpenBao` accepts Vault KV v2 paths and headers.
+#[derive(Deserialize, Serialize)]
+#[serde(transparent)]
+pub(super) struct OpenBao(Vault);
+
+impl Settings for OpenBao {
+    const ID: &'static str = "openbao";
+    const AUTHENTICATION: &'static [&'static str] = Vault::AUTHENTICATION;
+}
+
+impl Resolver for OpenBao {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
+        self.0.resolve(host, deadline)
+    }
+}
+
 impl Resolver for Vault {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         let endpoint = origin(&self.endpoint, "Vault")?;
         let namespace = self.namespace.as_deref();
         if let Some(namespace) = namespace {
@@ -51,13 +67,13 @@ impl Resolver for Vault {
         segments.extend(path_segments(&self.path)?);
         append_path(&mut url, &segments)?;
         let token = match &self.auth {
-            Authentication::Keychain { entry } => keychain::token(entry)?,
+            Authentication::Keychain { entry } => keychain::token(host, entry)?,
             Authentication::WorkloadIdentity {
                 mount,
                 role,
                 assertion_file,
             } => {
-                let assertion = super::super::read_assertion(assertion_file)?;
+                let assertion = super::read_assertion(host, assertion_file)?;
                 let mut login = endpoint;
                 append_path(&mut login, &["v1", "auth", id(mount)?, "login"])?;
                 let data = post(
@@ -95,7 +111,7 @@ fn field_value(response: &Value, field: &str) -> Result<String> {
 fn vault_reads_the_exact_kv_field_and_rejects_dynamic_lease_payloads() {
     let mut response =
         json!({"lease_id":"", "data":{"data":{"token":"fixture"},"metadata":{"version":1}}});
-    assert_eq!(field_value(&response, "token").unwrap(), "fixture");
+    assert_eq!(field_value(&response, "token").expect("fixture"), "fixture");
     assert!(field_value(&response, "other").is_err());
     response["lease_id"] = json!("fixture-lease");
     assert!(field_value(&response, "token").is_err());

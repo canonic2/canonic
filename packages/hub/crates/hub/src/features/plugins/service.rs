@@ -1,6 +1,5 @@
 //! Shared CLI/MCP orchestration. Bindings use Hub's content transaction owner.
 
-use super::catalog::Plugin;
 use super::{ADAPTERS, Adapter, Binding, adapter, api, configuration, files::Files};
 use crate::execution::secrets::{PROVIDER_PLUGINS, ProviderPlugin, provider_plugin};
 use crate::features::task::api::mutation_input;
@@ -17,6 +16,12 @@ enum CatalogEntry {
     SecretProvider(&'static ProviderPlugin),
 }
 
+fn describe_provider(adapter: &ProviderPlugin) -> Value {
+    json!({"plugin":adapter.id(),"kind":"secret_provider","adapter_version":1,
+        "state":"available","selection":"host_grant",
+        "capabilities":{"resolve":true,"authentication":adapter.authentication()}})
+}
+
 impl CatalogEntry {
     fn id(self) -> &'static str {
         match self {
@@ -28,7 +33,7 @@ impl CatalogEntry {
     fn inspect(self, project: &Path, checkout: &Path, root: Option<&str>) -> Result<Value> {
         match self {
             Self::Workflow(adapter) => inspect(project, checkout, adapter, root),
-            Self::SecretProvider(adapter) => Ok(adapter.inspect()),
+            Self::SecretProvider(adapter) => Ok(describe_provider(adapter)),
         }
     }
 }
@@ -122,7 +127,7 @@ pub(crate) fn execute(cli: &Cli, command: &api::Command) -> Result<(Value, Optio
             crate::interface::batch::validate_items(plugins, "plugin")?;
             let show_one = |plugin: &str| -> Result<Value> {
                 if let Some(provider) = provider_plugin(plugin) {
-                    Ok(provider.inspect())
+                    Ok(describe_provider(provider))
                 } else {
                     inspect(
                         &project.root,

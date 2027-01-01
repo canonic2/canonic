@@ -1,7 +1,7 @@
 //! Resolves a named computed secret in a Doppler project and config.
 
+use super::Result;
 use super::{Resolver, Settings, agent, bearer, cli, error, id, keychain, origin, post, string};
-use crate::workspaces::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -45,7 +45,7 @@ impl Settings for Doppler {
 }
 
 impl Resolver for Doppler {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         let mut url = origin(ORIGIN, "doppler")?;
         url.set_path("/v3/configs/config/secret");
         url.query_pairs_mut()
@@ -53,21 +53,16 @@ impl Resolver for Doppler {
             .append_pair("config", id(&self.config)?)
             .append_pair("name", id(&self.key)?);
         let token = match &self.auth {
-            Authentication::Keychain { entry } => keychain::token(entry)?,
+            Authentication::Keychain { entry } => keychain::token(host, entry)?,
             Authentication::CliLogin { executable, scope } => {
-                let home = crate::integrations::mcp_auth::account_home().map_err(|_| {
-                    error(
-                        "secret_provider_config",
-                        "could not locate the host Doppler login",
-                    )
-                })?;
+                let home = super::home(host, Self::ID)?;
                 login_token(executable, scope.as_deref(), &home, deadline)?
             }
             Authentication::WorkloadIdentity {
                 identity,
                 assertion_file,
             } => {
-                let assertion = super::super::read_assertion(assertion_file)?;
+                let assertion = super::read_assertion(host, assertion_file)?;
                 let client = agent(deadline)?;
                 let response = post(
                     &client,
@@ -144,9 +139,11 @@ fn secret_value(data: &Value, key: &str) -> Result<String> {
 #[test]
 fn doppler_delivers_only_the_exact_computed_secret() {
     let data = json!({"name":"TOKEN", "value":{"raw":"${PREFIX}","computed":"fixture"}});
-    assert_eq!(secret_value(&data, "TOKEN").unwrap(), "fixture");
+    assert_eq!(secret_value(&data, "TOKEN").expect("fixture"), "fixture");
     assert_eq!(
-        secret_value(&data, "OTHER").unwrap_err().code,
+        secret_value(&data, "OTHER")
+            .expect_err("expected refusal")
+            .code,
         "secret_reference"
     );
 }
@@ -155,8 +152,8 @@ fn doppler_delivers_only_the_exact_computed_secret() {
 #[test]
 fn doppler_cli_login_reads_the_selected_host_scope() {
     use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().canonicalize().unwrap();
+    let temp = tempfile::tempdir().expect("fixture");
+    let home = temp.path().canonicalize().expect("fixture");
     let executable = home.join("doppler");
     fs::write(
         &executable,
@@ -172,8 +169,8 @@ else
 fi
 "#,
     )
-    .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    .expect("fixture");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("fixture");
     let read = || {
         login_token(
             &executable,
@@ -182,7 +179,10 @@ fi
             Instant::now() + Duration::from_secs(2),
         )
     };
-    assert_eq!(read().unwrap_err().code, "secret_sign_in_required");
-    fs::write(home.join("signed-in"), "").unwrap();
-    assert_eq!(read().unwrap().as_str(), "fixture-session");
+    assert_eq!(
+        read().expect_err("expected refusal").code,
+        "secret_sign_in_required"
+    );
+    fs::write(home.join("signed-in"), "").expect("fixture");
+    assert_eq!(read().expect("fixture").as_str(), "fixture-session");
 }

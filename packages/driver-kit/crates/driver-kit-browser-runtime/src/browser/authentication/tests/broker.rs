@@ -83,6 +83,16 @@ fn frame(document: u128) -> Reference {
 }
 struct Scripted(Arc<Mutex<Page>>);
 impl Pages for Scripted {
+    fn main_document(&mut self, _page: Reference, _deadline: Instant) -> DocumentRead<'_> {
+        Box::pin(async move {
+            let mut page = self.0.lock().unwrap();
+            page.reads += 1;
+            if page.navigate_after_reads == Some(page.reads) {
+                page.document += 1;
+            }
+            Ok((page.origin.clone(), frame(page.document)))
+        })
+    }
     fn run(
         &mut self,
         request: Request,
@@ -92,16 +102,10 @@ impl Pages for Scripted {
         Box::pin(async move {
             let mut page = page.lock().unwrap();
             match request {
+                // Even a page claiming the approved origin can't select its authority.
                 Request::Evaluate { .. } => {
-                    page.reads += 1;
-                    if page.navigate_after_reads == Some(page.reads) {
-                        page.document += 1;
-                    }
-                    Ok(json!({"value":{"value":json!(page.origin).to_string()}}))
+                    Ok(json!({"value":{"value":json!(ORIGIN).to_string()}}))
                 }
-                Request::PageRead {
-                    read: Read::Count, ..
-                } => Ok(json!({"frame":frame(page.document)})),
                 Request::PageRead {
                     read: Read::Text,
                     locator: Some(locator),
@@ -582,6 +586,30 @@ async fn a_one_time_code_is_entered_once_into_the_document_that_asks_for_it() {
 }
 
 #[tokio::test]
+async fn replacing_the_challenge_document_prevents_code_entry() {
+    let broker = with_otp();
+    let journey = otp_journey();
+    let (mut pages, state) = page(ORIGIN);
+    {
+        let mut state = state.lock().unwrap();
+        state.otp_required = true;
+        state.navigate_at_entry = Some(3);
+    }
+    let error = sign_in(
+        &mut pages,
+        broker.directory.path(),
+        request(&journey, reference()),
+        deadline(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "STALE_REFERENCE");
+    let state = state.lock().unwrap();
+    assert_eq!(state.fills.len(), 2);
+    assert_eq!(state.clicks, ["css=#submit"]);
+}
+
+#[tokio::test]
 async fn a_challenge_on_another_origin_never_receives_the_code() {
     let broker = with_otp();
     let journey = otp_journey();
@@ -829,4 +857,89 @@ async fn broker_listing_contacts_only_the_requested_page() {
     assert_eq!(rest["brokers"][1]["broker"], "gamma");
     assert!(rest["nextCursor"].is_null());
     assert_eq!(broker.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn trusted_login_is_private_bound_and_consumed_once() {
+    let target = reference();
+    let mut journey = journey();
+    journey.trusted = Some(TrustedLogin::new(
+        target,
+        ORIGIN.into(),
+        "staff".into(),
+        || true,
+        |_| Values::login(Some(USERNAME), PASSWORD, None),
+    ));
+    let wire = serde_json::to_value(&journey).unwrap();
+    assert!(wire.get("trusted").is_none());
+    let decoded: Journey = serde_json::from_value(wire).unwrap();
+    assert!(validate_sign_in("", "staff", &decoded, None).is_err());
+    let attempt = |page| SignIn {
+        broker: "",
+        ..request(&journey, page)
+    };
+    let (mut foreign, evidence) = page("https://other.example.com");
+    let denied = sign_in(&mut foreign, Path::new(""), attempt(target), deadline())
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "ORIGIN_MISMATCH");
+    assert!(evidence.lock().unwrap().fills.is_empty());
+    // An unauthorized or mismatched page has not consumed the callback.
+    let (mut pages, state) = page(ORIGIN);
+    let result = sign_in(&mut pages, Path::new(""), attempt(reference()), deadline())
+        .await
+        .unwrap_err();
+    assert_eq!(result.code, "ACCESS_DENIED");
+    assert!(state.lock().unwrap().fills.is_empty());
+    let result = sign_in(&mut pages, Path::new(""), attempt(target), deadline())
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        json!({"action":"signed_in","signedIn":true,"valuesReturned":false,"replayed":false})
+    );
+    assert_eq!(state.lock().unwrap().fills.len(), 2);
+    let (mut next, _) = page(ORIGIN);
+    let error = sign_in(&mut next, Path::new(""), attempt(target), deadline())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "ACCESS_DENIED");
+}
+
+#[tokio::test]
+async fn trusted_login_refuses_foreign_success_and_reports_uncertain_entry() {
+    for (redirect, replaced, expected, count) in [
+        (
+            Some("https://other.example.com"),
+            None,
+            "ORIGIN_MISMATCH",
+            2,
+        ),
+        (None, Some(1), "STALE_REFERENCE", 1),
+    ] {
+        let target = reference();
+        let mut journey = journey();
+        journey.trusted = Some(TrustedLogin::new(
+            target,
+            ORIGIN.into(),
+            "staff".into(),
+            || true,
+            |_| Values::login(Some(USERNAME), PASSWORD, None),
+        ));
+        let (mut pages, state) = page(ORIGIN);
+        state.lock().unwrap().redirect = redirect.map(str::to_owned);
+        state.lock().unwrap().navigate_at_entry = replaced;
+        let attempt = SignIn {
+            broker: "",
+            ..request(&journey, target)
+        };
+        let error = sign_in(&mut pages, Path::new(""), attempt, deadline())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected);
+        assert_eq!(error.partial, Some(json!({"dispatchCompleted":true})));
+        let evidence = state.lock().unwrap();
+        assert_eq!(evidence.fills.len(), count);
+        assert_eq!(evidence.withholding, 0);
+    }
 }

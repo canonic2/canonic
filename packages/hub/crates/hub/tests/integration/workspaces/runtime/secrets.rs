@@ -567,6 +567,32 @@ fn assert_replacement_grant_refused(
 }
 
 #[test]
+fn process_run_resolves_a_desktop_grant_without_returning_its_value() {
+    let runtime = Runtime::new(json!({"version":2,"commands":{
+        "probe":{"command":["/bin/sh","-c","test \"$TOKEN\" = private-fixture && touch observed"]}
+    }, "secrets":{"probe":{"env":{"TOKEN":"grant:desktop"}}}}));
+    let program = runtime.manager.root.join("op");
+    fs::write(&program, "#!/bin/sh\n[ \"$*\" = 'read --no-newline --account acme op://vault/item/token' ] || exit 1\nprintf private-fixture\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let settings = user_dir(&runtime.manager.root).join("process-secrets.yml");
+    let grants = json!({"version":1,"grants":{
+        "desktop":{"project":runtime.manager.project.canonicalize().unwrap(),
+            "target":"probe","variable":"TOKEN","environment":"development",
+            "provider":{"kind":"1password-cli","executable":program,"account":"acme",
+                "reference":"op://vault/item/token"}}
+    }});
+    fs::write(&settings, serde_json::to_vec(&grants).unwrap()).unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let result = runtime.call(&["process", "run", "probe", "-w", "acme"]);
+    assert!(runtime.manager.checkout.join("observed").is_file());
+    assert_eq!(
+        result["instances"][0]["secret_sources"]["TOKEN"],
+        "1password-cli:desktop"
+    );
+    assert!(!result.to_string().contains("private-fixture"));
+}
+
+#[test]
 fn process_run_resolves_the_aws_plugin_through_a_host_grant() {
     let runtime = Runtime::new(json!({"version":2,"commands":{
         "probe":{"command":["/bin/sh","-c","test \"$TOKEN\" = fixture-provider-value && touch observed"]}
