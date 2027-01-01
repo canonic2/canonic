@@ -60,10 +60,10 @@ pub(crate) struct Engine {
     /// only, so live progress adds no registry commits.
     pub(crate) copying: Mutex<BTreeMap<String, crate::checkout::copy_coordination::Copying>>,
     /// Removals that forget their workspace record, by operation ID: the last
-    /// view while forgetting runs, then its outcome. The registry no longer
-    /// holds a forgotten removal, so this answers its later polls. Memory
-    /// only and bounded, like the record it stands in for.
-    pub(crate) removal_forgets: Mutex<Vec<super::removal::Forget>>,
+    /// view while forgetting runs, then its outcome. Finished outcomes are
+    /// also persisted in `removal-forgets.json` so later `operation_show`
+    /// reads and retries still answer after manager exit or handover.
+    pub(crate) removal_forgets: Mutex<super::removal::forgets::Forgets>,
     /// Recent removal previews by digest. A confirmation that names one is
     /// admitted when stopping work only deleted entries it listed.
     pub(crate) reviewed_inventories: Mutex<Vec<(String, super::removal::Inventory)>>,
@@ -542,6 +542,12 @@ impl Engine {
                 handover_history.flush(&store)?;
             }
         }
+        let removal_forgets = super::removal::forgets::Forgets::load(
+            &store.root,
+            &store.root_id,
+            &store.state,
+            store.owns_writer(),
+        );
         Ok(Self {
             state_binding: store.manager_binding(),
             diagnostics: Mutex::new(super::inspection::diagnostics::Log::open(
@@ -564,7 +570,7 @@ impl Engine {
             reconcile_again: AtomicBool::new(false),
             blocked_retry: Mutex::default(),
             copying: Mutex::new(BTreeMap::new()),
-            removal_forgets: Mutex::new(Vec::new()),
+            removal_forgets: Mutex::new(removal_forgets),
             reviewed_inventories: Mutex::new(Vec::new()),
             live_gate_plans: Mutex::new(Vec::new()),
             preparations: Mutex::default(),

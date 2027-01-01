@@ -344,7 +344,10 @@ After confirmation, `workspace_remove` and `workspace_data_reset` follow the
 deletion until 100 seconds after the call started. If the review and your answer
 took longer than that, they follow it for a few more seconds. Deleting a large
 checkout can take longer: the reply then shows the operation still running, with
-the `operation_show` call that follows it. Don't repeat the removal.
+the `operation_show` call that follows it. Don't repeat the removal. Hub keeps
+the outcomes of its 64 most recent forgotten removals in project state, so
+`operation_show` still reports the final outcome after the record is forgotten
+and after the project manager exits.
 `wait_expired` means the limit passed before the deletion started: nothing was
 deleted for that workspace, so review it again. A slow answer never causes it.
 `gate_source_busy` means another operation has the checkout or project
@@ -921,11 +924,13 @@ If you decline, nothing changes and the result says `cancelled_by_user`. If
 the files listed for deletion change before you answer, Hub refuses, as the
 CLI does.
 
-If your agent cannot show confirmation forms, the result has the error
-`confirmation_unavailable`. The terminal-command fallback covers `setup`, `workspace_remove`,
+If your agent cannot show confirmation forms, or is a host build whose advertised
+form elicitation cannot complete a confirmation (such as Antigravity CLI), Hub
+returns `confirmation_unavailable` immediately instead of waiting for a form
+that cannot settle. The terminal-command fallback covers `setup`, `workspace_remove`,
 `workspace_data_reset`, `process_stop` with `allow_self_stop`,
 `plugin_workflow_run`, and `plugin_workflow_resume` when those calls require
-confirmation.
+confirmation, including multi-workspace `workspace_remove` options.
 
 A legacy MCP host can show up to 16 KiB of confirmation text. Hub summarizes
 setup by integration so the form stays short as the catalog grows. If a form

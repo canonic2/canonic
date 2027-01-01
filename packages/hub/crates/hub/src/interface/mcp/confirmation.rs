@@ -154,6 +154,29 @@ fn workflow(cli: &Cli) -> Step {
     }
 }
 
+/// Whether the connected MCP host is an observed client build that advertises
+/// form elicitation without a usable confirmation or selection UI. Sending a
+/// form to these builds either cancels silently, fails to decode the reply, or
+/// hangs until the host's tool timeout.
+///
+/// Observed builds (retire each entry once a newer verified host version fixes
+/// native form elicitation and no longer reports that `clientInfo.version`):
+/// - Antigravity CLI (`1.5.1`, `1.5.28` reporting `v1.0.0`, and `1.6.4`)
+/// - Gemini CLI (`0.67.0`)
+pub(super) fn native_forms_unavailable(name: Option<&str>, version: Option<&str>) -> bool {
+    let Some(name) = name else {
+        return false;
+    };
+    let version = version.map(|value| value.strip_prefix('v').unwrap_or(value));
+    match name {
+        "antigravity-client" | "antigravity" | "antigravity-cli" | "agy" => {
+            matches!(version, Some("1.0.0" | "1.5.1" | "1.6.4"))
+        }
+        "gemini-cli" | "gemini" => version == Some("0.67.0"),
+        _ => false,
+    }
+}
+
 /// The result for the user's `decision` on a confirmation for tool `name`.
 pub(super) fn decide(name: &str, arguments: &Value, decision: Decision, confirmed: &Cli) -> Value {
     let version = envelopes::version(name);
@@ -245,7 +268,7 @@ fn digest(cli: &Cli, review: &dyn Fn(&Cli) -> Value) -> Step {
     if data["batch"] != true
         && let Some(workspace) = data["workspace_id"].as_str()
         && let Some(details) =
-            crate::interface::output::cleanup_command(&confirmed, &cli.command, workspace, true)
+            crate::interface::output::cleanup_command(&confirmed, &cli.command, &[workspace], true)
         && details.len() <= 4096
     {
         let _ = write!(message, "\nDetails: {details}");
@@ -292,30 +315,16 @@ fn terminal_command(name: &str, arguments: &Value, cli: &Cli) -> std::io::Result
                 } => crate::interface::batch::combine_selectors(workspace, workspaces),
                 _ => Vec::new(),
             };
-            if workspaces.len() > 1 {
-                let sub = if name == "workspace_remove" {
-                    "remove"
-                } else {
-                    "data-reset"
-                };
-                let args = workspaces
-                    .iter()
-                    .map(|ws| shell_quote(ws))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                format!("workspace {sub} {args}")
-            } else {
-                let workspace = workspaces
-                    .first()
-                    .ok_or_else(|| std::io::Error::other("reviewed workspace is missing"))?;
-                return crate::interface::output::cleanup_command(
-                    cli,
-                    &cli.command,
-                    workspace,
-                    false,
-                )
-                .ok_or_else(|| std::io::Error::other("could not resolve the cleanup command"));
+            if workspaces.is_empty() {
+                return Err(std::io::Error::other("reviewed workspace is missing"));
             }
+            return crate::interface::output::cleanup_command(
+                cli,
+                &cli.command,
+                &workspaces,
+                false,
+            )
+            .ok_or_else(|| std::io::Error::other("could not resolve the cleanup command"));
         }
         "process_stop" => match arguments["execution"].as_str() {
             Some(execution) => format!(

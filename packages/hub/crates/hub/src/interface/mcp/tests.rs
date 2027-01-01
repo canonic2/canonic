@@ -1694,3 +1694,67 @@ fn schema_errors_report_expected_format_for_patterns_lengths_and_bounds() {
     );
     assert_eq!(list.input_schema["properties"]["branch"]["type"], "string");
 }
+
+#[test]
+fn hosts_with_unavailable_native_forms_fail_fast_with_scoped_terminal_commands() {
+    for (name, version, unavailable) in [
+        (Some("antigravity-client"), Some("v1.0.0"), true),
+        (Some("antigravity-client"), Some("1.0.0"), true),
+        (Some("antigravity-client"), Some("1.6.4"), true),
+        (Some("antigravity-client"), Some("1.6.5"), false),
+        (Some("agy"), Some("1.5.1"), true),
+        (Some("antigravity-cli"), Some("1.6.4"), true),
+        (Some("gemini-cli"), Some("0.67.0"), true),
+        (Some("gemini"), Some("v0.67.0"), true),
+        (Some("gemini-cli"), Some("0.73.0"), false),
+        (Some("claude-code"), Some("2.0.0"), false),
+        (Some("codex"), Some("1.0.0"), false),
+        (Some("antigravity-client"), Some("2.0.0"), false),
+        (None, Some("1.0.0"), false),
+    ] {
+        assert_eq!(
+            confirmation::native_forms_unavailable(name, version),
+            unavailable,
+            "{name:?} {version:?}"
+        );
+    }
+
+    // Batch terminal fallback preserves keep, discard-changes, forget and no-wait.
+    let confirmed = Cli {
+        root: PathBuf::from("/tmp/acme"),
+        root_explicit: true,
+        ..cli()
+    };
+    let prefix = format!(
+        "hub --project {}",
+        crate::interface::output::shell_quote(
+            &std::path::absolute(&confirmed.root)
+                .unwrap()
+                .to_string_lossy()
+        )
+    );
+    let arguments = json!({
+        "workspaces": ["feature-a", "feature-b"],
+        "keep": ["record"],
+        "discard_changes": true,
+        "no_wait": true
+    });
+    let remove = Cli {
+        command: commands::command("workspace_remove", &arguments).unwrap(),
+        ..confirmed.clone()
+    };
+    let result = confirmation::decide(
+        "workspace_remove",
+        &arguments,
+        Decision::Unavailable,
+        &remove,
+    );
+    assert_eq!(result["error"]["code"], "confirmation_unavailable");
+    let message = result["error"]["context"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "`{prefix} workspace remove feature-a feature-b --keep record --discard-changes --no-wait`"
+        )),
+        "{message}"
+    );
+}

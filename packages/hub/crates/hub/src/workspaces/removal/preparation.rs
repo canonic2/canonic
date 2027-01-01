@@ -97,6 +97,7 @@ impl Engine {
             workspace_id: workspace.id.clone(),
             kind: "remove".into(),
             before_remove: None,
+            task_unreadable: false,
             roots: BTreeMap::new(),
             items: vec![item],
         })

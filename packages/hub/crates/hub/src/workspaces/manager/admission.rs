@@ -35,6 +35,9 @@ pub(crate) enum Pin {
     Worker(String),
     /// A durable workspace closure coordinator.
     Closure(String),
+    /// A running cleanup attempt (unique per worker spawn) and its
+    /// post-removal forget persistence.
+    Cleanup(u64),
     /// A target generation's runtime worker.
     Node(String),
     /// A generation's runtime recovery worker.
@@ -59,6 +62,7 @@ pub(crate) struct Pins {
     admission: Admission,
     held: Mutex<BTreeMap<Pin, Hold>>,
     requests: AtomicU64,
+    cleanups: AtomicU64,
 }
 
 /// An admitted request's obligation, held in [`Pins`] until dropped.
@@ -75,12 +79,25 @@ impl Drop for RequestPin<'_> {
     }
 }
 
+/// An owned hold in [`Pins`] that unpins when dropped, including across threads.
+pub(crate) struct OwnedPin {
+    pins: Arc<Pins>,
+    pin: Pin,
+}
+
+impl Drop for OwnedPin {
+    fn drop(&mut self) {
+        self.pins.unpin(&self.pin);
+    }
+}
+
 impl Pins {
     pub(crate) fn new(admission: Admission) -> Arc<Self> {
         Arc::new(Self {
             admission,
             held: Mutex::new(BTreeMap::new()),
             requests: AtomicU64::new(0),
+            cleanups: AtomicU64::new(0),
         })
     }
 
@@ -135,6 +152,27 @@ impl Pins {
         };
         pinned.insert(pin, hold);
         Ok(())
+    }
+
+    /// Allocates a unique monotonic cleanup attempt ID and holds a pin for it
+    /// until dropped, so a retry of the same operation/generation never shares
+    /// its pin key with an exiting earlier attempt.
+    pub(crate) fn next_cleanup_attempt(&self) -> u64 {
+        self.cleanups
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
+
+    pub(crate) fn cleanup_guard(self: &Arc<Self>, attempt: u64) -> Result<OwnedPin> {
+        self.guard(Pin::Cleanup(attempt))
+    }
+
+    pub(crate) fn guard(self: &Arc<Self>, pin: Pin) -> Result<OwnedPin> {
+        self.pin(pin.clone())?;
+        Ok(OwnedPin {
+            pins: Arc::clone(self),
+            pin,
+        })
     }
 
     pub(crate) fn unpin(&self, pin: &Pin) {
@@ -350,6 +388,24 @@ mod tests {
         pins.unpin(&Pin::Worker("acme".into()));
         assert!(!pins.busy());
         assert_eq!(pins.pin(Pin::State).unwrap_err().code, "manager_draining");
+    }
+
+    #[test]
+    fn cleanup_pin_guards_track_distinct_generations_independently() {
+        let admission = Admission::new();
+        admission.ready();
+        let pins = Pins::new(admission.clone());
+        let first_attempt = pins.next_cleanup_attempt();
+        let second_attempt = pins.next_cleanup_attempt();
+        assert_ne!(first_attempt, second_attempt);
+        let first = pins.cleanup_guard(first_attempt).unwrap();
+        let second = pins.cleanup_guard(second_attempt).unwrap();
+        assert_eq!(admission.snapshot().held, 2);
+        drop(first);
+        assert!(pins.busy());
+        assert_eq!(admission.snapshot().held, 1);
+        drop(second);
+        assert!(!pins.busy());
     }
 
     #[test]

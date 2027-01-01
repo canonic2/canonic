@@ -952,10 +952,22 @@ fn inspect_operation(root: &Path, state: &Registry, operation: &str) -> Result<V
         .requests
         .get(operation)
         .map_or(operation, String::as_str);
-    let saved = state
-        .operations
-        .get(operation)
-        .ok_or_else(|| Error::new("operation_missing", "operation ID is not registered"))?;
+    let Some(saved) = state.operations.get(operation) else {
+        if let Some(mut found) = super::removal::forgets::lookup(root, operation)
+            && (found.view.get("forgotten").is_some() || found.pending)
+        {
+            if found.pending && found.view.get("forgotten").is_none() {
+                found.view["forgotten"] = json!({"forgotten": true});
+            }
+            found.view["live"] = json!(false);
+            found.view["observation"] = json!("offline");
+            return Ok(found.view);
+        }
+        return Err(Error::new(
+            "operation_missing",
+            "operation ID is not registered",
+        ));
+    };
     if saved.runtime_command.as_deref() == Some("restart_target") {
         return Ok(restart_view(state, saved, false));
     }
@@ -976,6 +988,12 @@ fn inspect_operation(root: &Path, state: &Registry, operation: &str) -> Result<V
     }
     if let Some(preparation) = value["workspace"].get("preparation").cloned() {
         value["preparation"] = preparation;
+    }
+    if saved.cleanup.is_some()
+        && let Some(found) = super::removal::forgets::lookup(root, operation)
+        && let Some(error) = found.view.get("forget_error")
+    {
+        value["forget_error"] = error.clone();
     }
     Ok(value)
 }

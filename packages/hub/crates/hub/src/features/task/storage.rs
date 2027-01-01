@@ -70,6 +70,209 @@ pub(crate) fn load(root: &Path, state: &Registry, workspace: &Workspace) -> Resu
     load_reference(root, state.planning.get(&workspace.id), workspace)
 }
 
+/// Builds a structured `corrupt_state` refusal for a damaged task record with
+/// its failing check, affected path and workspace-removal recovery action.
+struct Damage<'a> {
+    root: &'a Path,
+    workspace: &'a Workspace,
+    path: &'a Path,
+}
+
+impl Damage<'_> {
+    fn error(&self, check: &str, detail: &str, extra: &[(&str, Value)]) -> Error {
+        let project = crate::workspaces::project::root_of(self.root);
+        let remove_command = crate::workspaces::project::command(
+            project,
+            &format!("workspace remove -w {}", self.workspace.id),
+        );
+        let mut error = Error::new(
+            "corrupt_state",
+            format!(
+                "{detail}; preserve files for inspection, or remove the workspace with `{remove_command}` (add `--keep record` to keep the task files)"
+            ),
+        );
+        error.context.insert("check".into(), check.into());
+        error.context.insert("path".into(), json!(self.path));
+        error
+            .context
+            .insert("workspace_id".into(), json!(self.workspace.id));
+        for (key, value) in extra {
+            error.context.insert((*key).into(), value.clone());
+        }
+        error.context.insert(
+            "next_actions".into(),
+            json!([{
+                "tool": "workspace_remove",
+                "arguments": {"workspace": self.workspace.id, "project": project},
+                "command": remove_command,
+                "confirmation_required": true,
+                "prerequisites": "Inspect or copy the named task file first if you need its contents, or pass keep: [\"record\"] (--keep record) to retain the task files."
+            }]),
+        );
+        error
+    }
+
+    fn mismatch(&self, check: &str, expected: Value, found: Value) -> Error {
+        let detail = format!(
+            "committed task {check} differs: the registry expects {expected}, {} holds {found}",
+            self.path.display()
+        );
+        self.error(check, &detail, &[("expected", expected), ("found", found)])
+    }
+}
+
+fn verify_private_directory(
+    damage: &Damage<'_>,
+    missing_check: &str,
+    bad_check: &str,
+    label: &str,
+) -> Result<()> {
+    if matches!(
+        std::fs::symlink_metadata(damage.path),
+        Err(ref error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Err(damage.error(
+            missing_check,
+            &format!("{label} {} is missing", damage.path.display()),
+            &[],
+        ));
+    }
+    if let Err(error) = storage::private_directory(damage.path) {
+        if matches!(error.code.as_str(), "path_identity" | "private_permissions") {
+            return Err(damage.error(
+                bad_check,
+                &format!(
+                    "{label} {} could not be verified: {}",
+                    damage.path.display(),
+                    error.message
+                ),
+                &[("cause_code", json!(error.code))],
+            ));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn read_verified_body(damage: &Damage<'_>, expected_digest: &str) -> Result<Vec<u8>> {
+    if matches!(
+        std::fs::symlink_metadata(damage.path),
+        Err(ref error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Err(damage.error(
+            "body_missing",
+            &format!("committed task body {} is missing", damage.path.display()),
+            &[("expected", json!(expected_digest))],
+        ));
+    }
+    let bytes = match storage::read(damage.path) {
+        Ok(bytes) => bytes,
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "state_file" | "private_permissions" | "path_identity" | "state_limit"
+            ) =>
+        {
+            return Err(damage.error(
+                "body_read",
+                &format!(
+                    "committed task body {} could not be read: {}",
+                    damage.path.display(),
+                    error.message
+                ),
+                &[("cause_code", json!(error.code))],
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    if bytes.len() > 512 * 1024 {
+        return Err(damage.error(
+            "byte_bound",
+            &format!(
+                "committed task {} exceeds its 524288-byte bound ({} bytes)",
+                damage.path.display(),
+                bytes.len()
+            ),
+            &[
+                ("expected", json!(512 * 1024)),
+                ("found", json!(bytes.len())),
+            ],
+        ));
+    }
+    // Hub publishes each body as its canonical encoding, so the digest of the
+    // stored bytes is the digest of the document it holds.
+    let digest = crate::interface::hash::digest(&bytes);
+    if digest != expected_digest {
+        return Err(damage.mismatch("digest", json!(expected_digest), json!(digest)));
+    }
+    Ok(bytes)
+}
+
+fn read_body_bytes(
+    root: &Path,
+    reference: &Reference,
+    workspace: &Workspace,
+) -> Result<(std::path::PathBuf, Vec<u8>)> {
+    let directory = root
+        .canonicalize()?
+        .join("workspace-content")
+        .join(&workspace.id);
+    if reference.directory.path != directory {
+        let damage = Damage {
+            root,
+            workspace,
+            path: &reference.directory.path,
+        };
+        return Err(damage.error(
+            "directory",
+            &format!(
+                "task directory does not match its workspace: expected {}, found {}",
+                directory.display(),
+                reference.directory.path.display()
+            ),
+            &[
+                ("expected", json!(directory)),
+                ("found", json!(reference.directory.path)),
+            ],
+        ));
+    }
+    // Immutable bodies remain readable beneath the observed private root when
+    // containment and content digests validate. Writes retain strict receipts.
+    // Only structural/content integrity damage converts to `corrupt_state`;
+    // transient OS I/O errors continue to propagate and fail closed.
+    let content_root = root.join("workspace-content");
+    verify_private_directory(
+        &Damage {
+            root,
+            workspace,
+            path: &content_root,
+        },
+        "content_directory",
+        "content_directory",
+        "committed task storage",
+    )?;
+    verify_private_directory(
+        &Damage {
+            root,
+            workspace,
+            path: &directory,
+        },
+        "directory_missing",
+        "directory_permissions",
+        "committed task directory",
+    )?;
+    let path = directory.join(format!("{}.json", reference.digest));
+    let bytes = read_verified_body(
+        &Damage {
+            root,
+            workspace,
+            path: &path,
+        },
+        &reference.digest,
+    )?;
+    Ok((path, bytes))
+}
+
 /// Loads one captured immutable reference without retaining the registry lock.
 pub(crate) fn load_reference(
     root: &Path,
@@ -82,95 +285,52 @@ pub(crate) fn load_reference(
             ..Document::default()
         });
     };
-    let directory = root
-        .canonicalize()?
-        .join("workspace-content")
-        .join(&workspace.id);
-    if reference.directory.path != directory {
-        return Err(Error::new(
-            "corrupt_state",
-            "task directory does not match its workspace",
-        ));
-    }
-    // Immutable bodies remain readable beneath the observed private root when
-    // containment and content digests validate. Writes retain strict receipts.
-    storage::private_directory(&root.join("workspace-content"))?;
-    storage::private_directory(&directory)?;
-    let path = directory.join(format!("{}.json", reference.digest));
-    let bytes = storage::read(&path)?;
-    if bytes.len() > 512 * 1024 {
-        return Err(Error::new(
-            "corrupt_state",
-            "committed task exceeds its byte bound",
-        ));
-    }
+    let (path, bytes) = read_body_bytes(root, reference, workspace)?;
     // Each refusal names the check that failed, the file and both values, so
     // the damage can be told apart from a writer or reader mismatch.
-    let mismatch = |check: &str, expected: Value, found: Value| {
-        let mut error = Error::new(
-            "corrupt_state",
-            format!(
-                "committed task {check} differs: the registry expects {expected}, {} holds {found}; preserve files for inspection",
+    let damage = Damage {
+        root,
+        workspace,
+        path: &path,
+    };
+    let mut body: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        damage.error(
+            "decode",
+            &format!(
+                "committed task {} is not valid JSON: {error}",
                 path.display()
             ),
-        );
-        error.context.insert("check".into(), check.into());
-        error.context.insert("path".into(), json!(path));
-        error.context.insert("expected".into(), expected);
-        error.context.insert("found".into(), found);
-        error
-    };
-    // Hub publishes each body as its canonical encoding, so the digest of the
-    // stored bytes is the digest of the document it holds.
-    let digest = crate::interface::hash::digest(&bytes);
-    if digest != reference.digest {
-        return Err(mismatch("digest", json!(reference.digest), json!(digest)));
-    }
-    let mut body: Value = storage::decode(&bytes)?;
-    if let Some(fields) = body.as_object_mut() {
-        // Earlier bodies carried a task work status; drop it on read.
-        for key in ["work_status", "result", "reason", "completed_at"] {
-            fields.remove(key);
-        }
-        // Their retry outcomes hold the summary those builds returned. A retry
-        // replays its outcome verbatim, so without this it would return the
-        // work status again.
-        for retry in fields
-            .get_mut("retries")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(summary) = retry
-                .pointer_mut("/outcome/summary")
-                .and_then(Value::as_object_mut)
-            {
-                summary.remove("work_status");
-            }
-        }
-    }
-    let mut doc: Document = serde_json::from_value(body).map_err(|_| {
-        Error::new(
-            "corrupt_state",
-            "invalid or unsupported private record; preserve files for inspection",
+            &[("cause", json!(error.to_string()))],
+        )
+    })?;
+    strip_legacy_task_fields(&mut body);
+    let mut doc: Document = serde_json::from_value(body).map_err(|error| {
+        damage.error(
+            "schema",
+            &format!(
+                "committed task {} has an invalid or unsupported schema: {error}",
+                path.display()
+            ),
+            &[("cause", json!(error.to_string()))],
         )
     })?;
     if doc.workspace_id != workspace.id {
-        return Err(mismatch(
-            "workspace ID",
-            json!(workspace.id),
-            json!(doc.workspace_id),
-        ));
+        return Err(damage.mismatch("workspace ID", json!(workspace.id), json!(doc.workspace_id)));
     }
     if doc.revision != reference.revision {
-        return Err(mismatch(
-            "revision",
-            json!(reference.revision),
-            json!(doc.revision),
-        ));
+        return Err(damage.mismatch("revision", json!(reference.revision), json!(doc.revision)));
     }
-    super::validation::validate(&doc)
-        .map_err(|_| Error::new("corrupt_state", "committed task violates its contract"))?;
+    super::validation::validate(&doc).map_err(|error| {
+        damage.error(
+            "contract",
+            &format!(
+                "committed task {} violates its contract: {}",
+                path.display(),
+                error.message
+            ),
+            &[("cause", json!(error.message))],
+        )
+    })?;
     // Verify the original body before removing legacy message data.
     for message in &mut doc.messages {
         if message.direction == super::model::Direction::ToAgent {
@@ -182,6 +342,32 @@ pub(crate) fn load_reference(
     );
     resolve_agents(root, &mut doc);
     Ok(doc)
+}
+
+fn strip_legacy_task_fields(body: &mut Value) {
+    let Some(fields) = body.as_object_mut() else {
+        return;
+    };
+    // Earlier bodies carried a task work status; drop it on read.
+    for key in ["work_status", "result", "reason", "completed_at"] {
+        fields.remove(key);
+    }
+    // Their retry outcomes hold the summary those builds returned. A retry
+    // replays its outcome verbatim, so without this it would return the
+    // work status again.
+    for retry in fields
+        .get_mut("retries")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(summary) = retry
+            .pointer_mut("/outcome/summary")
+            .and_then(Value::as_object_mut)
+        {
+            summary.remove("work_status");
+        }
+    }
 }
 
 /// The task body stores each agent's checkout relative to the project, so

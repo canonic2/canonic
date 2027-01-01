@@ -229,6 +229,9 @@ struct Server {
     startup: String,
     /// Whether handoff commands need `--project`.
     selection: crate::features::agents::ProjectSelection,
+    /// Whether the legacy MCP client captured at `initialize` is known to lack
+    /// usable native confirmation and selection forms.
+    legacy_forms_unavailable: Arc<std::sync::atomic::AtomicBool>,
     approvals: Arc<approvals::Approvals>,
     /// Tools whose own review the configuration turned off: they run as
     /// reviewed without asking. A self-stop still asks.
@@ -281,6 +284,7 @@ impl Server {
             tracked_agents,
             startup,
             selection: crate::features::agents::ProjectSelection::of(cli),
+            legacy_forms_unavailable: Arc::default(),
             approvals: Arc::default(),
             reviews_off: std::collections::BTreeSet::new(),
             selections: Arc::default(),
@@ -397,6 +401,24 @@ impl Server {
         }
     }
 
+    /// Whether this call's host is known to lack usable native confirmation
+    /// and selection forms despite advertising elicitation support.
+    fn forms_unavailable(&self, context: &Context) -> bool {
+        if let Some(protocol) = context.request_context() {
+            let name = protocol
+                .client_info
+                .as_ref()
+                .and_then(|info| info["name"].as_str());
+            let version = protocol
+                .client_info
+                .as_ref()
+                .and_then(|info| info["version"].as_str());
+            return confirmation::native_forms_unavailable(name, version);
+        }
+        self.legacy_forms_unavailable
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn choose(
         &self,
         name: &str,
@@ -404,6 +426,9 @@ impl Server {
         selection: selections::Selection,
         context: &Context,
     ) -> Outcome {
+        if self.forms_unavailable(context) {
+            return Outcome::Tool(envelopes::result(selection.unavailable()));
+        }
         if let Some(protocol) = context.request_context() {
             if context.check().is_err() {
                 return cancelled();
@@ -511,6 +536,11 @@ impl Server {
                             approvals::Action::Setup(setup),
                             context,
                         );
+                    }
+                    if self.forms_unavailable(context) {
+                        return Outcome::Tool(envelopes::result(
+                            setup.decide(Decision::Unavailable),
+                        ));
                     }
                     let Ok(question) = canonic_mcp_kit::elicitation::Request::form(
                         &message,
@@ -951,6 +981,16 @@ impl Server {
                 context,
             );
         }
+        if self.forms_unavailable(context) {
+            return complete_confirmation(
+                &self.owners,
+                name,
+                arguments,
+                action,
+                Decision::Unavailable,
+                context,
+            );
+        }
         if let Some(protocol) = protocol {
             return self.approvals.ask(protocol, name, public, &message, action);
         }
@@ -1091,6 +1131,10 @@ impl Handler for Server {
     }
 
     fn initialize(&self, client: &Client) -> Result<ServerInfo, RpcError> {
+        self.legacy_forms_unavailable.store(
+            confirmation::native_forms_unavailable(Some(&client.name), Some(&client.version)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Ok(server_info(
             Some(&client.name),
             &self.startup,

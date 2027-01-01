@@ -1883,9 +1883,11 @@ mod git {
         let error = json!({"code":"data_retained","message":"inspect the retained files"});
         f.engine().set_forget(super::super::Forget {
             operation: "removal".into(),
+            attempt: 0,
             selection: all(),
             view: Some(json!({"workspace":"before","forget_error":error})),
             done: true,
+            pending: false,
         });
         let live = json!({"workspace":"after"});
         assert_eq!(
@@ -2821,6 +2823,285 @@ mod git {
         f.engine().work(&op.id, &op.generation_id, false).unwrap();
         assert!(checkout.join("tracked").exists());
     }
+
+    #[test]
+    fn forgotten_removal_outcome_survives_manager_exit_and_offline_operation_show() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let checkout = f.root.parent().unwrap().join("alpha");
+        let (reg, _) = f
+            .engine()
+            .reserve_git(
+                "alpha".into(),
+                &repository.source,
+                &checkout,
+                "alpha",
+                true,
+                None,
+                &id().unwrap(),
+            )
+            .unwrap();
+        f.engine().work(&reg.id, &reg.generation_id, false).unwrap();
+        let workspace = reg.workspace_id;
+        let (_, done) = remove_all(&f, &workspace);
+        let operation = done["operation"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
+        let forgets_path = f.root.join(super::super::forgets::FILE);
+        assert!(forgets_path.is_file());
+        // Stored outcomes freeze state-root and sibling-checkout paths.
+        let raw = fs::read_to_string(&forgets_path).unwrap();
+        let canonical_root = f.root.canonicalize().unwrap();
+        assert!(
+            !raw.contains(canonical_root.to_str().unwrap())
+                && !raw.contains(f.root.to_str().unwrap())
+                && !raw.contains(checkout.to_str().unwrap()),
+            "persisted forgets should freeze state and sibling checkout paths: {raw}"
+        );
+
+        // Simulate idle manager exit: release the live Engine without deleting TempDir.
+        super::super::super::engine::release(f.engine.take().unwrap());
+        let snapshot = super::super::super::storage::Store::snapshot(&f.root).unwrap();
+        let offline = super::super::super::inspection::inspect_state(
+            &f.root,
+            &snapshot,
+            &super::super::super::Action::Operation {
+                operation: operation.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(offline["operation"]["id"], operation);
+        assert_eq!(offline["operation"]["phase"], "succeeded");
+        assert_eq!(offline["forgotten"]["forgotten"], true);
+        assert_eq!(offline["live"], false);
+        assert_eq!(offline["observation"], "offline");
+        assert!(
+            offline["forgotten"]["data_root"]
+                .as_str()
+                .unwrap()
+                .starts_with(f.root.to_str().unwrap()),
+            "thawed outcome should restore current paths: {offline}"
+        );
+
+        // Offline view satisfies the published operation_show MCP output schema.
+        let catalog = crate::interface::mcp::catalog::catalog().unwrap();
+        let contract = catalog.result_schema("operation_show").unwrap();
+        let envelope = serde_json::json!({"version": 2, "ok": true, "data": offline});
+        contract
+            .validate(&canonic_mcp_kit::ToolResult::structured(envelope, false))
+            .unwrap();
+
+        // A freshly opened manager also answers operation_show and request retries.
+        f.engine = Some(Arc::new(Engine::open(&f.root).unwrap()));
+        let online = f.engine().operation(&operation).unwrap();
+        assert_eq!(online["operation"]["id"], operation);
+        assert_eq!(online["forgotten"]["forgotten"], true);
+        let retried = f
+            .engine()
+            .cleanup_selected(&workspace, &all(), Some("any"), &operation)
+            .unwrap();
+        assert_eq!(retried["forgotten"]["forgotten"], true);
+        assert_eq!(
+            f.engine()
+                .cleanup_selected(
+                    &workspace,
+                    &CleanupSelection {
+                        history: false,
+                        ..all()
+                    },
+                    Some("any"),
+                    &operation
+                )
+                .unwrap_err()
+                .code,
+            "request_conflict"
+        );
+    }
+
+    #[test]
+    fn preserved_or_pending_forgotten_outcomes_survive_subsequent_removals_and_restarts() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let first = create(&f, &repository, "alpha");
+        let (_, done) = remove_all(&f, &first);
+        let first_op = done["operation"]["id"].as_str().unwrap().to_owned();
+        let path = f.root.join(super::super::forgets::FILE);
+
+        // Simulate a crash after forget committed but before the post-forget write:
+        // a pending entry without `forgotten` still recovers offline and on restart.
+        let mut stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        stored["entries"][0]["pending"] = serde_json::json!(true);
+        stored["entries"][0]["view"]
+            .as_object_mut()
+            .unwrap()
+            .remove("forgotten");
+        fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let pending_temp = f.root.join("removal-forgets.deadbeef.pending");
+        fs::write(&pending_temp, "interrupted").unwrap();
+
+        super::super::super::engine::release(f.engine.take().unwrap());
+        let snapshot = super::super::super::storage::Store::snapshot(&f.root).unwrap();
+        let recovered_offline = super::super::super::inspection::inspect_state(
+            &f.root,
+            &snapshot,
+            &super::super::super::Action::Operation {
+                operation: first_op.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(recovered_offline["forgotten"]["forgotten"], true);
+
+        f.engine = Some(Arc::new(Engine::open(&f.root).unwrap()));
+        assert!(!pending_temp.exists(), "interrupted pending write cleaned");
+        let recovered_online = f.engine().operation(&first_op).unwrap();
+        assert_eq!(recovered_online["forgotten"]["forgotten"], true);
+
+        // Corrupt and unrecognized future-version files are preserved even across
+        // subsequent forgetting removals, and report outcome_not_persisted.
+        for (name, content) in [
+            ("beta", "{broken".to_owned()),
+            (
+                "gamma",
+                serde_json::json!({"version": 2, "root_id": "future", "entries": []}).to_string(),
+            ),
+        ] {
+            fs::write(&path, &content).unwrap();
+            f.restart();
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+            let ws = create(&f, &repository, name);
+            let (_, removed) = remove_all(&f, &ws);
+            assert_eq!(removed["forgotten"]["forgotten"], true, "{name}: {removed}");
+            assert!(
+                removed["outcome_not_persisted"].is_object(),
+                "{name}: {removed}"
+            );
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                content,
+                "{name} must not overwrite preserved bytes"
+            );
+        }
+    }
+
+    fn write_task_goal(f: &Fixture, workspace: &str) {
+        let _ = f
+            .engine()
+            .planning(
+                "task_update",
+                &crate::features::task::model::Input {
+                    workspace: workspace.to_owned(),
+                    if_revision: Some(0),
+                    changes: vec![crate::features::task::model::Change {
+                        op: "update".into(),
+                        fields: serde_json::json!({"goal": "Finish work"}),
+                        key: None,
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn corrupt_or_missing_task_body_warns_instead_of_blocking_workspace_removal() {
+        for (corrupt_kind, expected_check) in [
+            ("digest", "digest"),
+            ("missing", "body_missing"),
+            ("symlink", "body_read"),
+            ("missing_content_dir", "content_directory"),
+        ] {
+            let f = Fixture::new();
+            let repository = Repository::new();
+            let workspace = create(&f, &repository, "alpha");
+            write_task_goal(&f, &workspace);
+            let reference = f.engine().store.lock().unwrap().state.planning[&workspace].clone();
+            let body_path = reference
+                .directory
+                .path
+                .join(format!("{}.json", reference.digest));
+            match corrupt_kind {
+                "digest" => fs::write(&body_path, "{}").unwrap(),
+                "missing" => fs::remove_file(&body_path).unwrap(),
+                "symlink" => {
+                    fs::remove_file(&body_path).unwrap();
+                    let target = f.project.join("decoy.json");
+                    fs::write(&target, "{}").unwrap();
+                    std::os::unix::fs::symlink(&target, &body_path).unwrap();
+                }
+                "missing_content_dir" => {
+                    fs::remove_dir_all(f.root.join("workspace-content")).unwrap();
+                }
+                _ => unreachable!(),
+            }
+
+            let Err(read_err) = f.engine().content_read(&workspace) else {
+                panic!("{corrupt_kind}: expected corrupt_state refusal");
+            };
+            assert_eq!(read_err.code, "corrupt_state", "{corrupt_kind}");
+            assert_eq!(read_err.context["check"], expected_check, "{corrupt_kind}");
+            assert_eq!(
+                read_err.context["next_actions"][0]["tool"],
+                "workspace_remove"
+            );
+
+            let plan = clean(&f, &workspace, all(), None).unwrap();
+            assert_eq!(plan["confirmation_required"], true);
+            assert_eq!(
+                plan["agent_usage"]["observations"][0]["task_unreadable"],
+                true
+            );
+            let remove_cmd = crate::interface::cli::Command::Workspace {
+                command: crate::interface::cli::WorkspaceCommand::Remove {
+                    workspace: vec![workspace.clone()],
+                    workspaces: Vec::new(),
+                    removal: crate::interface::cli::RemovalOptions::default(),
+                    confirm: None,
+                    request_id: None,
+                    dry_run: false,
+                    no_wait: false,
+                    allow_self_stop: false,
+                },
+            };
+            let review = crate::interface::output::cleanup_review(
+                &remove_cmd,
+                &plan,
+                crate::interface::output::Style::plain(true),
+            );
+            assert!(
+                review.contains("Committed task record could not be read"),
+                "{review}"
+            );
+
+            let applied = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+            let op_id = applied["operation"]["id"].as_str().unwrap().to_owned();
+            let done = f.settle(&op_id);
+            assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+            assert_eq!(done["forgotten"]["forgotten"], true, "{done}");
+            assert!(!repository.path("alpha").exists());
+        }
+    }
+
+    #[test]
+    fn task_becoming_unreadable_after_confirmation_refuses_without_deleting_checkout() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        write_task_goal(&f, &workspace);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        let reference = f.engine().store.lock().unwrap().state.planning[&workspace].clone();
+        let body_path = reference
+            .directory
+            .path
+            .join(format!("{}.json", reference.digest));
+        // Corrupt the task body after previewing with a healthy task.
+        fs::write(&body_path, "{}").unwrap();
+        assert_eq!(
+            clean(&f, &workspace, all(), plan["digest"].as_str())
+                .unwrap_err()
+                .code,
+            "inventory_changed"
+        );
+        assert!(repository.path("alpha").exists());
+    }
 }
 
 #[test]
@@ -2995,6 +3276,7 @@ fn admission_refuses_unreconciled_states() {
     );
     let empty = super::Inventory {
         before_remove: None,
+        task_unreadable: false,
         version: RECEIPT_VERSION,
         workspace_id: a.clone(),
         kind: "remove".into(),

@@ -2109,3 +2109,97 @@ fn gate_workspace_remove_succeeds_when_mcp_and_manager_resolve_different_git_pat
     );
     assert!(client.close().success());
 }
+
+#[test]
+fn antigravity_workspace_remove_fails_fast_and_operation_show_retains_forgotten_outcome() {
+    let mut manager = Manager::new();
+    git::initialize_using(&manager.project, || Command::new("git"));
+    for name in ["alpha", "beta"] {
+        let created = call(&manager.root, &["workspace", "create", name, "--no-fetch"]);
+        assert_eq!(created["ok"], true, "{created}");
+    }
+
+    let init_antigravity = |client: &mut Client| {
+        client.send(&json!({
+            "jsonrpc": "2.0",
+            "id": "init",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"elicitation": {"form": {}, "url": {}}},
+                "clientInfo": {"name": "antigravity-client", "version": "v1.0.0"}
+            }
+        }));
+        let init = client.recv();
+        assert_eq!(init["result"]["serverInfo"]["name"], "hub", "{init}");
+        client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    };
+
+    // Legacy Antigravity CLI advertising elicitation fails fast without sending elicitation/create.
+    let mut legacy = Client::launch(&manager.root, &manager.project, None);
+    init_antigravity(&mut legacy);
+    let id = legacy.request(
+        "workspace_remove",
+        json!({"workspaces": ["alpha", "beta"], "keep": ["record"]}),
+    );
+    let reply = legacy.recv();
+    assert_eq!(reply["id"], id, "must not send elicitation/create: {reply}");
+    let content = &reply["result"]["structuredContent"];
+    assert_eq!(
+        content["error"]["code"], "confirmation_unavailable",
+        "{reply}"
+    );
+    let message = content["error"]["context"]["message"].as_str().unwrap();
+    assert!(message.contains("--keep record"), "{message}");
+    assert!(legacy.close().success());
+
+    // Modern Antigravity CLI advertising elicitation also returns confirmation_unavailable directly.
+    let mut modern = Client::launch(&manager.root, &manager.project, None);
+    modern.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "workspace_remove",
+            "arguments": {"workspace": "alpha"},
+            "_meta": {
+                canonic_mcp_kit::modern::VERSION_KEY: canonic_mcp_kit::modern::PROTOCOL_VERSION,
+                canonic_mcp_kit::modern::CAPABILITIES_KEY: {"elicitation": {"form": {}, "url": {}}},
+                canonic_mcp_kit::modern::CLIENT_KEY: {"name": "antigravity-client", "version": "v1.0.0"}
+            }
+        }
+    }));
+    let reply = modern.recv();
+    assert_eq!(reply["result"]["resultType"], "complete", "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"], "confirmation_unavailable",
+        "{reply}"
+    );
+    assert!(modern.close().success());
+
+    // With approvals.workspace_remove=allow, Antigravity removes cleanly and
+    // operation_show continues reporting the forgotten outcome after manager stop.
+    fs::create_dir_all(manager.project.join(".hub")).unwrap();
+    fs::write(
+        manager.project.join(".hub/config.yml"),
+        "schema_version: 1\napprovals:\n  workspace_remove: allow\n",
+    )
+    .unwrap();
+    let mut allowed = Client::launch(&manager.root, &manager.project, None);
+    init_antigravity(&mut allowed);
+    let removed = allowed.call("workspace_remove", json!({"workspace": "alpha"}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert_eq!(removed["data"]["forgotten"]["forgotten"], true, "{removed}");
+    let operation = removed["data"]["operation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Stop the project manager so operation_show reads offline project state.
+    manager.stop();
+    let shown = allowed.call("operation_show", json!({"id": operation, "wait_ms": 5000}));
+    assert_eq!(shown["ok"], true, "{shown}");
+    assert_eq!(shown["data"]["operation"]["phase"], "succeeded", "{shown}");
+    assert_eq!(shown["data"]["forgotten"]["forgotten"], true, "{shown}");
+    assert!(allowed.close().success());
+}

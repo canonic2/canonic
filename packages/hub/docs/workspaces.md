@@ -1071,6 +1071,7 @@ Symlinked owned entries refuse.
     registry.json
     journal.jsonl
     manager-events.json  recent manager lifecycle records
+    removal-forgets.json recent forgotten-removal outcomes for operation show
     manager-start.log  output from the last background manager start
     commands/<workspace-id>.lock  launcher lock checked before destructive cleanup
     workspaces/<workspace-id>/
