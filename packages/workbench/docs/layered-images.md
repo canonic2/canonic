@@ -61,7 +61,8 @@ Agents use the `image_compose` tool with the same file. The result shows a
 preview, the box of each layer in canvas pixels, and notes about things to
 check, such as text that runs past the canvas edge.
 
-To revise the cover, edit the file and run the command again with `--replace`.
+To revise the cover, edit the file, or [change its layers](#change-layers)
+with a command, and run `image compose` again with `--replace`.
 
 ## See it on the canvas
 
@@ -166,7 +167,7 @@ A file that says `"version": 2` at its top can also use these:
 | `flip` | `horizontal`, `vertical` or `both` mirrors the layer | none |
 | `origin` | The point the layer rotates, skews and flips about: one of the `anchor` names, or `[across, down]` as shares of its box, so `[0, 0]` is its top left corner and `[1, 1]` its bottom right. It changes nothing on a layer that does none of the three | `center` |
 | `name` | What you call the layer, up to 200 characters. The `id` stays its address | none |
-| `locked` | `true` marks a layer that should stay as it is. It draws like any layer | `false` |
+| `locked` | `true` marks a layer that should stay as it is. It draws like any layer, and [`image layer edit`](#locked-layers) refuses to change it until it is unlocked | `false` |
 
 A layer is scaled first, from its anchor, then flipped, skewed and rotated
 about its origin. This layer is a parallelogram that leans to the right, twice
@@ -640,6 +641,284 @@ workbench image compose covers/night-drive.json --layer title --scale 2 --out re
 with pages you don't need `--artboard` with `--layer`: the layer's id says
 which artboard it is on.
 
+## Change layers
+
+You can always change a layered image by editing its JSON. `image layer edit`
+does it for you: you name layers by id and say what to do with them, and it
+works out the JSON, checks that the result is still a layered image, writes
+the file and shows the artboard before and after.
+
+```sh
+workbench image layer edit covers/night-drive.json --operations '[
+  {"move": {"layer": "band", "by": [0, -40]}},
+  {"set": {"layer": "band", "properties": {"shape": {"colour": "#6b1b3a"}}}}
+]'
+```
+
+This moves the band of the [first cover](#draw-your-first-cover) 40 pixels up
+and changes its colour. The result says that the file was written, gives its
+new `revision` and the path of a picture with the artboard before and after,
+side by side, then lists each layer that changed:
+
+```text
+  Layer  Change   Kind   At      Size        What changed
+  band   changed  shape  0, 800  1200 × 360  y, shape, was 1200 × 360 at 0, 840
+```
+
+**What changed** names the properties the layer now writes differently, then
+where the layer was: the box it had, the group it was in and its place there,
+each only when it changed.
+
+Agents use the `image_layer_edit` tool with `file` and `operations`, and get
+the picture with the result.
+
+### How an edit works
+
+- **Operations run in order, and all of them or none.** Each one sees what
+  those before it did, so you can add a layer and then move it. If one is
+  refused, the message starts with its number, and the file is left exactly
+  as it was.
+- **One artboard at a time.** In a file with pages, the edit is for the
+  artboard `--artboard` names. Without it, it is for the artboard that holds
+  the first layer your operations name, so you rarely need the flag.
+- **Distances are the artboard's pixels.** `"by": [10, 0]` moves a layer's
+  box 10 pixels to the right on the picture, also when the layer is inside a
+  group that is scaled or rotated. Workbench works out what the layer's `x`
+  and `y` have to be. This holds for `move`, `align` and `distribute`.
+  `add`, `set` and `resize` write what the file writes, so inside a group
+  their numbers are in the group's own units.
+- **The file is rewritten as indented JSON.** Fields keep their order, and a
+  field an operation adds goes after the ones the layer had. The first edit
+  of a file you laid out by hand changes its line breaks.
+- **A file or a folder.** To edit an archive,
+  [unpack it](#unpack-an-archive-into-a-folder), edit the folder and pack it
+  again.
+- **The file has to be writable.** A read-only file is left as it is and
+  the edit fails. A file that is a symbolic link is replaced by a file of
+  its own, and the file the link pointed to stays as it was.
+- **If a call ends without a result,** for example because the connection
+  dropped, the file may still have been written. Check the file's
+  `revision` with [`layer list`](#list-an-artboards-layers) before you run
+  the same edit again: a `move` with `by` would move the layer a second
+  time.
+
+Up to 100 operations fit in one edit. The agent tool's schema states the
+same limit, so an agent's client may report a longer list as an argument
+error. `--operations` also takes `@` and a JSON or YAML file:
+
+```yaml
+# changes.yaml
+- move:
+    layer: band
+    by:
+      - 0
+      - -40
+- set:
+    layer: band
+    properties:
+      shape:
+        colour: "#6b1b3a"
+```
+
+```sh
+workbench image layer edit covers/night-drive.json --operations @changes.yaml
+```
+
+A YAML file is read as `workbench.yaml` is, in
+[blocks](configuration.md#yaml-that-the-reader-accepts): a pair such as
+`[0, -40]` is written as two list items, one a line, and `{…}` is not read.
+Use a JSON file to keep pairs on one line.
+
+### See the change before it is written
+
+`--dry-run` does everything except write the file: you get the same list of
+changed layers and the same before/after picture.
+
+```sh
+workbench image layer edit covers/night-drive.json --dry-run \
+  --operations '[{"align": {"layers": ["title"], "edge": "center", "to": "artboard"}}]'
+```
+
+### The operations
+
+Each operation is written as one key, its name, with what it takes.
+
+| Operation | Takes | What it does |
+| --- | --- | --- |
+| `add` | `layer`, and `into`, `above` or `below` | Adds a layer, written as in the file with an `id` of its own. It goes on top of the artboard, on top of the group `into` names, or right above or below another layer |
+| `remove` | `layer` | Removes the layer, with its clip and any layers inside it |
+| `reorder` | `layer`, and `to`, `above`, `below` or `into` | `to` is `front`, `back`, `forward` or `backward` among the layers it is with. `above` and `below` put it next to another layer, and `into` on top of a group, anywhere on the artboard |
+| `duplicate` | `layer`, and `as` if you want to choose the copy's id | Adds a copy right above the layer. Without `as` the copy of `title` is `title-copy`, then `title-copy-2` |
+| `group` | `layers`, `id`, and `name` if you want one | Puts the layers in a new group, where the topmost of them was |
+| `ungroup` | `layer` | Puts a group's layers where the group was and removes the group |
+| `set` | `layer`, `properties` | Changes what the layer writes. Give only what changes; `null` removes a property |
+| `move` | `layer`, and `by` or `to` | `by` is a distance, `[across, down]`. `to` is where the top left corner of the layer's box goes, `[x, y]` |
+| `resize` | `layer`, `width`, `height` or both | Sets the size of a rectangle, an ellipse or an image, or the width a text wraps at |
+| `rotate` | `layer`, and `by` or `to` | Degrees clockwise: `by` adds to the layer's rotation, `to` sets it |
+| `align` | `layers`, `edge`, and `to` if you want | Lines the layers up by one edge of their boxes: `left`, `center`, `right`, `top`, `middle` or `bottom` |
+| `distribute` | `layers`, `along`, and `gap` if you want | Spaces the layers out along `horizontal` or `vertical` |
+
+For example, this adds a badge above the band, copies it, and lines both up
+with the band's left edge:
+
+```json
+[
+  { "add": { "above": "band", "layer": {
+      "id": "badge", "x": 900, "y": 80,
+      "shape": { "ellipse": { "width": 160, "height": 160 }, "colour": "#ffcc00" } } } },
+  { "duplicate": { "layer": "badge", "as": "badge-2" } },
+  { "move": { "layer": "badge-2", "by": [0, 200] } },
+  { "align": { "layers": ["badge", "badge-2"], "edge": "left", "to": { "layer": "band" } } }
+]
+```
+
+Some details worth knowing:
+
+- **`set` changes only what you give.** `{"shape": {"colour": "#6b1b3a"}}`
+  changes a shape's colour and keeps its rectangle. A list, such as a
+  `scale` of `[2, 1]`, is replaced whole. `properties` are the ones
+  [`layer show`](#show-a-layer) lists. With `id` it renames the layer. It
+  does not take `layers`: change the layers inside a group with operations
+  of their own. Values are written as you give them, so for a long text
+  that `layer show` cut short and lists under `shortened`, give the whole
+  text.
+- **`align` without `to`** lines the layers up with the box around them all,
+  so it needs two or more. `"to": "artboard"` lines them up with the
+  artboard, which also centres a single layer, and `"to": {"layer": "band"}`
+  with another layer's box. That layer stays where it is, so it can be
+  locked, and it cannot be inside one of the layers you are aligning.
+- **`distribute` without `gap`** keeps the first and the last layer where
+  they are and makes the gaps between the others equal, so it needs three
+  or more. With `gap` it keeps the first and puts each next one that many
+  pixels after the one before.
+- **A layer keeps its place when it changes group.** `reorder` into a group,
+  `group` and `ungroup` rewrite the layer's `x` and `y`, so it stays where
+  it was on the artboard. A group that is scaled or rotated scales or
+  rotates a layer once it is inside.
+- **A clip moves with its layer.** To change the clip itself, use `set` on
+  the layer with `clip` among the properties. An operation that names a clip
+  is refused and names the layer to use.
+- **`ungroup` takes a plain group.** A group that gives its layers an
+  opacity, a clip, a scale or anything else besides a place is refused,
+  because the layers would lose it. Remove that from the group first, or
+  give it to the layers.
+- **`resize` sets the size the layer writes.** A path and a group have none:
+  scale them with `set` and `scale`. A colour layer fills its artboard; for
+  a colour with a size, use a rectangle.
+- **`move` with `to`, `align` and `distribute` need a layer that is drawn.**
+  A hidden layer has no box. Place it with `move` and `by`, or with `set`.
+- **A colour layer has no place.** It fills its artboard, so `move`, `align`
+  and `distribute` refuse it. A group that shows a colour layer has the
+  artboard's box wherever the group is, so `move` with `to`, `align` and
+  `distribute` refuse the group too: move it with `move` and `by`, or name
+  the layers inside it. Other layers can still be aligned to either.
+- A file without `"version": 2` takes every operation, but not the fields
+  version 2 adds: giving a layer a `name` or locking it is refused until the
+  file says `"version": 2`.
+
+### Locked layers
+
+`"locked": true` on a layer asks tools to leave it as it is. An edit that
+would move, change, reorder or remove a locked layer, or any layer inside a
+locked group, fails with `layer_locked`, and so does adding a layer to a
+locked group. The message names the layer that holds the lock.
+
+To change it anyway, unlock it first, as an operation of its own:
+
+```json
+[
+  { "set": { "layer": "logo", "properties": { "locked": false } } },
+  { "move": { "layer": "logo", "by": [0, 12] } },
+  { "set": { "layer": "logo", "properties": { "locked": true } } }
+]
+```
+
+Unlocking is the only change a locked layer takes, and it has to come alone:
+`{"locked": false, "x": 0}` in one `set` is refused. Write `false`: removing
+the property with `null` is refused as well. A locked layer still moves with
+a group around it that is not locked, and is removed with it.
+
+A lock on a clip works the same way. While a layer's clip is locked, a `set`
+on the layer that gives `clip` is refused, whether it would change the clip,
+replace it or remove it. Unlock the clip first, alone:
+
+```json
+[
+  { "set": { "layer": "photo", "properties": { "clip": { "locked": false } } } },
+  { "set": { "layer": "photo", "properties": { "clip": { "x": 40 } } } }
+]
+```
+
+A clip still moves with its layer while it is locked. When a clip is a group
+with a locked layer inside, no operation reaches that layer: unlock it in
+the JSON.
+
+### Edit the version you looked at
+
+Every result gives the file's `revision`. When you decide on a change from
+what `layer list` or `layer show` told you, pass that revision along:
+
+```sh
+workbench image layer edit covers/night-drive.json \
+  --if-revision 9f2c…e41a \
+  --operations '[{"move": {"layer": "title", "to": [120, 900]}}]'
+```
+
+If the file has changed since, the edit fails with `document_changed` and
+tells you the revision the file is at, so you look again before changing it.
+An edit's own result gives the revision the file has afterwards, ready for
+the next edit. Without `--if-revision` the edit applies to the file as it is.
+
+With or without it, Workbench reads the file again right before it replaces
+it, and fails with `document_changed` when something else changed the file
+while the edit ran. A program that saves the file in the instant between
+that check and the replacement is still written over, so keep layered images
+in version control when several tools write them.
+
+### What the result has
+
+With `--json`, and for agents:
+
+| Field | Meaning |
+| --- | --- |
+| `source` | The file, the `revision` the operations were applied to, the artboard's size, and its `artboard` and `page` in a file with pages |
+| `revision` | The file's revision after the edit |
+| `changed` | `false` when the operations leave the file as it is. Nothing is written then |
+| `dryRun`, `written` | Whether you asked for a dry run, and whether the file was written |
+| `document` | The file that was written and its size in bytes |
+| `operations` | How many operations ran |
+| `layers`, `layersTotal` | The first 64 layers that changed, and how many there are |
+| `notes`, `notesTotal` | The first 16 notes about the drawing, such as a font that was not found, and how many there are |
+| `comparison` | The picture of the artboard before and after, side by side, at most 1,568 pixels across |
+
+Each of `layers` is the layer as [`layer list`](#list-an-artboards-layers)
+gives it, with its box after the edit and `change`: `added`, `removed` or
+`changed`. A changed layer also has `properties`, the names of what it
+writes differently, and `was`, with its earlier `id`, `parent`, `index` and
+`box` where they changed. A layer that only moved because its group moved is
+not listed. A group that is added, copied or removed is listed once, without
+the layers inside it. When one edit removes a layer and gives its id to
+another, the list has both: the one that was removed, and the one that has
+the id now.
+
+The picture is missing when the artboard cannot be drawn, for example while
+one of its photos is missing; a note says why, and the edit is still made. An
+edit is refused when the artboard could be drawn before it and cannot after,
+such as one that adds an image layer for a file that is not there.
+
+### When an edit is refused
+
+| Error | What happened | What to do |
+| --- | --- | --- |
+| `layer_locked` | An operation would change a locked layer, the layers of a locked group or a locked clip | Unlock it first, as [above](#locked-layers), or leave it |
+| `document_changed` | The file is not at the revision you gave, or changed while the edit ran | List or show the layers again, then edit with the new revision |
+| `invalid_arguments` | An operation names a layer the artboard lacks, a clip, a layer on another artboard, or something it cannot take; or the file is read-only | The message names the operation and what to give instead, or the file to make writable |
+| `edit_invalid` | An operation is not one of the twelve, or would leave a file that is not a layered image, such as two layers with one id | Correct that operation; the message starts with its number |
+| `image_unsupported` | The layered image is an archive | Unpack it, edit the folder, pack it again |
+| `limit_exceeded` | More than 100 operations | Split the operations over several edits |
+| `limit_exceeded` | The edit would make the file larger than a [layered image may be](#limits) | Remove layers, or shorten what they write. A file without `"version": 2` may be four times as large once it says so |
+| `manager_upgrade_required` | An earlier version of Workbench is still running for the project | Run `workbench manager stop` and try again |
+
 ## Keep it in a folder or send it as one file
 
 A layered image is more than its JSON: it needs the photos, masks and fonts
@@ -830,6 +1109,9 @@ Faded, blended and clipped groups are each drawn on a surface of their own
 before they join the picture. A file that nests very many of them over the
 same large area is refused with a message that says so; nest fewer, or draw
 a smaller artboard.
+
+One [edit](#change-layers) takes up to 100 operations, and `group`, `align`
+and `distribute` up to 64 layers each.
 
 An archive holds at most 4,096 files, each at most 64 MiB, and 1 GiB
 together. Workbench reads ZIP archives whose files are stored or deflated,
