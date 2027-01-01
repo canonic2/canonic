@@ -11,6 +11,8 @@ One file can also hold
 [several artboards](#keep-several-artboards-in-one-file), such as a cover in
 each of its sizes. When it has to travel with its photos and fonts, keep it as
 [a folder or one archive file](#keep-it-in-a-folder-or-send-it-as-one-file).
+Workbench can [change its layers](#change-layers) for you, and
+[undo](#undo-redo-and-compare-versions) what it changed.
 
 ## Draw your first cover
 
@@ -698,9 +700,11 @@ the picture with the result.
   its own, and the file the link pointed to stays as it was.
 - **If a call ends without a result,** for example because the connection
   dropped, the file may still have been written. Check the file's
-  `revision` with [`layer list`](#list-an-artboards-layers) before you run
-  the same edit again: a `move` with `by` would move the layer a second
-  time.
+  `revision` with [`layer list`](#list-an-artboards-layers), or whether the
+  edit is in [`history list`](#see-the-versions), before you run the same
+  edit again: a `move` with `by` would move the layer a second time.
+- **Every written edit can be taken back** with
+  [`image history undo`](#undo-redo-and-compare-versions).
 
 Up to 100 operations fit in one edit. The agent tool's schema states the
 same limit, so an agent's client may report a longer list as an argument
@@ -871,9 +875,11 @@ the next edit. Without `--if-revision` the edit applies to the file as it is.
 
 With or without it, Workbench reads the file again right before it replaces
 it, and fails with `document_changed` when something else changed the file
-while the edit ran. A program that saves the file in the instant between
-that check and the replacement is still written over, so keep layered images
-in version control when several tools write them.
+while the edit ran. Two Workbench commands or agents that write at the same
+moment take turns, so neither writes over the other. Another program that
+saves the file in the instant between that check and the replacement is
+still written over, so keep layered images in version control when several
+tools write them.
 
 ### What the result has
 
@@ -918,6 +924,203 @@ such as one that adds an image layer for a file that is not there.
 | `limit_exceeded` | More than 100 operations | Split the operations over several edits |
 | `limit_exceeded` | The edit would make the file larger than a [layered image may be](#limits) | Remove layers, or shorten what they write. A file without `"version": 2` may be four times as large once it says so |
 | `manager_upgrade_required` | An earlier version of Workbench is still running for the project | Run `workbench manager stop` and try again |
+| `timeout` | Another Workbench command or agent was writing a layered image until this edit stopped waiting | Run the edit again |
+| `history_unavailable` | Workbench could not keep a copy of the version the edit would write over, so it wrote nothing | The message says why. See [what the history keeps](#what-the-history-keeps-and-where) |
+
+## Undo, redo and compare versions
+
+Before `image layer edit` writes a layered image, Workbench keeps a copy of
+the version it is about to write over, and then of the one it wrote. You can
+take an edit back, make it again, and see what differs between any two
+versions.
+
+```sh
+workbench image history undo covers/night-drive.json
+```
+
+This writes the version from before the last change over the file, and shows
+what that changed: the same table of layers and the same side-by-side
+picture an edit gives, with the file as it was on the left and as it is now
+on the right.
+
+```sh
+workbench image history redo covers/night-drive.json
+```
+
+Redo writes the version you took back. Agents use `image_history_list`,
+`image_history_undo`, `image_history_redo` and `image_history_compare`, with
+each flag as an argument of its name.
+
+### See the versions
+
+```sh
+workbench image history list covers/night-drive.json
+```
+
+The result says how many steps undo and redo can take, then lists the
+versions:
+
+```text
+  Step     Revision      Recorded                  Made by          Size
+  current  4be07a1c9d22  2027-01-01T10:42:07.512Z  edit: align      2.2 KiB
+  undo 1   9f2c6e0a81b5  2027-01-01T10:40:19.004Z  edit: move, set  2.2 KiB
+  undo 2   01d3f7c2a6e8  2027-01-01T10:40:19.001Z  found            2.1 KiB
+```
+
+The newest version is first. **Step** says where each one is from the file
+as it is now: `current`, or how many undo or redo steps lead to it. **Made
+by** is the edit that wrote the version, by the names of its operations, or
+`found` for a version Workbench did not write: the file as it was before
+the first edit, or as another program left it.
+
+A long history comes 50 versions at a time (`--limit`, up to 100). The
+command for the versions after those is printed after the table as `Next:`;
+with `--json`, pass `nextCursor` back as `--cursor`. If a version is
+recorded or a step taken in between, the cursor is refused and you list
+again.
+
+The command reads only the history, so it works outside a project. With
+`--json` each version has its full `revision`.
+
+### Go back or forward several steps
+
+```sh
+workbench image history undo covers/night-drive.json --steps 2
+```
+
+`--steps` takes a number from 1 to 100. When the history has fewer versions
+that way, the command goes as far as it can and says so. With nothing to
+undo or redo it writes nothing and says that too; it does not fail, so an
+agent can undo until the result's `undo` is `0`.
+
+`--dry-run` shows which version would be written and what that would change,
+and leaves the file alone. `--if-revision` works as it does for
+[an edit](#edit-the-version-you-looked-at): the step is taken only when the
+file is still at that revision.
+
+An edit you make after an undo replaces the versions you had taken back:
+redo no longer leads to them.
+
+### Changes made outside Workbench
+
+The history follows the file, not only Workbench's own edits. When you
+change the JSON in an editor, or check out another commit, the file is at a
+version Workbench has not recorded. `history list` shows it first, marked
+`found, not recorded yet`.
+
+That change is one step like any other. Undo first keeps a copy of the file
+as you left it, then writes the version before it, so redo brings your
+change back. An edit keeps the same copy before it writes. Workbench never
+writes over a version of the file it has no copy of: when it cannot keep
+one, the command fails with `history_unavailable` and leaves the file as it
+is.
+
+### Compare two versions
+
+```sh
+workbench image history compare covers/night-drive.json
+```
+
+Without flags this compares the version one undo back with the file as it
+is: what the last change did. It writes nothing. The result lists the
+artboards that differ, the layers that differ on one of them, and the path
+of a picture with that artboard in the older version and in the newer.
+
+| Flag | What it compares |
+| --- | --- |
+| `--from` | The older version: a revision from `history list`, or the first characters of one |
+| `--to` | The newer version, named the same way. Without it, the file as it is |
+| `--against` | Another layered image as the older version, in place of `--from`: for example a copy of the file from an earlier commit |
+| `--artboard` | The artboard to show and whose layers to list. Without it, the first artboard that differs |
+
+```sh
+workbench image history compare covers/night-drive.json \
+  --from 01d3f7c2 --to 9f2c6e0a
+```
+
+To compare with a version that version control has, write that version out
+and name it with `--against`. Write it beside the file, so the photos and
+fonts it names are found from the same folder:
+
+```sh
+git show HEAD~3:covers/night-drive.json > covers/night-drive.before.json
+workbench image history compare covers/night-drive.json \
+  --against covers/night-drive.before.json
+```
+
+Delete the copy when you are done.
+
+A layer differs when it writes anything differently, is in another group,
+or comes in another order among the layers its group has in both versions.
+A layer that only has another place because layers were added or removed
+around it, or because its group moved, is not listed. Layers are matched by
+id, so a layer whose id changed is listed as one removed and one added.
+
+With `--json`, and for agents, the result has `from` and `to` with each
+version's `revision`, `changed`, `properties` (what the file itself writes
+differently outside its layers, such as `canvas` or `fonts`), `artboards`
+with each one's `change`, and `layers`, `notes` and `comparison` as
+[an edit's result](#what-the-result-has) has them. Undo and redo give
+`properties`, `artboards`, `layers`, `notes` and `comparison` the same way.
+
+A version from the history is drawn with the photos and fonts the layered
+image has now. A file named with `--against` is drawn with its own.
+
+Comparing reads the file itself for its photos and fonts, also when `--from`
+and `--to` both name earlier versions. If the file no longer reads as a
+layered image, undo first: undo writes a version back whether or not it can
+be compared, and says so in a note.
+
+### What the history keeps, and where
+
+- **The JSON only.** Each version is a copy of the file's JSON. Photos,
+  masks and fonts are not copied, so undo does not bring back a photo you
+  replaced or deleted.
+- **On this computer, outside your project.** The copies are in Workbench's
+  own folder, private to your account: `~/.canonic-workbench/history`, or
+  `%LOCALAPPDATA%\.canonic-workbench\history` on Windows, or `history` in
+  the folder `CANONIC_WORKBENCH_HOME` names. Nothing is added to the
+  project, and nothing of the history goes into an archive. Version control
+  remains the record you share.
+- **By the file's path.** A file you move or rename starts a new history. A
+  link to a layered image has a history of its own, apart from the file it
+  points to.
+- **A file or a folder.** An archive is not edited in place, so it has no
+  history.
+- **Up to 100 versions and 128 MiB for one file.** The oldest versions go
+  first. A history Workbench has not written to for 30 days is removed the
+  next time Workbench starts a history for another file.
+- **One writer at a time.** Two Workbench commands or agents that write a
+  layered image at the same moment take turns. One that is still waiting
+  after 30 seconds, or when its `--timeout` ends, fails with `timeout` and
+  writes nothing. So does one you cancel while it waits.
+
+An edit, an undo or a redo needs the history: each keeps a copy of the
+version it writes over first. They fail with `history_unavailable`, and
+leave the file as it is, in two cases:
+
+- **Workbench cannot use that folder.** The message says what failed, such
+  as a folder it may not write to.
+- **A later version of Workbench wrote the file's history.** `history list`
+  and `history compare` fail the same way. The message names both formats.
+  Update Workbench, and restart an agent's Workbench server that was started
+  before the update.
+
+If the list of a file's versions is damaged, the next edit sets that history
+aside in the same folder, under a name that ends in `.damaged-` and a
+number, and starts a new one. The versions in it are JSON files you can
+still open and copy back by hand.
+
+### When a step or a comparison is refused
+
+| Error | What happened | What to do |
+| --- | --- | --- |
+| `document_changed` | The file is not at the revision you gave, or it or its history changed while the step ran | Run `history list` again, then retry |
+| `history_unavailable` | Workbench's folder cannot be read or written, a later version of Workbench wrote the file's history, or the copy of a version is missing or damaged | The message says which. Update Workbench when it names a later format; for a missing or damaged copy, restore the version from version control instead |
+| `invalid_arguments` | `--from` or `--to` names no version, or the start of more than one; or the file is read-only | Give more of the revision, or make the file writable |
+| `image_unsupported` | The layered image is an archive | Unpack it and work on the folder |
+| `timeout` | Another Workbench command or agent was writing a layered image until this one stopped waiting | Run it again |
+| `manager_upgrade_required` | An earlier version of Workbench is still running for the project, and `compare` needs the current one | Run `workbench manager stop` and try again. Undo and redo still write the version, with a note in place of the comparison |
 
 ## Keep it in a folder or send it as one file
 
@@ -1111,7 +1314,9 @@ same large area is refused with a message that says so; nest fewer, or draw
 a smaller artboard.
 
 One [edit](#change-layers) takes up to 100 operations, and `group`, `align`
-and `distribute` up to 64 layers each.
+and `distribute` up to 64 layers each. A file's
+[history](#what-the-history-keeps-and-where) keeps up to 100 versions and
+128 MiB.
 
 An archive holds at most 4,096 files, each at most 64 MiB, and 1 GiB
 together. Workbench reads ZIP archives whose files are stored or deflated,

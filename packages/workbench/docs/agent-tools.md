@@ -476,8 +476,8 @@ name layers by id and run in order on one artboard, all of them or none.
 pixels; `add`, `set` and `resize` write what the file writes. The tool
 writes the changed JSON over the layered image's own, a file or a folder,
 and returns the layers that changed, the file's new `revision` and a picture
-of the artboard before and after. It is the one image tool that changes a
-file without `out`:
+of the artboard before and after. With undo and redo below, it is the only
+image tool that changes a file without `out`:
 
 - `dryRun` (`--dry-run`) returns the same result and picture and writes
   nothing.
@@ -497,8 +497,49 @@ file without `out`:
   it: the edit may have been written, and a `move` with `by` would apply a
   second time.
 
-`image_layer_list`, `image_layer_show`, `image_layer_edit`, and
-`image_compose` with `layer`,
+<a id="undo-an-edit-and-compare-versions"></a>
+Workbench keeps each version of the file that `image_layer_edit` writes, and
+the version it started from, so an edit can be
+[taken back](layered-images.md#undo-redo-and-compare-versions):
+
+```sh
+workbench image history list covers/launch.design.json
+workbench image history undo covers/launch.design.json
+workbench image history redo covers/launch.design.json
+workbench image history compare covers/launch.design.json
+```
+
+- `image_history_list` returns the versions, newest first: each edit with
+  the names of its operations, each version Workbench found the file at, and
+  the number of `undo` or `redo` steps that lead to it. It reads only the
+  history and works outside a project. It returns 50 versions at a time and
+  100 at most (`limit`, `--limit`): pass `nextCursor` back as `cursor`
+  (`--cursor`) for the versions after those.
+- `image_history_undo` and `image_history_redo` write the version `steps`
+  steps back or forward over the file, one step by default, and return what
+  that changed with a before/after picture. They take `dryRun` and
+  `ifRevision` as the edit does. With no version that way they write
+  nothing and say so in `notes`, with `steps` `0`.
+- `image_history_compare` returns the artboards and layers that differ
+  between two versions and a picture of one artboard in both, and writes
+  nothing. Without arguments it compares the version one undo back with the
+  file as it is. `from` and `to` name versions by a `revision` from the list
+  or the start of one; `against` names another layered image, such as a
+  copy from version control, as the older version.
+
+A change made to the file outside Workbench is a version too: an edit and
+undo keep a copy of it before they write over it, and redo brings it back.
+When Workbench cannot keep that copy, the call fails with
+`history_unavailable` and writes nothing; the guide says
+[what to do](layered-images.md#what-the-history-keeps-and-where). The
+history holds the file's JSON only, on this computer and outside the
+project, up to 100 versions for a file; it is not a substitute for version
+control. Tools that write a layered image take turns, and one that is still
+waiting after 30 seconds, or when its `timeout` ends, fails with `timeout`
+and writes nothing.
+
+`image_layer_list`, `image_layer_show`, `image_layer_edit`,
+`image_history_compare`, and `image_compose` with `layer`,
 `region`, `scale` or `marks`, need the project's Workbench manager to be the
 version you run. When an earlier one is still running they fail with
 `manager_upgrade_required`; stop it with `workbench manager stop` and call
