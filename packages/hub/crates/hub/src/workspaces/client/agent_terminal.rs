@@ -653,6 +653,12 @@ pub(crate) fn open_protocol(
     protocol: &canonic_agent_kit::relay::Launch,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<ProtocolSession> {
+    // The turn selects its model through `protocol`, so the agent's interactive
+    // command needs no model flag.
+    let input = &Start {
+        model: None,
+        ..input.clone()
+    };
     let launch = Launch::new(root, input)?;
     let state = storage::Store::snapshot(root)?;
     check_terminal_cancellation(Some(cancelled))?;

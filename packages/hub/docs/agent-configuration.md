@@ -255,7 +255,9 @@ reason from the status and `setup_error` carries the refusal. If the status
 names no repair, `next_action` is the setup for you to run.
 
 An agent launch that Shield isn't ready for refuses with
-`agent_shield_not_ready`, and `next` holds the step. When the agent would run in
+`agent_shield_not_ready`, and `next` holds the step. If Shield didn't answer in
+time, which can happen on a busy machine right after a policy change, start the
+agent again. When the agent would run in
 another checkout than your session, `next` is a command for you to run in a
 terminal, because your session's Shield tools only act on its own checkout.
 

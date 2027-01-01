@@ -5,17 +5,22 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 #[cfg(unix)]
 use std::{
     ffi::OsStr,
     io::Read,
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-/// How long one `shield --json status` may run.
-#[cfg(unix)]
+/// How long one `shield --json status` may run when Hub only reports it.
 const STATUS_LIMIT: Duration = Duration::from_secs(5);
+/// How long it may run before an agent launch, which can't go on without an
+/// answer. Shield compiles a changed policy first, and stopping that leaves
+/// the next status to start over.
+#[cfg(target_os = "macos")]
+const LAUNCH_STATUS_LIMIT: Duration = Duration::from_secs(30);
 /// How long one `shield --json setup` may run. Setup can restore packs from
 /// the project's lock files before it publishes, so it gets longer.
 #[cfg(unix)]
@@ -23,6 +28,12 @@ const SETUP_LIMIT: Duration = Duration::from_mins(2);
 /// The most output Hub reads; a larger result counts as unusable.
 #[cfg(unix)]
 const OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+/// Why [`run`] stopped a Shield that reached its limit, and the error code a
+/// report gives for it.
+#[cfg(unix)]
+const SLOW: &str = "Shield didn't answer in time. Try again";
+#[cfg(unix)]
+const TIMEOUT: &str = "shield_timeout";
 
 /// Shield's project configuration files, in its discovery order.
 const CONFIGURATION: [&str; 2] = [".shield/config.yml", ".config/shield/config.yml"];
@@ -212,7 +223,14 @@ fn with_program(root: &Path, _: impl FnOnce(&Path, &Path) -> Report) -> Option<R
 /// review come back with Shield's refusal, as `review_required` where Shield
 /// already works and `setup_required` elsewhere.
 pub(crate) fn setup(root: &Path) -> Option<Report> {
-    with_program(root, run_reported_setup)
+    setup_within(root, STATUS_LIMIT)
+}
+
+/// [`setup`], with `limit` for the status that follows a refusal.
+fn setup_within(root: &Path, limit: Duration) -> Option<Report> {
+    with_program(root, |program, root| {
+        run_reported_setup(program, root, limit)
+    })
 }
 
 /// A healthy status cannot tell us which optional questions Shield will
@@ -319,8 +337,8 @@ pub(crate) fn setup_unreported(root: &Path) -> bool {
 /// A refused first setup can leave a status that is enabled and needs no
 /// repair with no agent connected, so this also wants Shield's own evidence
 /// that its hooks are published.
-fn run_reported_setup(program: &Path, root: &Path) -> Report {
-    report_refusal(program, root, run_setup(program, root))
+fn run_reported_setup(program: &Path, root: &Path, limit: Duration) -> Report {
+    report_refusal(program, root, run_setup(program, root), limit)
 }
 
 /// Inherit the foreground terminal so Shield owns the review. Waiting for a
@@ -355,12 +373,12 @@ fn terminal_setup(program: &Path, root: &Path) -> Report {
             format!("Shield setup stopped with {status}"),
         )
     });
-    report_refusal(program, root, report)
+    report_refusal(program, root, report, STATUS_LIMIT)
 }
 
-fn report_refusal(program: &Path, root: &Path, mut report: Report) -> Report {
+fn report_refusal(program: &Path, root: &Path, mut report: Report, limit: Duration) -> Report {
     if report.error.is_some()
-        && let Ok(status) = run_status(program, root)
+        && let Ok(status) = run_status(program, root, limit)
         && status["enforcement_evidence"]["published_hooks"] == "configured"
     {
         let observed = status_report(&status, root);
@@ -413,8 +431,13 @@ fn refusal(value: &Value) -> Option<(String, String)> {
 
 #[cfg(unix)]
 fn unavailable(reason: &str) -> Report {
+    let code = if reason == SLOW {
+        TIMEOUT
+    } else {
+        "shield_unavailable"
+    };
     let mut report = Report::new(Outcome::Unavailable);
-    report.error = Some(("shield_unavailable".into(), reason.into()));
+    report.error = Some((code.into(), reason.into()));
     report
 }
 
@@ -432,8 +455,12 @@ fn enforcement(value: &Value, otherwise: Outcome) -> Outcome {
 /// Whether Shield enforces `root` now, from one `shield --json status`.
 /// `None` when the folder doesn't use Shield.
 pub(crate) fn readiness(root: &Path) -> Option<Report> {
+    readiness_within(root, STATUS_LIMIT)
+}
+
+fn readiness_within(root: &Path, limit: Duration) -> Option<Report> {
     with_program(root, |program, root| {
-        run_status(program, root)
+        run_status(program, root, limit)
             .map_or_else(|report| *report, |status| status_report(&status, root))
     })
 }
@@ -443,13 +470,14 @@ pub(crate) fn readiness(root: &Path) -> Option<Report> {
 pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
     // An advisory is for a person to settle later, so it never delays a launch.
     let observe = || {
-        readiness(checkout).map(|report| Report {
+        readiness_within(checkout, LAUNCH_STATUS_LIMIT).map(|report| Report {
             advisories: Vec::new(),
             unchecked: false,
             ..report
         })
     };
-    let report = reconcile(false, observe, || setup(checkout))
+    let apply = || setup_within(checkout, LAUNCH_STATUS_LIMIT);
+    let report = reconcile(false, observe, apply)
         .map_or_else(|| Report::new(Outcome::Unavailable), |(report, _)| report);
     // A refused setup where Shield's status reports working enforcement
     // leaves a review for later, not an unprotected agent.
@@ -459,16 +487,26 @@ pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
     ) {
         return Ok(());
     }
+    Err(not_ready(&report, checkout))
+}
+
+/// Refuses an agent start for `report`, with the step that settles it.
+#[cfg(target_os = "macos")]
+fn not_ready(report: &Report, checkout: &Path) -> crate::workspaces::Error {
     let mut view = report.view(checkout);
     let command = view["next_action"]["command"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    // The caller's Shield connection serves the checkout its session runs in,
-    // as this process does. Its tools can't act on another one.
-    let step = if view["next_action"]["server"] == "shield"
+    let step = if view["error"]["code"] == TIMEOUT {
+        // Shield reported nothing wrong, so there is nothing to repair.
+        view["next_action"] = json!({"actor":"agent","action":"retry"});
+        String::new()
+    } else if view["next_action"]["server"] == "shield"
         && !crate::workspaces::project::runs_in(checkout)
     {
+        // The caller's Shield connection serves the checkout its session runs
+        // in, as this process does. Its tools can't act on another one.
         view["next_action"] = json!({"actor":"operator","project":checkout,"command":command});
         format!(
             "Ask the user to run this in a terminal; Shield's MCP tools here can't act on another checkout: {command}"
@@ -485,23 +523,25 @@ pub(crate) fn prepare_agent(checkout: &Path) -> crate::workspaces::Result<()> {
                 .or_else(|| view["message"].as_str())
                 .unwrap_or("Shield is unavailable")
                 .trim_end_matches('.'),
-        ),
+        )
+        .trim_end(),
     );
     error
         .context
         .insert("next".into(), view["next_action"].clone());
     error.context.insert("shield".into(), view);
-    Err(error)
+    error
 }
 
-/// `shield --json status` in `checkout`, or why it gave no usable status.
+/// `shield --json status` in `checkout`, or why it gave no usable status
+/// within `limit`.
 #[cfg(unix)]
-fn run_status(program: &Path, checkout: &Path) -> Result<Value, Box<Report>> {
+fn run_status(program: &Path, checkout: &Path, limit: Duration) -> Result<Value, Box<Report>> {
     match run(
         program,
         &[OsStr::new("--json"), OsStr::new("status")],
         checkout,
-        STATUS_LIMIT,
+        limit,
     ) {
         Ok((true, Some(value))) => Ok(value),
         Ok((success, value)) => {
@@ -520,7 +560,7 @@ fn run_status(program: &Path, checkout: &Path) -> Result<Value, Box<Report>> {
 }
 
 #[cfg(not(unix))]
-fn run_status(_: &Path, _: &Path) -> Result<Value, Box<Report>> {
+fn run_status(_: &Path, _: &Path, _: Duration) -> Result<Value, Box<Report>> {
     Err(Box::new(Report::new(Outcome::Unavailable)))
 }
 
@@ -710,7 +750,6 @@ fn run(
     directory: &Path,
     limit: Duration,
 ) -> Result<(bool, Option<Value>), &'static str> {
-    const SLOW: &str = "Shield didn't answer in time. Try again";
     use std::os::unix::process::CommandExt;
     let deadline = Instant::now() + limit;
     let _traced = crate::interface::trace::spawn(program.as_os_str());
@@ -952,10 +991,12 @@ mod tests {
             "replies",
             r#"[ "$*" = "--json status" ] && echo '{"enforcement":"enabled","repair_needed":false,"policy_files":{"digest":"sha256:acme"}}'"#,
         );
-        assert!(run_status(&replies, folder.path()).is_ok_and(|status| working(&status)));
+        assert!(
+            run_status(&replies, folder.path(), STATUS_LIMIT).is_ok_and(|status| working(&status))
+        );
         let fails = script(folder.path(), "fails", r#"echo '{"data":{}}'; exit 1"#);
         let reason = |program: &Path| {
-            let report = run_status(program, folder.path()).unwrap_err();
+            let report = run_status(program, folder.path(), STATUS_LIMIT).unwrap_err();
             assert_eq!(report.outcome, Outcome::Unavailable);
             report.error.unwrap().1
         };
@@ -1001,6 +1042,31 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         std::thread::sleep(Duration::from_millis(1500));
         assert!(!survived.exists(), "the probe's descendant outlived it");
+    }
+
+    /// A launch needs Shield's answer, so running out of time refuses it. The
+    /// step is another start, not a repair.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_launch_shield_was_too_slow_for_can_be_retried_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let hangs = script(folder.path(), "hangs", "exec sleep 30");
+        let limit = Duration::from_millis(200);
+        let report = run_status(&hangs, folder.path(), limit).unwrap_err();
+        let error = not_ready(&report, folder.path());
+        assert_eq!(error.code, "agent_shield_not_ready");
+        assert_eq!(
+            error.message,
+            "Agent not started. Shield didn't answer in time. Try again."
+        );
+        let retry = json!({"actor":"agent","action":"retry"});
+        assert_eq!(error.context["next"], retry);
+        assert_eq!(error.context["shield"]["error"]["code"], "shield_timeout");
+
+        // Any other reason keeps the step that settles it.
+        let error = not_ready(&unavailable("shield status failed"), folder.path());
+        assert_eq!(error.context["next"]["actor"], "operator");
+        assert!(error.message.ends_with(" doctor"), "{error}");
     }
 
     #[test]
@@ -1098,7 +1164,7 @@ mod tests {
                     calls.display()
                 ),
             );
-            let report = run_reported_setup(&shield, root);
+            let report = run_reported_setup(&shield, root, STATUS_LIMIT);
             assert_eq!(report.outcome, outcome, "{setup} / {status}");
             assert_eq!(report.error.is_some(), setup == REFUSED);
             let ran = std::fs::read_to_string(&calls).unwrap().lines().count();

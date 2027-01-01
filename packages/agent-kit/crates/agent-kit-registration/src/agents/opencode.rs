@@ -69,7 +69,8 @@ pub(crate) const PROVIDER: Integration = Integration {
     launch: Launch {
         program: SURFACE.id,
         arguments: &[],
-        model_flag: Some("--model="),
+        // OpenCode 2's interactive command has no model flag.
+        model_flag: None,
         prompt: PromptSyntax::FlagEquals("--prompt="),
     },
     trust: Some(FolderTrust::NotAsked),

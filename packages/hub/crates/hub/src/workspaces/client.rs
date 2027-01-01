@@ -261,7 +261,10 @@ fn admit_shell(
                 .ok_or_else(|| Error::new("protocol_frame", format!("{name} missing")))
         };
         let (socket, token) = (field("terminal_socket")?, field("terminal_token")?);
-        connect_terminal(Path::new(socket), token, cancelled, failure)
+        // The manager closes the owner channel once the execution ends.
+        let starting = || owned::connected(&owner);
+        let socket = Path::new(socket);
+        connect_terminal(socket, token, &CONNECT, cancelled, starting, failure)
     });
     let stream = opened.map_err(|mut error| {
         // Dropping the owner records a lost client, so give the real reason first.
@@ -284,18 +287,30 @@ fn admit_shell(
     Ok((request_id, stream, owner))
 }
 
-/// How long an admitted command has to open its terminal socket.
-const CONNECT: Duration = Duration::from_secs(10);
+/// How long an admitted command has to open its terminal socket. On a busy
+/// machine a start can wait for a launch slot and retry its guard, so one that
+/// hasn't ended gets longer.
+struct Patience {
+    /// Every start gets this long.
+    least: Duration,
+    /// A start whose execution hasn't ended gets this long.
+    longest: Duration,
+}
+
+const CONNECT: Patience = Patience {
+    least: Duration::from_secs(10),
+    longest: Duration::from_mins(1),
+};
 
 /// The command was admitted, but its guard opened no terminal in time and
 /// recorded no failure.
-fn terminal_unopened(socket: &Path, cause: &std::io::Error) -> Error {
+fn terminal_unopened(socket: &Path, waited: Duration, cause: &std::io::Error) -> Error {
     let mut error = Error::new(
         "terminal_unopened",
         format!(
             "Hub admitted the command but could not connect to its terminal at {} within {} seconds, so the command did not start: {cause}",
             socket.display(),
-            CONNECT.as_secs()
+            waited.as_secs()
         ),
     );
     error.context.insert("path".into(), json!(socket));
@@ -305,25 +320,35 @@ fn terminal_unopened(socket: &Path, cause: &std::io::Error) -> Error {
 fn connect_terminal(
     socket: &Path,
     token: &str,
+    patience: &Patience,
     cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    starting: impl Fn() -> bool,
     failure: impl Fn() -> Option<Error>,
 ) -> Result<std::os::unix::net::UnixStream> {
     use crate::execution::process::terminal::{TOKEN, write_frame};
     use std::os::unix::net::UnixStream;
     let _connect = crate::interface::trace::span("terminal.connect");
-    let deadline = Instant::now() + CONNECT;
+    let started = Instant::now();
     let stream = loop {
         check_terminal_cancellation(cancelled)?;
         match UnixStream::connect(socket) {
             Ok(stream) => break stream,
             Err(error) => {
+                let waited = started.elapsed();
+                let overdue = waited >= patience.least;
+                // The manager records an outcome before it ends the execution,
+                // so this comes before looking for a recorded failure.
+                let expired = waited >= patience.longest || overdue && !starting();
                 if let Some(failure) = failure() {
                     return Err(failure);
                 }
-                if Instant::now() >= deadline {
-                    return Err(terminal_unopened(socket, &error));
+                if expired {
+                    return Err(terminal_unopened(socket, waited, &error));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                // Looking for a failure reads the saved state, so a slow start
+                // is checked less often.
+                let pause = if overdue { 200 } else { 20 };
+                std::thread::sleep(Duration::from_millis(pause));
             }
         }
     };
@@ -360,9 +385,14 @@ mod terminal_admission_tests {
         let cancel = AtomicBool::new(false);
         let cancelled = || cancel.swap(true, Ordering::SeqCst);
 
-        let result = connect_terminal(&socket, "fixture-admission-token", Some(&cancelled), || {
-            None
-        });
+        let result = connect_terminal(
+            &socket,
+            "fixture-admission-token",
+            &CONNECT,
+            Some(&cancelled),
+            || true,
+            || None,
+        );
 
         assert!(matches!(result, Err(error) if error.code == "request_cancelled"));
         let (peer, _) = listener.accept().unwrap();
@@ -370,11 +400,71 @@ mod terminal_admission_tests {
     }
 
     #[test]
+    fn a_start_still_under_way_outlasts_the_first_wait() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = temp.path().join("terminal");
+        let listener = std::cell::OnceCell::new();
+        let patience = Patience {
+            least: Duration::ZERO,
+            longest: Duration::from_mins(1),
+        };
+
+        // The terminal opens only once the first wait is over.
+        let stream = connect_terminal(
+            &socket,
+            "fixture-admission-token",
+            &patience,
+            None,
+            || {
+                listener.get_or_init(|| UnixListener::bind(&socket).unwrap());
+                true
+            },
+            || None,
+        )
+        .unwrap();
+
+        let (peer, _) = listener.get().unwrap().accept().unwrap();
+        assert!(read_frame(&peer).unwrap().is_some());
+        drop(stream);
+    }
+
+    #[test]
+    fn a_start_that_ended_or_ran_out_of_time_is_reported() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = temp.path().join("terminal");
+        let minute = Duration::from_mins(1);
+        let recorded = Error::new("agent_execution_failed", "fixture guard failed");
+        for (longest, starting, failure, code) in [
+            (minute, false, None, "terminal_unopened"),
+            (Duration::ZERO, true, None, "terminal_unopened"),
+            // A recorded failure explains more than the missing socket.
+            (minute, false, Some(&recorded), "agent_execution_failed"),
+        ] {
+            let patience = Patience {
+                least: Duration::ZERO,
+                longest,
+            };
+            let error = connect_terminal(
+                &socket,
+                "fixture-admission-token",
+                &patience,
+                None,
+                || starting,
+                || failure.cloned(),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, code);
+        }
+    }
+
+    #[test]
     fn an_unopened_terminal_names_its_socket() {
         let cause = std::io::Error::from_raw_os_error(2);
-        let error = terminal_unopened(Path::new("/acme/terminal.sock"), &cause);
+        let socket = Path::new("/acme/terminal.sock");
+        let error = terminal_unopened(socket, Duration::from_secs(12), &cause);
         assert_eq!(error.code, "terminal_unopened");
         assert!(error.message.contains("/acme/terminal.sock"), "{error}");
+        assert!(error.message.contains("within 12 seconds"), "{error}");
         assert!(error.message.contains("os error 2"), "{error}");
     }
 }
