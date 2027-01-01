@@ -104,23 +104,38 @@ const MAX_EARLY_COOKIES: usize = 256;
 const MAX_RETAINED_BODIES: usize = 16 * crate::browser::network::MAX_BODY;
 
 impl NativeDiagnostics {
-    pub(super) fn source_gap(&mut self, dropped: u64, sessions: Vec<String>) {
+    pub(super) fn source_gap(&mut self, dropped: u64, scope: GapScope, sessions: Vec<String>) {
         // Transport loss outside an active capture is not diagnostic evidence
         // loss. Preserve stopped history and its cursors as well.
         if self.history.capturing() {
-            self.history.source_gap(dropped);
+            let mut kinds = Vec::new();
+            if scope.console {
+                kinds.push(DiagnosticKind::Console);
+                kinds.push(DiagnosticKind::PageError);
+            }
+            if scope.network {
+                kinds.extend_from_slice(DiagnosticKind::NETWORK);
+            }
+            if scope.websocket {
+                kinds.push(DiagnosticKind::WebSocket);
+            }
+            self.history.source_gap_for_kinds(dropped, &kinds);
         }
-        self.history.forget_requests(self.requests.len());
-        self.requests.clear();
-        self.ids.clear();
-        self.unpaired_inputs.clear();
-        self.order.clear();
-        self.new_workers.clear();
-        self.early_request_headers.clear();
-        self.early_response_headers.clear();
-        // A dropped console event may have allocated remote objects even
-        // though none of its argument IDs reached this actor.
-        self.discard.extend(sessions);
+        if scope.network {
+            self.history.forget_requests(self.requests.len());
+            self.requests.clear();
+            self.ids.clear();
+            self.unpaired_inputs.clear();
+            self.order.clear();
+            self.early_request_headers.clear();
+            self.early_response_headers.clear();
+        }
+        if scope.console {
+            self.new_workers.clear();
+            // A dropped console event may have allocated remote objects even
+            // though none of its argument IDs reached this actor.
+            self.discard.extend(sessions);
+        }
     }
     pub(super) fn stop(&mut self, context: Reference) {
         self.history.enable(context, false);
@@ -467,15 +482,17 @@ impl Worker {
         if !self.diagnostics.history.active(context) {
             return Err("DIAGNOSTICS_INACTIVE".into());
         }
+        let kinds: Vec<_> = conditions.iter().map(|condition| condition.event).collect();
         let mut cursor = after;
         loop {
-            let mut read = self.diagnostics.history.read(
+            let mut read = self.diagnostics.history.read_for_kinds(
                 context,
                 &Query {
                     after: Some(cursor),
                     limit: Some(100),
                     ..Default::default()
                 },
+                &kinds,
             )?;
             for event in read["events"].as_array_mut().expect("Diagnostic events") {
                 if let Some(index) = conditions

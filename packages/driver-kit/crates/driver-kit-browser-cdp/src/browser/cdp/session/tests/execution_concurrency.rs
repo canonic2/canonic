@@ -399,7 +399,13 @@ async fn native_role_wait_reports_an_unmatched_locator_on_timeout() {
     .await;
     let mut worker = polling.await.unwrap();
     worker.waits.get_mut(&id).unwrap().deadline = Instant::now();
-    worker.poll_waits().await;
+    let expiring = tokio::spawn(async move {
+        worker.poll_waits().await;
+        worker
+    });
+    let explain = command(&mut peer, "Runtime.evaluate").await;
+    reply(&mut peer, &explain, json!({"result":{"type":"undefined"}})).await;
+    let _worker = expiring.await.unwrap();
     let operation = session.operation(id).unwrap();
     assert_eq!(operation.outcome, Outcome::Failed);
     assert_eq!(operation.code.as_deref(), Some("CONDITION_TIMEOUT"));

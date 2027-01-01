@@ -146,6 +146,105 @@ impl Process {
         Ok(super::connection::pipe::open(reader, writer))
     }
 
+    #[cfg(all(test, unix))]
+    fn test_process(owned: OwnedChild, profile: PathBuf, stderr: JoinHandle<()>) -> Self {
+        Self {
+            owned,
+            profile,
+            preserve_profile: false,
+            stderr: Some(stderr),
+            witnesses: Tracker::default(),
+            reaped: false,
+            inspection_failed: false,
+            pipe: None,
+        }
+    }
+
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+    pub(super) fn spawn_test_shell(profile: PathBuf, script: &str) -> (Self, u32) {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut owned = OwnedChild::spawn(&mut command).expect("Test shell child");
+        let pid = owned.child.id().expect("Test shell PID");
+        let mut stderr = owned.child.stderr.take().expect("Test shell stderr");
+        let stderr = tokio::spawn(async move {
+            let mut bytes = [0; 1024];
+            while matches!(stderr.read(&mut bytes).await, Ok(n) if n > 0) {}
+        });
+        (Self::test_process(owned, profile, stderr), pid)
+    }
+
+    /// Inspects the owned browser process's exit or signal status without
+    /// reaping it, preserving process-group identity for `shutdown()`.
+    pub(super) fn observe_exit(&self) -> Option<crate::browser::lifecycle::ProcessExit> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if self.reaped {
+                return None;
+            }
+            let pid = self.owned.child.id()?;
+            let id: libc::id_t = pid;
+            // SAFETY: `siginfo_t` is a C POD struct whose fields are populated
+            // by `waitid` when an exited child is ready, and zero-initializing
+            // ensures `si_pid == 0` when `WNOHANG` reports a still-running child.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: `P_PID` with `WEXITED | WNOHANG | WNOWAIT` peeks at this
+            // unreaped direct child without consuming its zombie or PID.
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    id,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc != 0 {
+                return None;
+            }
+            #[cfg(target_os = "macos")]
+            let (si_pid, si_code, si_status) = (info.si_pid, info.si_code, info.si_status);
+            #[cfg(target_os = "linux")]
+            let (si_pid, si_code, si_status) = (
+                // SAFETY: `waitid` populated `siginfo_t` for an exited child or
+                // left it zeroed when still running.
+                unsafe { info.si_pid() },
+                info.si_code,
+                // SAFETY: `si_status()` is valid when `si_pid != 0` after `waitid`.
+                unsafe { info.si_status() },
+            );
+            if si_pid == 0 {
+                return Some(crate::browser::lifecycle::ProcessExit::Running);
+            }
+            match si_code {
+                libc::CLD_EXITED => Some(crate::browser::lifecycle::ProcessExit::Exited {
+                    exit_code: si_status,
+                }),
+                libc::CLD_KILLED | libc::CLD_DUMPED => {
+                    Some(crate::browser::lifecycle::ProcessExit::signaled(si_status))
+                }
+                _ => None,
+            }
+        }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+        {
+            None
+        }
+        #[cfg(windows)]
+        {
+            match self.owned.try_wait() {
+                Ok(Some(status)) => status
+                    .code()
+                    .map(|exit_code| crate::browser::lifecycle::ProcessExit::Exited { exit_code }),
+                Ok(None) => Some(crate::browser::lifecycle::ProcessExit::Running),
+                Err(_) => None,
+            }
+        }
+    }
+
     #[cfg(unix)]
     pub(super) async fn observe(&mut self) -> Result<()> {
         if self.reaped {
@@ -378,6 +477,84 @@ mod tests {
         assert_reaped_after_backend_loss(false).await;
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn observe_exit_reports_exit_code_and_signal_without_reaping_process_group() {
+        for signaled in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let profile = Process::profile_path(root.path());
+            std::fs::create_dir(&profile).unwrap();
+            let mut command = Command::new("/bin/sh");
+            command.args([
+                "-c",
+                if signaled {
+                    "read line; sleep 30"
+                } else {
+                    "read line; exit 42"
+                },
+            ]);
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut owned = OwnedChild::spawn(&mut command).unwrap();
+            let mut stderr = owned.child.stderr.take().unwrap();
+            let mut process = Process::test_process(
+                owned,
+                profile.clone(),
+                tokio::spawn(async move {
+                    tokio::io::copy(&mut stderr, &mut tokio::io::sink())
+                        .await
+                        .unwrap();
+                }),
+            );
+            process.observe().await.unwrap();
+            assert_eq!(
+                process.observe_exit(),
+                Some(crate::browser::lifecycle::ProcessExit::Running)
+            );
+            if signaled {
+                let pid = libc::pid_t::try_from(process.owned.child.id().unwrap()).unwrap();
+                // SAFETY: Sends SIGKILL to this test's own unreaped direct child.
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+            } else {
+                drop(process.owned.child.stdin.take());
+            }
+            let exit = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if let Some(exit) = process.observe_exit()
+                        && !matches!(exit, crate::browser::lifecycle::ProcessExit::Running)
+                    {
+                        break exit;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            if signaled {
+                assert_eq!(
+                    exit,
+                    crate::browser::lifecycle::ProcessExit::Signaled {
+                        signal: libc::SIGKILL,
+                        signal_name: Some("SIGKILL"),
+                    }
+                );
+            } else {
+                assert_eq!(
+                    exit,
+                    crate::browser::lifecycle::ProcessExit::Exited { exit_code: 42 }
+                );
+            }
+            // Non-reaping observation must leave the child ID intact for shutdown().
+            assert!(process.owned.child.id().is_some());
+            let deadline = Instant::now() + std::time::Duration::from_secs(2);
+            process.shutdown(None, deadline).await.unwrap();
+            assert!(!profile.exists());
+            assert!(process.observe_exit().is_none());
+        }
+    }
+
     #[cfg(unix)]
     async fn assert_reaped_after_backend_loss(descendant_survives: bool) {
         let root = tempfile::tempdir().unwrap();
@@ -398,20 +575,15 @@ mod tests {
         let mut owned = OwnedChild::spawn(&mut command).unwrap();
         let mut stdout = owned.child.stdout.take().unwrap();
         let mut stderr = owned.child.stderr.take().unwrap();
-        let mut process = Process {
+        let mut process = Process::test_process(
             owned,
-            profile: profile.clone(),
-            preserve_profile: false,
-            stderr: Some(tokio::spawn(async move {
+            profile.clone(),
+            tokio::spawn(async move {
                 tokio::io::copy(&mut stderr, &mut tokio::io::sink())
                     .await
                     .unwrap();
-            })),
-            witnesses: Tracker::default(),
-            reaped: false,
-            inspection_failed: false,
-            pipe: None,
-        };
+            }),
+        );
         process.observe().await.unwrap();
         drop(process.owned.child.stdin.take());
         assert_eq!(stdout.read(&mut [0]).await.unwrap(), 0);

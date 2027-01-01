@@ -37,6 +37,19 @@ fn clipped(value: &str, max: usize) -> String {
     }
     value[..end].into()
 }
+fn record_in_scope(event: &Value, record: &Value) -> bool {
+    record["context"] == event["context"]
+        && (event["page"].is_null() || record["page"] == event["page"])
+        && (event["data"]["worker"].is_null()
+            || record["data"]["worker"] == event["data"]["worker"])
+        && !(event["data"]["worker"].is_null()
+            && !event["page"].is_null()
+            && !record["data"]["worker"].is_null())
+        && matches!(
+            record["kind"].as_str(),
+            Some("request" | "response" | "request_finished" | "request_failed")
+        )
+}
 impl Diagnostics {
     pub(super) fn correlate(
         &self,
@@ -48,25 +61,15 @@ impl Diagnostics {
             .then(|| serde_json::from_value::<Uuid>(event["data"]["requestId"].clone()).ok())
             .flatten();
         let observed = event["observedAtUnixMs"].as_u64();
+        let event_sequence = event["sequence"].as_u64().unwrap_or(0);
+        let network_gap = self.gap_through(DiagnosticKind::NETWORK);
         let mut candidates = BTreeMap::<Uuid, Candidate>::new();
         for record in &self.events {
             let sequence = record["sequence"].as_u64().expect("Diagnostic sequence");
-            if bounds.0.is_some_and(|after| sequence <= after)
+            if (event_sequence > network_gap && sequence <= network_gap)
+                || bounds.0.is_some_and(|after| sequence <= after)
                 || bounds.1.is_some_and(|through| sequence > through)
-            {
-                continue;
-            }
-            if record["context"] != event["context"]
-                || (!event["page"].is_null() && record["page"] != event["page"])
-                || (!event["data"]["worker"].is_null()
-                    && record["data"]["worker"] != event["data"]["worker"])
-                || (event["data"]["worker"].is_null()
-                    && !event["page"].is_null()
-                    && !record["data"]["worker"].is_null())
-                || !matches!(
-                    record["kind"].as_str(),
-                    Some("request" | "response" | "request_finished" | "request_failed")
-                )
+                || !record_in_scope(event, record)
             {
                 continue;
             }
@@ -142,7 +145,7 @@ impl Diagnostics {
         });
         json!({"basis":basis,"exactRequestId":exact,"confidence":if exact.is_some(){"source-identity"}else{"candidate-only"},"causalProof":false,
             "ambiguous":exact.is_none()&&count>1,"candidateCount":count,"candidates":candidates.into_iter().take(options.limit).map(|candidate|candidate.value).collect::<Vec<_>>(),
-            "truncated":count>options.limit,"windowMs":options.window_ms,"history":"bounded-retained-events","oldestCursor":self.evicted_through,"historyLossObserved":self.dropped>0})
+            "truncated":count>options.limit,"windowMs":options.window_ms,"history":"bounded-retained-events","oldestCursor":self.evicted_through,"historyLossObserved":self.loss_observed(DiagnosticKind::NETWORK)})
     }
 }
 

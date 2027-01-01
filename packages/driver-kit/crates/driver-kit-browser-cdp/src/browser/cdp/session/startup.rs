@@ -245,24 +245,41 @@ impl Worker {
             deadline,
         );
         tokio::pin!(enable);
-        tokio::select! {
-            reply = &mut enable => return reply.map(|_| ()).map_err(protocol_error),
-            () = tokio::time::sleep(STALLED_START) => {}
+        let stall = tokio::time::sleep(STALLED_START);
+        tokio::pin!(stall);
+        let mut resumed = false;
+        loop {
+            tokio::select! {
+                reply = &mut enable => {
+                    self.drain()?;
+                    return reply.map(|_| ()).map_err(protocol_error);
+                }
+                () = &mut stall, if !resumed => {
+                    self.cleanup_call(
+                        Some(session),
+                        "Runtime.runIfWaitingForDebugger",
+                        json!({}),
+                        deadline,
+                    )
+                    .await?;
+                    self.startup.paused.remove(session);
+                    if kind == Kind::Page {
+                        self.startup.resumed_pages = self.startup.resumed_pages.saturating_add(1);
+                    } else {
+                        self.startup.resumed_frames = self.startup.resumed_frames.saturating_add(1);
+                    }
+                    resumed = true;
+                }
+                event = next_event(&mut self.events) => match event {
+                    Some(item) => {
+                        self.apply_batch(item)?;
+                    }
+                    None => {
+                        self.events = None;
+                    }
+                },
+            }
         }
-        self.cleanup_call(
-            Some(session),
-            "Runtime.runIfWaitingForDebugger",
-            json!({}),
-            deadline,
-        )
-        .await?;
-        self.startup.paused.remove(session);
-        if kind == Kind::Page {
-            self.startup.resumed_pages = self.startup.resumed_pages.saturating_add(1);
-        } else {
-            self.startup.resumed_frames = self.startup.resumed_frames.saturating_add(1);
-        }
-        enable.await.map(|_| ()).map_err(protocol_error)
     }
     pub(super) async fn startup_attachment(
         &mut self,

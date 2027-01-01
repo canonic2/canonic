@@ -1,7 +1,7 @@
 //! Retained native Chrome lifecycle operations in the shared browser owner.
 
 use super::{
-    Connection, Event, EventItem, Events, Index, Kind, Lane,
+    Connection, Event, EventItem, Events, GapScope, Index, Kind, Lane,
     connection::CallOptions,
     process::{Process, media_fixtures},
 };
@@ -45,12 +45,40 @@ struct Client {
 }
 struct Shared {
     state: Mutex<State>,
+    connection: Mutex<Option<Connection>>,
     resources: Mutex<Value>,
     details: Mutex<Value>,
     control: control::ControlState,
     changed: Notify,
     #[cfg(all(test, feature = "acceptance-browser-lifecycle"))]
     native_pid: std::sync::atomic::AtomicU32,
+}
+
+impl Shared {
+    fn sync_transport_loss(&self) {
+        let reason = self
+            .connection
+            .lock()
+            .expect("Chrome transport")
+            .as_ref()
+            .and_then(|connection| connection.status().loss);
+        let Some(reason) = reason else {
+            return;
+        };
+        let mut state = self.state.lock().expect("Chrome lifecycle");
+        if matches!(
+            state.phase,
+            Phase::Closing | Phase::CleanupPending | Phase::Closed
+        ) {
+            return;
+        }
+        if state.transport_loss.is_none() {
+            state.transport_loss = Some(reason);
+            state.phase = Phase::Lost;
+            state.failure = Some("BACKEND_LOST".into());
+            self.changed.notify_waiters();
+        }
+    }
 }
 struct Command {
     id: Uuid,
@@ -63,6 +91,8 @@ struct Worker {
     process: Option<Process>,
     fixture_stage: Option<media_fixtures::Pending>,
     connection: Option<Connection>,
+    transport_loss_observed: bool,
+    process_exit_until: Option<Instant>,
     events: Option<Events>,
     index: Index,
     journal: Journal,
@@ -143,6 +173,7 @@ impl Session {
         // Closed dispatch lanes: evidence borrowing must not execute browser work.
         let shared = Arc::new(Shared {
             state: Mutex::new(state),
+            connection: Mutex::new(None),
             resources: Mutex::new(json!([])),
             details: Mutex::new(json!({})),
             control: Default::default(),
@@ -235,6 +266,7 @@ impl Session {
         state.begin(startup, "launch".into())?;
         let shared = Arc::new(Shared {
             state: Mutex::new(state),
+            connection: Mutex::new(None),
             resources: Mutex::new(json!([])),
             details: Mutex::new(json!({})),
             control: Default::default(),
@@ -253,6 +285,8 @@ impl Session {
             process: None,
             fixture_stage: None,
             connection: None,
+            transport_loss_observed: false,
+            process_exit_until: None,
             events: None,
             index: Index::new(connection),
             journal,
@@ -335,6 +369,7 @@ impl Session {
         self.0.startup
     }
     pub fn status(&self) -> Value {
+        self.0.shared.sync_transport_loss();
         let mut value = self
             .0
             .shared
@@ -362,6 +397,7 @@ impl Session {
         value
     }
     pub fn compact_status(&self, limit: usize) -> Value {
+        self.0.shared.sync_transport_loss();
         self.0
             .shared
             .state
@@ -434,6 +470,9 @@ impl Session {
         } else {
             "disconnect".into()
         };
+        if request.is_some() {
+            self.0.shared.sync_transport_loss();
+        }
         let mut state = self.0.shared.state.lock().expect("Chrome lifecycle");
         if let Some(operation) = state.operations.get(&id) {
             return if operation.fingerprint == fingerprint {
@@ -610,6 +649,14 @@ async fn next_event(events: &mut Option<Events>) -> Option<EventItem> {
     match events {
         Some(events) => events.next().await,
         None => std::future::pending().await,
+    }
+}
+async fn next_transport_loss(connection: &Option<Connection>, observed: bool) {
+    match connection {
+        Some(connection) if !observed => {
+            let _ = connection.lost().await;
+        }
+        _ => std::future::pending().await,
     }
 }
 async fn next_response(responses: &mut Option<mpsc::Receiver<Command>>) -> Option<Command> {

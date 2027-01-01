@@ -687,7 +687,12 @@ async fn network_console_logs_exclude_enable_replay_and_require_exact_raw_url_fo
         )
         .unwrap();
     assert!(read["events"][1]["data"]["requestId"].is_null());
-    worker.apply(EventItem::Gap { dropped: 1 }).unwrap();
+    worker
+        .apply(EventItem::Gap {
+            dropped: 1,
+            scope: GapScope::ALL,
+        })
+        .unwrap();
     event(&mut worker, "Log.entryAdded", log);
     let read = worker
         .diagnostics_read(
@@ -698,7 +703,9 @@ async fn network_console_logs_exclude_enable_replay_and_require_exact_raw_url_fo
             },
         )
         .unwrap();
-    assert!(read["events"][0]["data"]["requestId"].is_null());
+    assert_eq!(read["events"].as_array().unwrap().len(), 3);
+    assert_eq!(read["historyLossObserved"], true);
+    assert!(read["events"][2]["data"]["requestId"].is_null());
     worker.close(deadline()).await.unwrap();
 }
 
@@ -1038,7 +1045,12 @@ async fn native_diagnostics_gap_fences_waits_and_does_not_guess_missing_requests
         request("request-1"),
     );
     let before = worker.diagnostics_read(context, &Query::default()).unwrap();
-    worker.apply(EventItem::Gap { dropped: 3 }).unwrap();
+    worker
+        .apply(EventItem::Gap {
+            dropped: 3,
+            scope: GapScope::ALL,
+        })
+        .unwrap();
     assert_eq!(
         worker
             .diagnostics_read(
@@ -1059,11 +1071,17 @@ async fn native_diagnostics_gap_fences_waits_and_does_not_guess_missing_requests
     );
     let after = worker.diagnostics_read(context, &Query::default()).unwrap();
     assert_eq!(after["dropped"], 3);
+    assert_eq!(after["historyLossObserved"], true);
     assert_eq!(after["forgottenRequestIdentities"], 1);
-    assert_eq!(after["events"][0]["data"]["initialEventMissing"], true);
+    assert_eq!(after["events"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        after["events"][0]["data"]["requestId"],
+        before["events"][0]["data"]["requestId"]
+    );
+    assert_eq!(after["events"][1]["data"]["initialEventMissing"], true);
     assert_ne!(
         before["events"][0]["data"]["requestId"],
-        after["events"][0]["data"]["requestId"]
+        after["events"][1]["data"]["requestId"]
     );
     worker.close(deadline()).await.unwrap();
 }
@@ -1105,7 +1123,12 @@ async fn native_diagnostics_partial_setup_stop_and_neighbor_scope_remain_owned()
 #[tokio::test]
 async fn source_loss_releases_console_objects_without_receiving_their_argument_ids() {
     let (mut worker, mut peer, _root, _, _) = page_fixture().await;
-    worker.apply(EventItem::Gap { dropped: 1 }).unwrap();
+    worker
+        .apply(EventItem::Gap {
+            dropped: 1,
+            scope: GapScope::ALL,
+        })
+        .unwrap();
     let task = tokio::spawn(async move {
         worker.discard_diagnostic_objects().await;
         worker
@@ -1278,8 +1301,10 @@ async fn native_diagnostics_dev_page_burst_retains_document_modules_and_console_
         .unwrap();
     while let Some(item) = events.try_next() {
         match item {
-            EventItem::Event(event) => worker.diagnostic_event(&event),
-            EventItem::Gap { dropped } => panic!("Page load lost {dropped} source events"),
+            EventItem::Event(event) | EventItem::CompactedEvent { event, .. } => {
+                worker.diagnostic_event(&event)
+            }
+            EventItem::Gap { dropped, .. } => panic!("Page load lost {dropped} source events"),
         }
     }
     let summary = worker.diagnostics.history.summary();
@@ -1313,7 +1338,12 @@ async fn native_diagnostics_dev_page_burst_retains_document_modules_and_console_
 #[tokio::test]
 async fn native_diagnostics_inactive_source_loss_preserves_stopped_history_and_drop_count() {
     let (mut worker, _peer, _root, context, _) = page_fixture().await;
-    worker.apply(EventItem::Gap { dropped: 1576 }).unwrap();
+    worker
+        .apply(EventItem::Gap {
+            dropped: 1576,
+            scope: GapScope::ALL,
+        })
+        .unwrap();
     assert_eq!(worker.diagnostics.history.summary()["dropped"], 0);
     worker.diagnostics.history.enable(context, true);
     event(
@@ -1323,8 +1353,370 @@ async fn native_diagnostics_inactive_source_loss_preserves_stopped_history_and_d
     );
     worker.diagnostics.stop(context);
     let before = worker.diagnostics_read(context, &Query::default()).unwrap();
-    worker.apply(EventItem::Gap { dropped: 100 }).unwrap();
+    worker
+        .apply(EventItem::Gap {
+            dropped: 100,
+            scope: GapScope::ALL,
+        })
+        .unwrap();
     let after = worker.diagnostics_read(context, &Query::default()).unwrap();
     assert_eq!(before, after);
+    worker.close(deadline()).await.unwrap();
+}
+
+fn push_buffer_event(
+    buffer: &crate::browser::cdp::events::Buffer,
+    method: &str,
+    params: Value,
+    bytes: usize,
+) {
+    buffer
+        .push(
+            Event {
+                method: method.into(),
+                session_id: Some("session-acme".into()),
+                params,
+            },
+            bytes,
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn oversized_websocket_frame_preserves_console_history_and_records_truncated_frame() {
+    use crate::browser::cdp::events::Buffer;
+    let (mut worker, _peer, _root, context, _) = page_fixture().await;
+    worker.diagnostics.history.enable(context, true);
+    let buffer = Buffer::default();
+    let mut events = Events(buffer.clone());
+    push_buffer_event(
+        &buffer,
+        "Runtime.consoleAPICalled",
+        json!({
+            "type": "error",
+            "timestamp": 1.0,
+            "executionContextId": 1,
+            "args": [{"type": "string", "value": "Acme error before large frame"}],
+        }),
+        256,
+    );
+    push_buffer_event(
+        &buffer,
+        "Network.webSocketCreated",
+        json!({"requestId": "ws-large", "url": "wss://example.com/stream"}),
+        128,
+    );
+    push_buffer_event(
+        &buffer,
+        "Network.webSocketHandshakeResponseReceived",
+        json!({
+            "requestId": "ws-large",
+            "timestamp": 1.5,
+            "response": {"status": 101, "statusText": "Switching Protocols", "headers": {}},
+        }),
+        192,
+    );
+    let encoded_len = 2 * 1024 * 1024 * 4 / 3;
+    let payload = "Q".repeat(encoded_len);
+    push_buffer_event(
+        &buffer,
+        "Network.webSocketFrameReceived",
+        json!({
+            "requestId": "ws-large",
+            "timestamp": 2.0,
+            "response": {"opcode": 2, "mask": false, "payloadData": payload},
+        }),
+        encoded_len + 128,
+    );
+    while let Some(item) = events.try_next() {
+        worker.apply(item).unwrap();
+    }
+    let console = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                kind: Some(DiagnosticKind::Console),
+                include_text: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(console["dropped"], 0);
+    assert_eq!(console["historyLossObserved"], false);
+    assert_eq!(console["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        console["events"][0]["data"]["text"],
+        "Acme error before large frame"
+    );
+
+    let sockets = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                kind: Some(DiagnosticKind::WebSocket),
+                include_text: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(sockets["dropped"], 0);
+    assert_eq!(sockets["historyLossObserved"], false);
+    let frame = sockets["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["data"]["phase"] == "frame")
+        .expect("Recorded oversized WebSocket frame");
+    assert_eq!(frame["data"]["direction"], "received");
+    assert_eq!(frame["data"]["opcode"], 2);
+    assert_eq!(frame["data"]["payloadEncoding"], "base64");
+    assert_eq!(frame["data"]["payloadEncodedBytes"], encoded_len);
+    assert_eq!(frame["data"]["textTruncated"], true);
+    assert_eq!(frame["data"]["text"].as_str().unwrap().len(), 2048);
+    worker.close(deadline()).await.unwrap();
+}
+
+fn assert_console_unaffected_by_network_gap(
+    worker: &mut Worker,
+    context: Reference,
+    console_cursor: String,
+) {
+    let console_after = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                kind: Some(DiagnosticKind::Console),
+                include_text: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(console_after["historyLossObserved"], false);
+    assert_eq!(console_after["gapThroughSequence"], 0);
+    assert_eq!(console_after["events"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        console_after["events"][0]["data"]["text"],
+        "Acme before gap 1"
+    );
+    assert_eq!(
+        console_after["events"][1]["data"]["text"],
+        "Acme before gap 2"
+    );
+    assert_eq!(console_after["events"][2]["data"]["text"], "Acme after gap");
+    let console_condition = EventCondition {
+        event: DiagnosticKind::Console,
+        page: None,
+        request_id: None,
+        web_socket_id: None,
+        method: None,
+        status: None,
+        url: None,
+    };
+    assert!(
+        worker
+            .probe_diagnostics(context, 0, &[console_condition])
+            .unwrap()
+            .is_some()
+    );
+    // An existing console cursor from before the network gap still works.
+    let console_continued = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                kind: Some(DiagnosticKind::Console),
+                cursor: Some(console_cursor),
+                limit: Some(1),
+                include_text: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(console_continued["historyLossObserved"], false);
+    assert_eq!(
+        console_continued["events"][0]["data"]["text"],
+        "Acme before gap 2"
+    );
+}
+
+fn assert_network_gap_fenced(
+    worker: &mut Worker,
+    context: Reference,
+    pre_gap_cursor: Option<String>,
+) {
+    let request_after = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                kind: Some(DiagnosticKind::Request),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(request_after["dropped"], 1);
+    assert_eq!(request_after["historyLossObserved"], true);
+    let gap_sequence = request_after["gapThroughSequence"]
+        .as_u64()
+        .expect("gapThroughSequence");
+    assert!(gap_sequence > 0);
+    assert_eq!(request_after["events"].as_array().unwrap().len(), 2);
+    assert!(
+        worker
+            .diagnostics_read(
+                context,
+                &Query {
+                    kind: Some(DiagnosticKind::Request),
+                    after: Some(gap_sequence),
+                    ..Default::default()
+                },
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        worker
+            .diagnostics_read(
+                context,
+                &Query {
+                    kind: Some(DiagnosticKind::Request),
+                    after: Some(gap_sequence - 1),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err()
+            .code,
+        "invalid_cursor"
+    );
+    let response_condition = EventCondition {
+        event: DiagnosticKind::Response,
+        page: None,
+        request_id: None,
+        web_socket_id: None,
+        method: None,
+        status: None,
+        url: None,
+    };
+    assert_eq!(
+        worker
+            .probe_diagnostics(context, 0, &[response_condition])
+            .unwrap_err()
+            .code,
+        "DIAGNOSTIC_CURSOR_EXPIRED"
+    );
+    assert_eq!(
+        worker
+            .diagnostics_read(
+                context,
+                &Query {
+                    cursor: pre_gap_cursor,
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err()
+            .code,
+        "invalid_cursor"
+    );
+}
+
+fn assert_unfiltered_gap_pagination(worker: &mut Worker, context: Reference) {
+    let first_page = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(first_page["historyLossObserved"], true);
+    let second_page = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                cursor: first_page["nextCursor"].as_str().map(str::to_owned),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(second_page["historyLossObserved"], true);
+    assert_eq!(second_page["events"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn scoped_source_gap_preserves_prior_records_and_isolates_unrelated_kinds() {
+    use crate::browser::cdp::events::Buffer;
+    let (mut worker, _peer, _root, context, _) = page_fixture().await;
+    worker.diagnostics.history.enable(context, true);
+    let buffer = Buffer::default();
+    let mut events = Events(buffer.clone());
+    event(
+        &mut worker,
+        "Runtime.consoleAPICalled",
+        json!({"type":"error","timestamp":1.0,"args":[{"type":"string","value":"Acme before gap 1"}]}),
+    );
+    event(
+        &mut worker,
+        "Runtime.consoleAPICalled",
+        json!({"type":"error","timestamp":1.1,"args":[{"type":"string","value":"Acme before gap 2"}]}),
+    );
+    event(
+        &mut worker,
+        "Network.requestWillBeSent",
+        request("req-before-gap"),
+    );
+    let console_before = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                kind: Some(DiagnosticKind::Console),
+                limit: Some(1),
+                include_text: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let console_cursor = console_before["nextCursor"]
+        .as_str()
+        .expect("pre-gap console cursor")
+        .to_owned();
+    let all_before = worker
+        .diagnostics_read(
+            context,
+            &Query {
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(all_before["nextCursor"].is_string());
+
+    // Push an oversized non-WebSocket network event so Buffer emits a network-scoped gap.
+    push_buffer_event(
+        &buffer,
+        "Network.requestWillBeSent",
+        request("req-oversized"),
+        crate::browser::cdp::MAX_EVENT_BYTES + 1,
+    );
+    while let Some(item) = events.try_next() {
+        worker.apply(item).unwrap();
+    }
+    event(
+        &mut worker,
+        "Runtime.consoleAPICalled",
+        json!({"type":"error","timestamp":2.0,"args":[{"type":"string","value":"Acme after gap"}]}),
+    );
+    event(
+        &mut worker,
+        "Network.requestWillBeSent",
+        request("req-after-gap"),
+    );
+
+    assert_console_unaffected_by_network_gap(&mut worker, context, console_cursor);
+    assert_network_gap_fenced(
+        &mut worker,
+        context,
+        all_before["nextCursor"].as_str().map(str::to_owned),
+    );
+    assert_unfiltered_gap_pagination(&mut worker, context);
     worker.close(deadline()).await.unwrap();
 }

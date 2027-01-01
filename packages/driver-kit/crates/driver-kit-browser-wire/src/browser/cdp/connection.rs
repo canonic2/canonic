@@ -730,6 +730,18 @@ impl Connection {
             loss: state.loss,
         }
     }
+    /// Resolves as soon as the transport records a connection loss.
+    pub async fn lost(&self) -> Loss {
+        loop {
+            let notified = self.0.shared.closed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(reason) = self.status().loss {
+                return reason;
+            }
+            notified.await;
+        }
+    }
     pub fn frame_lane(&self) -> crate::browser::frames::Lane<String> {
         self.0.shared.frames.clone()
     }

@@ -24,8 +24,14 @@ impl Diagnostics {
         .map_err(|error| error.code())?;
         let mut options = serde_json::to_value(query).expect("diagnostic query");
         let filters = crate::pagination::filters(&options);
-        let scope = crate::pagination::scope("browser_send.diagnostics_read", &(context, filters))
-            .map_err(|_| "invalid_arguments")?;
+        let kinds = query
+            .kind
+            .as_ref()
+            .map_or(super::DiagnosticKind::ALL, std::slice::from_ref);
+        let gap = self.gap_through(kinds);
+        let scope =
+            crate::pagination::scope("browser_send.diagnostics_read", &(context, filters, gap))
+                .map_err(|_| "invalid_arguments")?;
         let after = match request
             .cursor
             .as_deref()
@@ -43,7 +49,10 @@ impl Diagnostics {
                 .unwrap_or(self.evicted_through),
             _ => return Err("invalid_cursor"),
         };
-        if after < self.evicted_through || after > self.sequence {
+        if after < self.evicted_through
+            || after > self.sequence
+            || (query.after.is_some() && after < gap)
+        {
             return Err("invalid_cursor");
         }
         let through = query.sequence.or(query.through).unwrap_or(self.sequence);
@@ -99,7 +108,7 @@ impl Diagnostics {
             json!({"operation":"diagnostics_read","context":context,"query":options})
         });
         Ok(
-            json!({"context":context,"events":page.items,"nextCursor":page.next_cursor,"nextRequest":next,"oldestSequence":self.evicted_through,"latestSequence":self.sequence,"observedRange":{"afterSequence":after,"throughSequence":through},"latestOnly":query.latest,"latestTruncated":latest_truncated,"evictedRequestInputs":inputs.evictions(),"active":self.active(context),"subscriptionPending":self.pending.contains(&context),"forgottenRequestIdentities":self.forgotten_requests,"forgottenWebSocketIdentities":self.forgotten_sockets,"correlation":if query.correlation.is_some(){"source-identity-or-unproven-candidates"}else{"exact-network-identity-only"},"textIncluded":query.include_text,"bodiesIncluded":false,"headersIncluded":false,"dropped":self.dropped,"contentIncluded":false}),
+            json!({"context":context,"events":page.items,"nextCursor":page.next_cursor,"nextRequest":next,"oldestSequence":self.evicted_through,"latestSequence":self.sequence,"gapThroughSequence":gap,"observedRange":{"afterSequence":after,"throughSequence":through},"latestOnly":query.latest,"latestTruncated":latest_truncated,"evictedRequestInputs":inputs.evictions(),"active":self.active(context),"subscriptionPending":self.pending.contains(&context),"forgottenRequestIdentities":self.forgotten_requests,"forgottenWebSocketIdentities":self.forgotten_sockets,"correlation":if query.correlation.is_some(){"source-identity-or-unproven-candidates"}else{"exact-network-identity-only"},"textIncluded":query.include_text,"bodiesIncluded":false,"headersIncluded":false,"dropped":self.dropped,"historyLossObserved":self.loss_observed(kinds),"contentIncluded":false}),
         )
     }
 }
@@ -143,7 +152,7 @@ mod tests {
             let page = history.page(context, &query, &Inputs::default()).unwrap();
             assert_eq!(page["events"].as_array().unwrap().len(), 1);
             assert_eq!(page["events"][0]["sequence"], sequence);
-            assert!(page.to_string().len() < 3500);
+            assert!(page.to_string().len() < 3600);
             query.cursor = page["nextCursor"].as_str().map(str::to_owned);
             assert_eq!(query.cursor.is_none(), sequence == 50);
         }

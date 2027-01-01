@@ -48,6 +48,10 @@ impl Child {
         self.pipe.take()
     }
 
+    pub(super) fn try_wait(&self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.tree.try_wait()
+    }
+
     pub(super) async fn shutdown(
         &self,
         connection: Option<&Connection>,

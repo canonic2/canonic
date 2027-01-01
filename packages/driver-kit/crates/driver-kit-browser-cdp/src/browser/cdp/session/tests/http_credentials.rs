@@ -807,7 +807,12 @@ async fn native_credentials_source_gap_cancels_retained_secret_reply_and_require
             "https://example.com",
         ))
         .unwrap();
-    worker.apply(EventItem::Gap { dropped: 1 }).unwrap();
+    worker
+        .apply(EventItem::Gap {
+            dropped: 1,
+            scope: GapScope::ALL,
+        })
+        .unwrap();
     assert_eq!(
         worker
             .configure_context_credentials(Uuid::new_v4(), context, None, deadline())

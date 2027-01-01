@@ -110,6 +110,59 @@ impl Operation {
     }
 }
 
+/// Observed exit or termination state of an owned browser process on loss.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProcessExit {
+    Running,
+    Exited {
+        exit_code: i32,
+    },
+    #[cfg(unix)]
+    Signaled {
+        signal: i32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signal_name: Option<&'static str>,
+    },
+}
+
+impl ProcessExit {
+    #[cfg(unix)]
+    pub fn signaled(signal: i32) -> Self {
+        Self::Signaled {
+            signal,
+            signal_name: signal_name(signal),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn signal_name(signal: i32) -> Option<&'static str> {
+    Some(match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGSYS => "SIGSYS",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        libc::SIGXCPU => "SIGXCPU",
+        libc::SIGXFSZ => "SIGXFSZ",
+        _ => return None,
+    })
+}
+
 pub struct State {
     pub connection: Uuid,
     pub owner: Uuid,
@@ -127,6 +180,7 @@ pub struct State {
     submitted: u64,
     pub failure: Option<String>,
     pub transport_loss: Option<canonic_driver_kit_browser_wire::browser::cdp::connection::Loss>,
+    pub process_exit: Option<ProcessExit>,
     pub identity: Option<Value>,
     pub context_options: BTreeMap<Reference, ContextOptions>,
     /// Contexts whose virtual WebAuthn authenticator is installed; the driver
@@ -164,6 +218,7 @@ impl State {
             submitted: 0,
             failure: None,
             transport_loss: None,
+            process_exit: None,
             identity: None,
             context_options: BTreeMap::new(),
             authenticators: BTreeSet::new(),
@@ -471,6 +526,9 @@ impl State {
             "failure":self.failure});
         if let Some(reason) = self.transport_loss {
             status["transportLoss"] = json!(reason);
+        }
+        if let Some(exit) = &self.process_exit {
+            status["processExit"] = json!(exit);
         }
         status
     }

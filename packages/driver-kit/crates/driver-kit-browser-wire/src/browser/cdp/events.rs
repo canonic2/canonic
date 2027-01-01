@@ -3,10 +3,15 @@
 use super::{Loss, MAX_CRITICAL_EVENTS, MAX_EVENT_BYTES, MAX_EVENTS, MAX_EVENTS_BYTES};
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
 use tokio::sync::Notify;
+
+/// Prefix bytes kept when compacting an oversized WebSocket frame event.
+/// Exceeds the 2 KiB diagnostic text budget so projection keeps its exact prefix
+/// and truncation boundary without retaining multi-MiB base64 payloads.
+const WEBSOCKET_FRAME_PREFIX_BYTES: usize = 4096;
 
 /// Private protocol data. Consumers must resolve ownership before acting on it.
 #[derive(Debug)]
@@ -17,13 +22,39 @@ pub struct Event {
 }
 
 impl Event {
+    fn ignorable(&self) -> bool {
+        (self.method == "Page.lifecycleEvent"
+            && !matches!(
+                self.params["name"].as_str(),
+                Some("init" | "DOMContentLoaded" | "load" | "networkIdle")
+            ))
+            || (self.method.starts_with("Page.frame")
+                && !matches!(
+                    self.method.as_str(),
+                    "Page.frameAttached"
+                        | "Page.frameNavigated"
+                        | "Page.frameDetached"
+                        | "Page.frameRequestedNavigation"
+                        | "Page.frameStoppedLoading"
+                ))
+    }
+
     fn critical(&self) -> bool {
         self.method.starts_with("Target.")
-            || self.method.starts_with("Page.frame")
             || self.method.starts_with("Runtime.executionContext")
+            || (self.method == "Page.lifecycleEvent"
+                && matches!(
+                    self.params["name"].as_str(),
+                    Some("init" | "DOMContentLoaded" | "load" | "networkIdle")
+                ))
             || matches!(
                 self.method.as_str(),
-                "Page.javascriptDialogOpening"
+                "Page.frameAttached"
+                    | "Page.frameNavigated"
+                    | "Page.frameDetached"
+                    | "Page.frameRequestedNavigation"
+                    | "Page.frameStoppedLoading"
+                    | "Page.javascriptDialogOpening"
                     | "Tracing.tracingComplete"
                     | "HeapProfiler.resetProfiles"
                     | "Debugger.paused"
@@ -31,7 +62,6 @@ impl Event {
                     | "Page.javascriptDialogClosed"
                     | "Page.fileChooserOpened"
                     | "Page.screencastFrame"
-                    | "Page.lifecycleEvent"
                     | "Page.navigatedWithinDocument"
                     | "Page.documentOpened"
                     | "Runtime.bindingCalled"
@@ -52,23 +82,164 @@ impl Event {
     }
 }
 
+/// Which noncritical event families experienced drops during a source gap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GapScope {
+    pub console: bool,
+    pub network: bool,
+    pub websocket: bool,
+    pub other: bool,
+}
+
+impl GapScope {
+    pub const ALL: Self = Self {
+        console: true,
+        network: true,
+        websocket: true,
+        other: true,
+    };
+
+    pub fn from_method(method: &str) -> Self {
+        if matches!(
+            method,
+            "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded"
+        ) {
+            Self {
+                console: true,
+                ..Self::default()
+            }
+        } else if method.starts_with("Network.webSocket") {
+            Self {
+                websocket: true,
+                ..Self::default()
+            }
+        } else if method.starts_with("Network.") {
+            Self {
+                network: true,
+                ..Self::default()
+            }
+        } else {
+            Self::ALL
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.console |= other.console;
+        self.network |= other.network;
+        self.websocket |= other.websocket;
+        self.other |= other.other;
+    }
+}
+
 #[derive(Debug)]
 pub enum EventItem {
     Event(Event),
+    /// An oversized WebSocket frame whose `payloadData` was compacted to a
+    /// bounded UTF-8 prefix while preserving its original encoded byte count.
+    CompactedEvent {
+        event: Event,
+        payload_encoded_bytes: usize,
+    },
     /// Only noncritical diagnostics were evicted; lifecycle events remain ordered.
     Gap {
         dropped: u64,
+        scope: GapScope,
     },
+}
+
+type LifecycleKey = (Option<String>, String, String, String);
+
+fn lifecycle_key(event: &Event) -> Option<LifecycleKey> {
+    if event.method != "Page.lifecycleEvent" {
+        return None;
+    }
+    Some((
+        event.session_id.clone(),
+        event.params["frameId"].as_str()?.to_owned(),
+        event.params["loaderId"].as_str()?.to_owned(),
+        event.params["name"].as_str()?.to_owned(),
+    ))
+}
+
+/// Preserve oversized WebSocket frame metadata and a bounded payload prefix so
+/// multi-MiB messages are recorded normally instead of dropping as a source gap.
+/// Keeps `event.params` schema-pure and returns the original encoded byte length.
+fn compact_websocket_frame(event: &mut Event, bytes: &mut usize) -> Option<usize> {
+    if *bytes <= MAX_EVENT_BYTES
+        || !matches!(
+            event.method.as_str(),
+            "Network.webSocketFrameReceived" | "Network.webSocketFrameSent"
+        )
+    {
+        return None;
+    }
+    let response = event
+        .params
+        .get_mut("response")
+        .and_then(Value::as_object_mut)?;
+    let payload = response.get("payloadData").and_then(Value::as_str)?;
+    if payload.len() <= WEBSOCKET_FRAME_PREFIX_BYTES {
+        return None;
+    }
+    let original_len = payload.len();
+    let end = payload.floor_char_boundary(WEBSOCKET_FRAME_PREFIX_BYTES);
+    let prefix = payload[..end].to_owned();
+    response.insert("payloadData".into(), Value::String(prefix));
+    // Recompute the retained serialized size rather than subtracting decoded
+    // payload bytes from raw JSON bytes, so heavily JSON-escaped text frames
+    // (such as newlines or quotes) don't remain miscounted above MAX_EVENT_BYTES.
+    if let Ok(encoded) = serde_json::to_vec(&event.params) {
+        *bytes = encoded.len()
+            + event.method.len()
+            + event.session_id.as_deref().map_or(0, str::len)
+            + 64;
+    }
+    Some(original_len)
 }
 
 #[derive(Default)]
 struct Queue {
-    items: VecDeque<(Event, usize)>,
+    items: VecDeque<(Event, usize, Option<usize>)>,
+    lifecycle_keys: HashSet<LifecycleKey>,
     bytes: usize,
     critical: usize,
     dropped: u64,
+    dropped_scope: GapScope,
     closed: bool,
     heap: Option<(String, Arc<Mutex<HeapData>>)>,
+}
+
+impl Queue {
+    fn record_drop(&mut self, method: &str) {
+        self.dropped = self.dropped.saturating_add(1);
+        self.dropped_scope.merge(GapScope::from_method(method));
+    }
+
+    fn take_gap(&mut self) -> Option<EventItem> {
+        if self.dropped == 0 {
+            return None;
+        }
+        Some(EventItem::Gap {
+            dropped: std::mem::take(&mut self.dropped),
+            scope: std::mem::take(&mut self.dropped_scope),
+        })
+    }
+
+    fn pop_event(&mut self) -> Option<EventItem> {
+        let (event, bytes, compacted) = self.items.pop_front()?;
+        self.bytes -= bytes;
+        self.critical -= usize::from(event.critical());
+        if let Some(key) = lifecycle_key(&event) {
+            self.lifecycle_keys.remove(&key);
+        }
+        Some(match compacted {
+            Some(payload_encoded_bytes) => EventItem::CompactedEvent {
+                event,
+                payload_encoded_bytes,
+            },
+            None => EventItem::Event(event),
+        })
+    }
 }
 
 struct HeapData {
@@ -116,10 +287,20 @@ pub struct Buffer {
 pub struct Events(pub Buffer);
 
 impl Buffer {
-    pub fn push(&self, event: Event, bytes: usize) -> Result<(), Loss> {
+    pub fn push(&self, mut event: Event, mut bytes: usize) -> Result<(), Loss> {
+        if event.ignorable() {
+            return Ok(());
+        }
+        let compacted = compact_websocket_frame(&mut event, &mut bytes);
         let mut queue = self.queue.lock().expect("CDP event owner");
         if queue.closed {
             return Err(Loss::Closed);
+        }
+        let lifecycle = lifecycle_key(&event);
+        if let Some(key) = &lifecycle
+            && queue.lifecycle_keys.contains(key)
+        {
+            return Ok(());
         }
         if event.critical() && queue.critical == MAX_CRITICAL_EVENTS {
             return Err(Loss::EventCapacity);
@@ -140,26 +321,36 @@ impl Buffer {
             if event.critical() {
                 return Err(Loss::EventCapacity);
             }
-            queue.dropped = queue.dropped.saturating_add(1);
+            queue.record_drop(&event.method);
         } else {
             while queue.items.len() >= MAX_EVENTS || queue.bytes + bytes > MAX_EVENTS_BYTES {
-                let Some(index) = queue.items.iter().position(|(event, _)| !event.critical())
+                let Some(index) = queue
+                    .items
+                    .iter()
+                    .position(|(event, _, _)| !event.critical())
                 else {
                     if event.critical() {
                         return Err(Loss::EventCapacity);
                     }
-                    queue.dropped = queue.dropped.saturating_add(1);
+                    queue.record_drop(&event.method);
                     drop(queue);
                     self.notify.notify_one();
                     return Ok(());
                 };
-                let (_, removed) = queue.items.remove(index).expect("Known diagnostic event");
+                let (removed_event, removed, _) =
+                    queue.items.remove(index).expect("Known diagnostic event");
+                if let Some(key) = lifecycle_key(&removed_event) {
+                    queue.lifecycle_keys.remove(&key);
+                }
                 queue.bytes -= removed;
-                queue.dropped = queue.dropped.saturating_add(1);
+                queue.record_drop(&removed_event.method);
             }
             queue.bytes += bytes;
             queue.critical += usize::from(event.critical());
-            queue.items.push_back((event, bytes));
+            if let Some(key) = lifecycle {
+                queue.lifecycle_keys.insert(key);
+            }
+            queue.items.push_back((event, bytes, compacted));
         }
         drop(queue);
         self.notify.notify_one();
@@ -196,15 +387,10 @@ impl Events {
     /// single lifecycle consumer applies these before exposing new references.
     pub fn try_next(&mut self) -> Option<EventItem> {
         let mut queue = self.0.queue.lock().expect("CDP event owner");
-        if queue.dropped != 0 {
-            return Some(EventItem::Gap {
-                dropped: std::mem::take(&mut queue.dropped),
-            });
+        if let Some(gap) = queue.take_gap() {
+            return Some(gap);
         }
-        let (event, bytes) = queue.items.pop_front()?;
-        queue.bytes -= bytes;
-        queue.critical -= usize::from(event.critical());
-        Some(EventItem::Event(event))
+        queue.pop_event()
     }
 
     pub async fn next(&mut self) -> Option<EventItem> {
@@ -214,15 +400,11 @@ impl Events {
             notified.as_mut().enable();
             {
                 let mut queue = self.0.queue.lock().expect("CDP event owner");
-                if queue.dropped != 0 {
-                    return Some(EventItem::Gap {
-                        dropped: std::mem::take(&mut queue.dropped),
-                    });
+                if let Some(gap) = queue.take_gap() {
+                    return Some(gap);
                 }
-                if let Some((event, bytes)) = queue.items.pop_front() {
-                    queue.bytes -= bytes;
-                    queue.critical -= usize::from(event.critical());
-                    return Some(EventItem::Event(event));
+                if let Some(item) = queue.pop_event() {
+                    return Some(item);
                 }
                 if queue.closed {
                     return None;
@@ -269,7 +451,15 @@ mod tests {
         }
         assert!(matches!(
             events.try_next(),
-            Some(EventItem::Gap { dropped: 1 })
+            Some(EventItem::Gap {
+                dropped: 1,
+                scope: GapScope {
+                    console: false,
+                    network: true,
+                    websocket: false,
+                    other: false,
+                },
+            })
         ));
         // The byte bound evicts only diagnostics even when many record slots
         // remain; all critical events survive in their original order.
@@ -284,6 +474,175 @@ mod tests {
             );
         }
         assert!(events.try_next().is_none());
+    }
+
+    #[test]
+    fn oversized_websocket_frames_compact_without_reporting_a_gap() {
+        let buffer = Buffer::default();
+        let mut events = Events(buffer.clone());
+        let encoded_len = 2 * 1024 * 1024 * 4 / 3;
+        let payload = "A".repeat(encoded_len);
+        buffer
+            .push(
+                Event {
+                    method: "Network.webSocketFrameReceived".into(),
+                    session_id: Some("session-acme".into()),
+                    params: json!({
+                        "requestId": "ws-1",
+                        "timestamp": 1.0,
+                        "response": {
+                            "opcode": 2,
+                            "mask": false,
+                            "payloadData": payload,
+                        }
+                    }),
+                },
+                encoded_len + 128,
+            )
+            .unwrap();
+        let Some(EventItem::CompactedEvent {
+            event,
+            payload_encoded_bytes,
+        }) = events.try_next()
+        else {
+            panic!("Expected compacted WebSocket frame event, not a gap");
+        };
+        assert_eq!(event.method, "Network.webSocketFrameReceived");
+        assert_eq!(payload_encoded_bytes, encoded_len);
+        assert!(
+            event.params["response"]
+                .get("_payloadEncodedBytes")
+                .is_none()
+        );
+        let retained = event.params["response"]["payloadData"].as_str().unwrap();
+        assert_eq!(retained.len(), WEBSOCKET_FRAME_PREFIX_BYTES);
+        assert!(events.try_next().is_none());
+
+        // Heavily JSON-escaped text frames (600 KiB of `\n` -> ~1.2 MiB raw JSON)
+        // must also compact to their actual serialized retained size without a gap.
+        let escaped_text = "\n".repeat(600 * 1024);
+        let escaped_params = json!({
+            "requestId": "ws-escaped",
+            "timestamp": 2.0,
+            "response": {
+                "opcode": 1,
+                "mask": false,
+                "payloadData": escaped_text,
+            }
+        });
+        let raw_json_bytes = serde_json::to_vec(&escaped_params).unwrap().len() + 64;
+        assert!(raw_json_bytes > MAX_EVENT_BYTES);
+        buffer
+            .push(
+                Event {
+                    method: "Network.webSocketFrameReceived".into(),
+                    session_id: Some("session-acme".into()),
+                    params: escaped_params,
+                },
+                raw_json_bytes,
+            )
+            .unwrap();
+        let Some(EventItem::CompactedEvent {
+            event,
+            payload_encoded_bytes,
+        }) = events.try_next()
+        else {
+            panic!("Expected compacted escaped-text WebSocket frame, not a gap");
+        };
+        assert_eq!(payload_encoded_bytes, 600 * 1024);
+        assert_eq!(
+            event.params["response"]["payloadData"]
+                .as_str()
+                .unwrap()
+                .len(),
+            WEBSOCKET_FRAME_PREFIX_BYTES
+        );
+        assert!(events.try_next().is_none());
+
+        // An unclassified oversized event drops with GapScope::ALL so every
+        // dependent subsystem fences safely.
+        buffer
+            .push(
+                Event {
+                    method: "Tracing.dataCollected".into(),
+                    session_id: Some("session-acme".into()),
+                    params: json!({}),
+                },
+                MAX_EVENT_BYTES + 1,
+            )
+            .unwrap();
+        assert!(matches!(
+            events.try_next(),
+            Some(EventItem::Gap {
+                dropped: 1,
+                scope: GapScope::ALL,
+            })
+        ));
+    }
+
+    #[test]
+    fn idle_lifecycle_duplicates_and_unused_frame_events_do_not_exhaust_critical_capacity() {
+        let buffer = Buffer::default();
+        let mut events = Events(buffer.clone());
+        for _ in 0..MAX_CRITICAL_EVENTS + 100 {
+            buffer
+                .push(
+                    Event {
+                        method: "Page.lifecycleEvent".into(),
+                        session_id: Some("session-acme".into()),
+                        params: json!({
+                            "frameId": "frame-1",
+                            "loaderId": "loader-1",
+                            "name": "networkIdle",
+                            "timestamp": 1.0,
+                        }),
+                    },
+                    128,
+                )
+                .unwrap();
+            buffer
+                .push(
+                    Event {
+                        method: "Page.lifecycleEvent".into(),
+                        session_id: Some("session-acme".into()),
+                        params: json!({
+                            "frameId": "frame-1",
+                            "loaderId": "loader-1",
+                            "name": "networkAlmostIdle",
+                            "timestamp": 1.0,
+                        }),
+                    },
+                    128,
+                )
+                .unwrap();
+            buffer
+                .push(
+                    Event {
+                        method: "Page.frameResized".into(),
+                        session_id: Some("session-acme".into()),
+                        params: json!({}),
+                    },
+                    64,
+                )
+                .unwrap();
+        }
+        let mut lifecycle_seen = 0;
+        let mut resized_seen = 0;
+        while let Some(item) = events.try_next() {
+            match item {
+                EventItem::Event(event) if event.method == "Page.lifecycleEvent" => {
+                    lifecycle_seen += 1;
+                }
+                EventItem::Event(event) if event.method == "Page.frameResized" => {
+                    resized_seen += 1;
+                }
+                other => panic!("Unexpected item: {other:?}"),
+            }
+        }
+        // Only the single deduplicated critical `networkIdle` is retained;
+        // unused `networkAlmostIdle` and `Page.frameResized` are dropped at ingress.
+        assert_eq!(lifecycle_seen, 1);
+        assert_eq!(resized_seen, 0);
     }
 
     #[test]

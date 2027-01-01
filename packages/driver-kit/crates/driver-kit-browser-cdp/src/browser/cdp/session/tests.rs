@@ -73,6 +73,18 @@ async fn cleanup_failure_after_intentional_transport_close_keeps_its_diagnosis()
     assert_eq!(status["phase"], "cleanup_pending");
     assert!(status["failure"].is_null());
     assert!(status.get("transportLoss").is_none());
+    // Observing the intentionally closed transport during CleanupPending marks
+    // it observed so supervisor `next_transport_loss` goes idle instead of spinning.
+    assert!(worker.observe_transport_loss().await);
+    assert!(worker.transport_loss_observed);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(20),
+            next_transport_loss(&worker.connection, worker.transport_loss_observed),
+        )
+        .await
+        .is_err()
+    );
 
     std::fs::remove_file(blocked).unwrap();
     let retry = session.disconnect(5000).unwrap();
@@ -194,7 +206,7 @@ async fn media_fixture_stalled_reader_cannot_spawn_after_timeout_or_cancellation
 
     for cause in ["deadline", "cancel", "disconnect"] {
         let (mut worker, _peer, _root) = fixture().await;
-        worker.connection = None;
+        worker.set_connection(None);
         worker.events = None;
         let startup = Uuid::new_v4();
         {

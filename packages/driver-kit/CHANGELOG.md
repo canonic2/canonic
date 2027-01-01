@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Breaking:** `cdp::events::EventItem::Gap` carries a `scope: GapScope` field,
+  `EventItem::CompactedEvent` carries oversized WebSocket frames with their
+  original `payload_encoded_bytes`, and `har::SocketEvent::Frame` takes
+  `truncated: bool` so compacted frames count as dropped in HAR exports.
+- Raise Chrome CDP critical-event capacity to 2,048, filter unconsumed page
+  frame/lifecycle noise and deduplicate queued lifecycle milestones, compact
+  WebSocket frames above 1 MiB (up to 8 MiB) without triggering a source gap,
+  scope diagnostic source gaps and evictions per kind with `historyLossObserved`
+  and `gapThroughSequence`, reflect transport loss immediately in browser status,
+  and report owned process exit/signal status in `processExit` on transport loss.
 - **Breaking**. Applications own their tool catalogs, CLI translation, playback
   schemas, batch policy, UI pages and diagnostic plans. Migrate callers of
   `canonic-driver-kit-device-tools` and the browser tool API to the host's

@@ -138,15 +138,6 @@ pub(super) async fn fixture() -> (Worker, Peer, tempfile::TempDir) {
     };
     let mut state = State::connection(connection, Uuid::new_v4(), Uuid::new_v4(), &options);
     state.phase = Phase::Ready;
-    let shared = Arc::new(Shared {
-        state: Mutex::new(state),
-        resources: Mutex::new(json!([])),
-        details: Mutex::new(json!({})),
-        control: Default::default(),
-        changed: Notify::new(),
-        #[cfg(all(test, feature = "acceptance-browser-lifecycle"))]
-        native_pid: Default::default(),
-    });
     let (client, peer) = tokio::io::duplex(64 * 1024);
     let (connection_result, peer_result) = tokio::join!(
         Connection::open(
@@ -157,6 +148,16 @@ pub(super) async fn fixture() -> (Worker, Peer, tempfile::TempDir) {
         tokio_tungstenite::accept_async(peer)
     );
     let (transport, events) = connection_result.unwrap();
+    let shared = Arc::new(Shared {
+        state: Mutex::new(state),
+        connection: Mutex::new(Some(transport.clone())),
+        resources: Mutex::new(json!([])),
+        details: Mutex::new(json!({})),
+        control: Default::default(),
+        changed: Notify::new(),
+        #[cfg(all(test, feature = "acceptance-browser-lifecycle"))]
+        native_pid: Default::default(),
+    });
     (
         Worker {
             shared,
@@ -167,6 +168,8 @@ pub(super) async fn fixture() -> (Worker, Peer, tempfile::TempDir) {
             adoption: None,
             attached: false,
             connection: Some(transport),
+            transport_loss_observed: false,
+            process_exit_until: None,
             events: Some(events),
             index: Index::new(connection),
             journal: Journal::create(&directory, connection).unwrap(),

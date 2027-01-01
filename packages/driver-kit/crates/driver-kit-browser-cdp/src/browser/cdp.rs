@@ -17,7 +17,7 @@ pub use canonic_driver_kit_browser_wire::browser::cdp::wire;
 
 pub use bootstrap::{Bootstrap, Identity};
 pub use connection::{Connection, Dispatch, Error, Lane, Loss, SettledReply, Status};
-pub use events::{Event, EventItem, Events};
+pub use events::{Event, EventItem, Events, GapScope};
 pub use resources::{Index, Kind, ResourceError, Route};
 pub use schema::Error as SchemaError;
 pub use wire::RemoteError;

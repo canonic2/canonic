@@ -2,6 +2,8 @@
 
 use super::*;
 
+const EVENT_BATCH: usize = 256;
+
 fn operation_cancelled(state: &State, id: Uuid) -> bool {
     state.phase == Phase::Closing
         || state
@@ -53,7 +55,7 @@ impl Worker {
                 () = tokio::time::sleep_until(deadline) => return None,
                 event = next_event(&mut self.events) => match event {
                     Some(event) => {
-                        if self.apply(event).is_err() { return None; }
+                        if self.apply_batch(event).is_err() { return None; }
                         self.service_startup(deadline).await;
                     },
                     None => { self.events = None; }
@@ -128,133 +130,176 @@ impl Worker {
         }
         self.shared.changed.notify_waiters();
     }
-    fn apply_gap(&mut self, dropped: u64) {
-        self.http_state.gap(&self.index);
-        self.fetch.authentication_lost = true;
-        self.argument_source_gap();
+    fn apply_gap(&mut self, dropped: u64, scope: GapScope) {
         // Gaps cover only evicted diagnostics. Target/frame/world events and
         // debugger-start attachments are critical: their overflow closes the
         // transport instead. Keep setup/resume available for retained targets.
-        self.har_archives.capture_gap(dropped);
-        self.heap_gap();
-        self.trace_gap();
-        self.profile_gap();
-        self.webmcp_debug.gap();
-        self.diagnostics
-            .history
-            .forget_sockets(self.websockets.clear());
-        self.navigation.gaps = self.navigation.gaps.saturating_add(dropped);
-        self.diagnostics.source_gap(
-            dropped,
+        if scope.network {
+            self.http_state.gap(&self.index);
+            self.fetch.authentication_lost = true;
+            self.navigation.gaps = self.navigation.gaps.saturating_add(dropped);
+        }
+        if scope.network || scope.websocket {
+            self.har_archives.capture_gap(dropped);
+        }
+        if scope.console {
+            self.argument_source_gap();
+        }
+        if scope.other {
+            self.heap_gap();
+            self.trace_gap();
+            self.profile_gap();
+            self.webmcp_debug.gap();
+        }
+        if scope.websocket {
+            self.diagnostics
+                .history
+                .forget_sockets(self.websockets.clear());
+        }
+        let discard_sessions = if scope.console {
             self.index
                 .targets()
                 .into_iter()
                 .filter_map(|(_, _, _, session)| session)
-                .collect(),
-        );
-        self.publish();
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.diagnostics
+            .source_gap(dropped, scope, discard_sessions);
     }
     pub(super) fn apply(&mut self, item: EventItem) -> Result<(), Error> {
-        if let EventItem::Gap { dropped } = &item {
-            self.apply_gap(*dropped);
-        }
-        if let EventItem::Event(event) = item {
-            if self.http_state.private_event(&event)? {
-                return Ok(());
-            }
-            let storage_observation = http_state::Observation::event(&event);
-            let new_worker = if matches!(
-                event.method.as_str(),
-                "Target.targetCreated" | "Target.targetInfoChanged" | "Target.attachedToTarget"
-            ) && matches!(
-                event.params["targetInfo"]["type"].as_str(),
-                Some("worker" | "shared_worker" | "service_worker")
-            ) {
-                event.params["targetInfo"]["targetId"]
-                    .as_str()
-                    .filter(|native| self.index.target_reference(native).is_none())
-                    .map(str::to_owned)
-            } else {
-                None
-            };
-            let old_pages = self
-                .index
-                .list(Kind::Page)
-                .into_iter()
-                .map(|(reference, _)| reference)
-                .collect::<BTreeSet<_>>();
-            let old_frames = self.child_frames();
-            let old_workers = self.scoped_workers();
-            self.navigation.observe(&self.index, &event);
-            self.observe_before_index_update(&event)?;
-            if event.method == "Target.targetDestroyed"
-                && let Some(native) = event.params["targetId"].as_str()
-                && let Some(reference) = self.index.target_reference(native)
-                && self.index.retained(reference, Kind::Page)
-            {
-                self.record_activity(
-                    reference,
-                    crate::browser::activity::Event::PageClosed,
-                    reference,
-                );
-                self.interactions
-                    .dialogs
-                    .retain(|_, dialog| dialog.page != reference);
-                self.remember_close(reference, Kind::Page)?;
-            }
-            let startup_event = matches!(
-                event.method.as_str(),
-                "Target.attachedToTarget" | "Target.detachedFromTarget"
-            )
-            .then(|| Event {
-                method: event.method.clone(),
-                session_id: event.session_id.clone(),
-                params: event.params.clone(),
-            });
-            let allocation_end = matches!(
-                event.method.as_str(),
-                "Runtime.executionContextDestroyed" | "Target.detachedFromTarget"
-            )
-            .then(|| Event {
-                method: event.method.clone(),
-                session_id: event.session_id.clone(),
-                params: event.params.clone(),
-            });
-            self.index.apply(event).map_err(resource_error)?;
-            if let Some(event) = allocation_end {
-                self.handle_allocation_end(&event);
-            }
-            if let Some(observation) = storage_observation {
-                self.http_state.observe(&self.index, observation);
-            }
-            if let Some(event) = startup_event {
-                self.startup_event(&event);
-            }
-            self.fence_init_scripts();
-            self.fence_clocks();
-            self.fence_credentials();
-            self.page_headers
-                .retain(|page, _| self.index.native(*page, Kind::Page).is_ok());
-            self.emulation.prune(&self.index);
-            self.prune_har_routes();
-            self.fence_bindings();
-            self.notice_diagnostic_worker(new_worker.as_deref());
-            self.fence_debuggers();
-            self.fence_evaluation();
-            self.fence_diagnostic_arguments();
-            self.fence_webmcp_debug();
-            for (page, _) in self.index.list(Kind::Page) {
-                if !old_pages.contains(&page) {
-                    self.record_activity(page, crate::browser::activity::Event::PageCreated, page);
-                }
-            }
-            self.record_frame_and_worker_activity(&old_frames, &old_workers);
-            self.publish();
-        }
+        self.apply_event(item)?;
+        self.publish();
         Ok(())
     }
+    pub(super) fn apply_batch(&mut self, first: EventItem) -> Result<(), Error> {
+        self.apply_event(first)?;
+        for _ in 1..EVENT_BATCH {
+            let Some(item) = self.events.as_mut().and_then(Events::try_next) else {
+                break;
+            };
+            self.apply_event(item)?;
+        }
+        self.publish();
+        Ok(())
+    }
+    fn apply_event(&mut self, item: EventItem) -> Result<(), Error> {
+        let (event, payload_encoded_bytes) = match item {
+            EventItem::Gap { dropped, scope } => {
+                self.apply_gap(dropped, scope);
+                return Ok(());
+            }
+            EventItem::Event(event) => (event, None),
+            EventItem::CompactedEvent {
+                event,
+                payload_encoded_bytes,
+            } => (event, Some(payload_encoded_bytes)),
+        };
+        if self.http_state.private_event(&event)? {
+            return Ok(());
+        }
+        let storage_observation = http_state::Observation::event(&event);
+        let new_worker = self.new_worker_target(&event);
+        let old_pages = self
+            .index
+            .list(Kind::Page)
+            .into_iter()
+            .map(|(reference, _)| reference)
+            .collect::<BTreeSet<_>>();
+        let old_frames = self.child_frames();
+        let old_workers = self.scoped_workers();
+        self.navigation.observe(&self.index, &event);
+        self.observe_before_index_update(&event, payload_encoded_bytes)?;
+        if event.method == "Target.targetDestroyed"
+            && let Some(native) = event.params["targetId"].as_str()
+            && let Some(reference) = self.index.target_reference(native)
+            && self.index.retained(reference, Kind::Page)
+        {
+            self.record_activity(
+                reference,
+                crate::browser::activity::Event::PageClosed,
+                reference,
+            );
+            self.interactions
+                .dialogs
+                .retain(|_, dialog| dialog.page != reference);
+            self.remember_close(reference, Kind::Page)?;
+        }
+        let startup_event = matches!(
+            event.method.as_str(),
+            "Target.attachedToTarget" | "Target.detachedFromTarget"
+        )
+        .then(|| Event {
+            method: event.method.clone(),
+            session_id: event.session_id.clone(),
+            params: event.params.clone(),
+        });
+        let allocation_end = matches!(
+            event.method.as_str(),
+            "Runtime.executionContextDestroyed" | "Target.detachedFromTarget"
+        )
+        .then(|| Event {
+            method: event.method.clone(),
+            session_id: event.session_id.clone(),
+            params: event.params.clone(),
+        });
+        self.index.apply(event).map_err(resource_error)?;
+        if let Some(event) = allocation_end {
+            self.handle_allocation_end(&event);
+        }
+        if let Some(observation) = storage_observation {
+            self.http_state.observe(&self.index, observation);
+        }
+        if let Some(event) = startup_event {
+            self.startup_event(&event);
+        }
+        self.fence_after_index_update(new_worker.as_deref());
+        for (page, _) in self.index.list(Kind::Page) {
+            if !old_pages.contains(&page) {
+                self.record_activity(page, crate::browser::activity::Event::PageCreated, page);
+            }
+        }
+        self.record_frame_and_worker_activity(&old_frames, &old_workers);
+        Ok(())
+    }
+    fn new_worker_target(&self, event: &Event) -> Option<String> {
+        if matches!(
+            event.method.as_str(),
+            "Target.targetCreated" | "Target.targetInfoChanged" | "Target.attachedToTarget"
+        ) && matches!(
+            event.params["targetInfo"]["type"].as_str(),
+            Some("worker" | "shared_worker" | "service_worker")
+        ) {
+            event.params["targetInfo"]["targetId"]
+                .as_str()
+                .filter(|native| self.index.target_reference(native).is_none())
+                .map(str::to_owned)
+        } else {
+            None
+        }
+    }
+    fn fence_after_index_update(&mut self, new_worker: Option<&str>) {
+        self.fence_init_scripts();
+        self.fence_clocks();
+        self.fence_credentials();
+        self.page_headers
+            .retain(|page, _| self.index.native(*page, Kind::Page).is_ok());
+        self.emulation.prune(&self.index);
+        self.prune_har_routes();
+        self.fence_bindings();
+        self.notice_diagnostic_worker(new_worker);
+        self.fence_debuggers();
+        self.fence_evaluation();
+        self.fence_diagnostic_arguments();
+        self.fence_webmcp_debug();
+    }
     /// Observe the old graph before a target event changes document ownership.
-    fn observe_before_index_update(&mut self, event: &Event) -> Result<(), Error> {
+    fn observe_before_index_update(
+        &mut self,
+        event: &Event,
+        payload_encoded_bytes: Option<usize>,
+    ) -> Result<(), Error> {
         self.developer_event(event);
         self.evaluation.groups.observe_private_event(event);
         self.heap_reset(event);
@@ -267,7 +312,7 @@ impl Worker {
         self.debugger_event(event);
         self.webmcp_debug_event(event);
         self.diagnostic_event(event);
-        self.websocket_event(event);
+        self.websocket_event(event, payload_encoded_bytes);
         self.fence_native_media(event);
         self.credential_event(event);
         self.interaction_event(event)?;
@@ -358,8 +403,13 @@ impl Worker {
         Ok(())
     }
     pub(super) fn drain(&mut self) -> Result<(), Error> {
+        let mut applied = false;
         while let Some(event) = self.events.as_mut().and_then(Events::try_next) {
-            self.apply(event)?;
+            self.apply_event(event)?;
+            applied = true;
+        }
+        if applied {
+            self.publish();
         }
         Ok(())
     }
@@ -384,15 +434,86 @@ impl Worker {
         state.failure = Some(code.into());
         self.shared.changed.notify_waiters();
     }
+    pub(super) fn set_connection(&mut self, connection: Option<Connection>) {
+        self.connection = connection.clone();
+        *self.shared.connection.lock().expect("Chrome transport") = connection;
+        self.transport_loss_observed = false;
+        self.process_exit_until = None;
+    }
+    pub(super) fn process_exit_pending(&self) -> bool {
+        self.process.is_some() && self.process_exit_until.is_some()
+    }
+    pub(super) fn refresh_process_exit(&mut self) {
+        use crate::browser::lifecycle::ProcessExit;
+        let Some(until) = self.process_exit_until else {
+            return;
+        };
+        let Some(process) = self.process.as_ref() else {
+            self.process_exit_until = None;
+            return;
+        };
+        let mut state = self.shared.state.lock().expect("Chrome lifecycle");
+        if state.phase != Phase::Lost || !matches!(state.process_exit, Some(ProcessExit::Running)) {
+            self.process_exit_until = None;
+            return;
+        }
+        match process.observe_exit() {
+            Some(ProcessExit::Running) => {
+                if Instant::now() >= until {
+                    self.process_exit_until = None;
+                }
+            }
+            Some(exit) => {
+                state.process_exit = Some(exit);
+                self.process_exit_until = None;
+                self.shared.changed.notify_waiters();
+            }
+            None => {
+                self.process_exit_until = None;
+            }
+        }
+    }
+    async fn observe_process_exit(
+        &self,
+        reason: super::super::Loss,
+    ) -> Option<crate::browser::lifecycle::ProcessExit> {
+        use crate::browser::lifecycle::ProcessExit;
+        let process = self.process.as_ref()?;
+        let mut exit = process.observe_exit()?;
+        if !matches!(
+            reason,
+            super::super::Loss::Eof | super::super::Loss::Read | super::super::Loss::Write
+        ) {
+            return (!matches!(exit, ProcessExit::Running)).then_some(exit);
+        }
+        for _ in 0..4 {
+            if !matches!(exit, ProcessExit::Running) {
+                return Some(exit);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            exit = process.observe_exit()?;
+        }
+        Some(exit)
+    }
     /// Returns true if the loss is accounted for or teardown owns the transport.
-    pub(super) fn observe_transport_loss(&mut self) -> bool {
+    pub(super) async fn observe_transport_loss(&mut self) -> bool {
         let reason = self
             .connection
             .as_ref()
             .and_then(|connection| connection.status().loss);
-        let mut state = self.shared.state.lock().expect("Chrome lifecycle");
+        if reason.is_some()
+            && matches!(
+                self.shared.state.lock().expect("Chrome lifecycle").phase,
+                Phase::Closing | Phase::CleanupPending | Phase::Closed
+            )
+        {
+            // Prevent supervisor select! from re-waking on an already-closed
+            // transport retained across CleanupPending retries.
+            self.transport_loss_observed = true;
+            return true;
+        }
         if matches!(
-            state.phase,
+            self.shared.state.lock().expect("Chrome lifecycle").phase,
             Phase::Closing | Phase::CleanupPending | Phase::Closed
         ) {
             return true;
@@ -400,16 +521,36 @@ impl Worker {
         let Some(reason) = reason else {
             return false;
         };
-        if state.transport_loss.is_none() {
-            state.transport_loss = Some(reason);
-            drop(state);
+        if !self.transport_loss_observed {
+            self.transport_loss_observed = true;
+            self.shared.sync_transport_loss();
+            let exit = self.observe_process_exit(reason).await;
+            let running = matches!(exit, Some(crate::browser::lifecycle::ProcessExit::Running));
+            {
+                let mut state = self.shared.state.lock().expect("Chrome lifecycle");
+                if matches!(
+                    state.phase,
+                    Phase::Closing | Phase::CleanupPending | Phase::Closed
+                ) {
+                    return true;
+                }
+                if state.process_exit.is_none() {
+                    state.process_exit = exit;
+                }
+            }
+            if running {
+                self.process_exit_until = Some(Instant::now() + Duration::from_secs(5));
+            }
+            // Drop the closed event stream so buffered post-loss items cannot
+            // hit the lost index and overwrite BACKEND_LOST with BACKEND_PROTOCOL.
+            self.events = None;
             self.lose("BACKEND_LOST");
             self.publish();
         }
         true
     }
     pub(super) async fn finish(&mut self, id: Uuid, result: Result<Value, Error>) {
-        self.observe_transport_loss();
+        self.observe_transport_loss().await;
         self.condition_probes.remove(&id);
         self.shared.control.finish(id);
         let outcome = match &result {
@@ -649,7 +790,7 @@ impl Worker {
                     self.expire_inputs().await;
                 },
                 result=&mut call=>{self.drain()?;return Ok(result);},
-                event=next_event(&mut self.events)=>match event{Some(event)=>{self.apply(event)?;self.service_startup(deadline).await;Box::pin(self.poll_har_routes()).await;},None=>{self.events=None;}},
+                event=next_event(&mut self.events)=>match event{Some(event)=>{self.apply_batch(event)?;self.service_startup(deadline).await;Box::pin(self.poll_har_routes()).await;},None=>{self.events=None;}},
                 response=next_response(&mut self.responses)=>if let Some(response)=response{Box::pin(self.respond(response)).await;},
                 execution=next_response(&mut self.executions)=>match execution {
                     Some(command) if command.request.as_ref().is_some_and(execution::metadata) => self.perform_independent(command).await,
@@ -810,7 +951,7 @@ impl Worker {
                     });
                 },
                 event = next_event(&mut self.events) => match event {
-                    Some(event) => {self.apply(event)?;self.service_startup(deadline).await;self.poll_har_routes().await;self.poll_transfers().await;self.discard_diagnostic_objects().await;},
+                    Some(event) => {self.apply_batch(event)?;self.service_startup(deadline).await;self.poll_har_routes().await;self.poll_transfers().await;self.discard_diagnostic_objects().await;},
                     // The command future owns dispatch knowledge. Stream closure
                     // cannot turn an acknowledged write into a safe-to-retry loss.
                     None => { self.events = None; },
@@ -955,7 +1096,7 @@ impl Worker {
             .expect("Retained Chrome")
             .connect(deadline)
             .await?;
-        self.connection = Some(connection.clone());
+        self.set_connection(Some(connection.clone()));
         self.events = Some(events);
         let (bootstrap, build) = if let Some(installed) = installed {
             let bootstrap = crate::browser::cdp::Bootstrap::initialize_channel(
@@ -1010,7 +1151,7 @@ impl Worker {
             result = attachment.connect(None, super::super::MAX_MESSAGE_BYTES, deadline) => result?,
         };
         let (connection, events) = Connection::attached(socket);
-        self.connection = Some(connection.clone());
+        self.set_connection(Some(connection.clone()));
         self.events = Some(events);
         let bootstrap = crate::browser::cdp::Bootstrap::initialize_attached(&connection, deadline)
             .await
@@ -1340,7 +1481,7 @@ impl Worker {
             self.release_evaluation().await;
             self.release_webmcp_objects().await;
         }
-        if !self.observe_transport_loss()
+        if !self.observe_transport_loss().await
             && result.as_ref().err().is_some_and(|error| {
                 (error.code == "OUTCOME_UNKNOWN"
                     && !self.owns_uncertain_execution(id)
@@ -1600,7 +1741,7 @@ impl Worker {
             .and_then(|()| media_cleanup.map_err(|_| cleanup_error("media")))
             .and_then(|()| certificate_cleanup.map_err(|_| cleanup_error("certificate_tunnels")));
         if result.is_ok() {
-            self.connection = None;
+            self.set_connection(None);
             self.context_layout.clear();
             self.managed_apps = false;
             self.extension_profile = false;
