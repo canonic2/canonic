@@ -1341,6 +1341,62 @@ fn commands_show_list_and_log_out_by_the_passthrough_entry_key() {
 }
 
 #[test]
+fn a_waiting_login_reports_its_store_failure_to_commands_clients_and_the_log() {
+    const REASON: &str = "no usable credential store";
+    let harness = Harness::new();
+    harness.headers();
+    let (_, tokens) = harness.first_login();
+    let session = harness.initialize(&tokens.access);
+    let project = harness.dir.join("acme");
+    fs::create_dir(&project).unwrap();
+    let entry = json!({"mcpServers":{"acme":{
+        "type":"http",
+        "url":format!("http://127.0.0.1:4850{}", harness.path()),
+        "headersHelper":"hub mcp auth headers"
+    }}});
+    fs::write(project.join(".mcp.json"), entry.to_string()).unwrap();
+    let project_arg = project.display().to_string();
+    let show = ["mcp", "auth", "show", "acme", "--project", &project_arg];
+    let ready = harness.hub_command(&[&show[..], &["--json"]].concat());
+    assert!(command_result(&ready.stdout)["store_failure"].is_null());
+
+    // The next manager looks for a fixture vault that does not exist.
+    harness.stop_manager().unwrap();
+    let mut command = Command::new(&harness.executable);
+    harness.configure(&mut command);
+    let started = command
+        .args(["mcp", "auth", "headers"])
+        .env("HUB_TEST_CREDENTIAL_STORE", "fixture:absent")
+        .output()
+        .unwrap();
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+
+    let waiting = command_result(
+        &harness
+            .hub_command(&[&show[..], &["--json"]].concat())
+            .stdout,
+    );
+    assert_eq!(waiting["session"]["state"], "waiting_for_store");
+    assert!(
+        waiting["store_failure"].as_str().unwrap().contains(REASON),
+        "{waiting}"
+    );
+    let text = harness.hub_command(&show);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains(REASON), "{text}");
+    assert!(text.contains("hub mcp auth logout acme"), "{text}");
+    let refused = harness.echo(&tokens.access, &session, "store unavailable");
+    assert_eq!(refused.status, 503);
+    assert!(refused.text().contains(REASON), "{}", refused.text());
+    let log = fs::read_to_string(harness.user_dir().join("logs/manager.log")).unwrap();
+    assert!(log.contains(REASON), "{log}");
+}
+
+#[test]
 fn setup_writes_passthrough_entries_names_native_logins_and_starts_nothing() {
     let harness = Harness::new();
     let project = harness.dir.join("fresh");

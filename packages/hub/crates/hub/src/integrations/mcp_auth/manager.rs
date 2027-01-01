@@ -223,7 +223,11 @@ impl Handler for Manager {
                 .sessions
                 .page(&page, projects.as_deref(), user_only)
                 .map_err(|error| refusal(error.to_string())),
-            Call::Show { key } => Ok(json!({"session": self.sessions.find(&key)})),
+            // Beside the view, which earlier commands read with no unknown fields.
+            Call::Show { key } => Ok(json!({
+                "session": self.sessions.find(&key),
+                "store_failure": self.sessions.store_failure(&key),
+            })),
             Call::Logout { key } => self
                 .sessions
                 .logout(&key)
