@@ -124,6 +124,9 @@ Limits of a layered image page:
 
 - An artboard is at most 8,192 units on a side. `image compose` still draws a
   larger file.
+- You [select layers](#select-layers-on-the-canvas) on it, and change them in
+  the file or with `image layer edit`: nothing is dragged or edited on the
+  canvas.
 - It takes no annotations, and scenarios don't change what it shows.
 - The page tools for agents, such as `page_screenshot`, render HTML pages in
   a browser and refuse a layered image page. For its picture, use
@@ -133,6 +136,80 @@ Limits of a layered image page:
 
 **Open on its own**, in the top bar, opens the page's picture as a PNG, drawn
 from the file as it is at that moment.
+
+### Select layers on the canvas
+
+Selecting a layer is how you and an agent point at the same thing. Select
+the badge on the canvas and ask for "this" to be moved; or have the agent
+select what it is about to change, so you see it before it does.
+
+To select a layer yourself, select the page's artboard, then click the layer.
+An outline in the accent colour shows what is selected.
+
+| To | Do this |
+| --- | --- |
+| Select a layer | Click it |
+| Add a layer to the selection, or take it out | Shift + click it |
+| Select nothing | Click a part of the artboard with no layer, or press Escape |
+
+- A click selects the topmost layer under the pointer, inside any group it
+  is in. It goes by the layer's box, as
+  [`image layer list --at`](#list-an-artboards-layers) does, so a click just
+  outside a circle's edge still selects the circle.
+- A click passes over [locked layers](#locked-layers) and the layers of a
+  locked group, and selects what is under them.
+- A hidden layer can be selected by an agent and shows no outline.
+- The selection follows the file. After an edit the outline moves with its
+  layer, and a layer that was removed leaves the selection.
+- One artboard holds up to 100 selected layers.
+
+**Copy reference** and the view agents read name the selected layers, so an
+agent asked about "the selected layer" knows which one you mean:
+
+```sh
+workbench view show --json
+```
+
+```json
+{
+  "id": "board-1",
+  "target": { "page": "covers/night-drive.design.json" },
+  "image": {
+    "file": "/Users/dev/Code/acme/example-app/covers/night-drive.design.json",
+    "selected": [{ "id": "badge", "kind": "shape", "name": "Badge" }]
+  }
+}
+```
+
+That is one artboard of the result, shortened. `image.file` is the file to
+give `image layer show`, `image layer edit` and the other image commands,
+and `image.selected` lists the layers in the order they were selected, each
+with its `id`, its `kind` and its `name` when it has one. `selected` is empty
+when nothing is selected, and `file` is left out while the page's space is
+not running.
+
+An agent selects layers with `view_set` and `layers`, or on the command line
+with `--layer`, once for each:
+
+```sh
+workbench view set covers/night-drive.design.json --layer badge --layer title
+```
+
+The canvas shows the page with exactly those layers selected, in that order.
+An agent can name any layer of the artboard, including a group, a hidden
+layer and a locked one. An id the artboard doesn't have fails with
+`invalid_target` and names the id, and the page is then shown with nothing
+selected. The canvas reads the file again a moment after each save, so a
+layer added an instant ago may not be there yet.
+`view set` without `--layer` also shows the page with nothing
+selected, so pass the layers every time you want them selected. If it
+answers `manager_upgrade_required`, an earlier version of Workbench is still
+running for the project: run `workbench manager stop` and try again.
+
+The selection belongs to the canvas you are looking at. It is not saved in
+the file, and it starts empty when the canvas is reloaded. In a file with
+[several artboards](#keep-several-artboards-in-one-file), only layers of the
+first one can be selected, since that is the one on show.
 
 ## Layers
 
