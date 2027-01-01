@@ -432,13 +432,15 @@ To find your way in a layered image without reading its whole file,
 [list its artboards and layers](layered-images.md#find-and-look-at-layers):
 
 ```sh
+workbench image page list covers/launch.design.json
 workbench image artboard list covers/launch.design.json
 workbench image layer list covers/launch.design.json --artboard wide --kind image
 workbench image layer show covers/launch.design.json wide-photo
 workbench image compose covers/launch.design.json --layer wide-photo --scale 0.5
 ```
 
-`image_artboard_list` lists the artboards with their pages, sizes and layer
+`image_page_list` lists the pages with how many artboards each holds, and
+`image_artboard_list` the artboards with their pages, sizes and layer
 counts. `image_layer_list` lists one artboard's layers, bottom to top, each
 with its place in the tree and the box it is drawn in; narrow it to a group,
 a kind, a name, a property the layer writes, or the layers at a point.
@@ -448,8 +450,8 @@ file writes for them. `image_compose` with `layer` draws one layer alone,
 with `region` one part of the artboard, and with `scale` either one larger
 or smaller; `marks` numbers the boxes of the listed layers that are in the
 picture, on the preview. None of these changes the layered image, and
-`image_compose` writes its pictures only with `out`. The two lists return 50
-rows a call by default and 100 at
+`image_compose` writes its pictures only with `out`. The three lists return
+50 rows a call by default and 100 at
 most (`limit`, `--limit`): pass `nextCursor` back as `cursor` (`--cursor`)
 with the same arguments until it is null. A cursor is for one version of the
 file, so after the file changes it is refused with `invalid_cursor`; list
@@ -476,8 +478,8 @@ name layers by id and run in order on one artboard, all of them or none.
 pixels; `add`, `set` and `resize` write what the file writes. The tool
 writes the changed JSON over the layered image's own, a file or a folder,
 and returns the layers that changed, the file's new `revision` and a picture
-of the artboard before and after. With undo and redo below, it is the only
-image tool that changes a file without `out`:
+of the artboard before and after. With the artboard edit and undo and redo
+below, it is the only image tool that changes a file without `out`:
 
 - `dryRun` (`--dry-run`) returns the same result and picture and writes
   nothing.
@@ -497,8 +499,33 @@ image tool that changes a file without `out`:
   it: the edit may have been written, and a `move` with `by` would apply a
   second time.
 
+<a id="change-a-layered-images-artboards-and-pages"></a>
+To change the artboards and pages themselves, give `image_artboard_edit`
+(`workbench image artboard edit`) a list of
+[operations](layered-images.md#change-artboards-and-pages) the same way:
+
+```sh
+workbench image artboard edit covers/launch.design.json --operations '[
+  {"duplicate": {"artboard": "wide", "as": "banner"}},
+  {"resize": {"artboard": "banner", "width": 1600, "height": 400, "anchor": "center"}}
+]'
+```
+
+The operations are `add`, `remove`, `duplicate`, `reorder`, `set` and
+`resize` for artboards, `add-page`, `remove-page`, `duplicate-page`,
+`reorder-page` and `set-page` for pages, `paginate`, which turns a file with
+one `canvas` into one with pages, and `set-document`. They name artboards
+and pages by id and run in order, all of them or none. `resize` keeps the
+layers where they are from its `anchor`. The tool writes the file as
+`image_layer_edit` does, with `dryRun` and `ifRevision`, and returns the
+artboards and pages that changed and the file's new `revision`. It reads
+only the file's JSON: it works outside a project and on a file whose photos
+are missing, draws nothing and returns no picture, and a `locked` layer does
+not stop it.
+
 <a id="undo-an-edit-and-compare-versions"></a>
-Workbench keeps each version of the file that `image_layer_edit` writes, and
+Workbench keeps each version of the file that `image_layer_edit` or
+`image_artboard_edit` writes, and
 the version it started from, so an edit can be
 [taken back](layered-images.md#undo-redo-and-compare-versions):
 
