@@ -482,9 +482,10 @@ parses the request. Leave the list out to check every operand.
 
 A rule with [execution trust](#trust-a-bounded-command-that-executes-code) can use `[0]` for
 a project script that takes its own arguments. The rule and path check must share
-a grammar with no prefix or options, `parse: stop_at_operand`, and at least one
-operand. This custom rule allows `node tools/check.mjs status ../out.json` from
-the project root, and the same script by its absolute path:
+a grammar with `parse: stop_at_operand`, at least one operand, no prefix, and no
+options other than `flags`. This custom rule allows
+`node tools/check.mjs status ../out.json` from the project root, and the same
+script by its absolute path:
 
 ```yaml
 id: project-tools-with-arguments
@@ -523,8 +524,15 @@ on_unmet: {decision: ask}
 Keep the script's `match` narrow. Some tools read a bare first word as a
 subcommand even when a file has that name: `node inspect FILE` debugs `FILE`.
 Requiring a folder and a file extension excludes those words. Execution trust
-covers everything the script does with its remaining arguments. A test runner
-prefix such as `--test` cannot use `[0]`: its test files must all be checked.
+covers everything the script does with its remaining arguments.
+
+To accept flags before the script, list them in `flags` in both grammars. For
+Python, `flags: [-B, -u]` covers `python3 -B tools/check.py --verbose`. Shield
+doesn't know what a flag does, so list only flags that leave the tool running
+that one script. Leave out `--test`, whose later operands are more test files
+that must all be checked, and Python's `-i`, which reads more code afterwards.
+Options that take a value, such as `--import FILE`, can't be used with `[0]`
+because the value could be code.
 
 An option that names a Git repository, such as `git --git-dir`, can set
 `accept: verified_main_checkout` on its selection. Shield then checks the
@@ -1059,9 +1067,10 @@ decides the request, such as a broad review rule a tool-specific pack replaces.
 
 Set `trust_execution: true` on an Allow rule when you want Shield to permit
 the code run by a matching invocation, including its imports and child
-processes. The rule needs a literal executable, a working directory inside the
-project or an approved write folder, and an argument grammar that checks the
-complete command. A policy file using this field declares `trust-execution-v1`.
+processes. The rule needs a literal executable or
+[a check on its folder](#trust-python-in-any-virtual-environment), a working
+directory inside the project or an approved write folder, and an argument
+grammar that checks the complete command. A policy file using this field declares `trust-execution-v1`.
 
 These argument grammars are bounded:
 
@@ -1230,6 +1239,49 @@ an environment requirement it couldn't check. `policy_evaluate` checks an
 environment requirement only when you pass the agent's environment in
 `context.environment`; Claude Code and Codex hooks report it. For Codex access outside
 its sandbox, review a separate [prefix permission](#codex-prefix-rules).
+
+### Trust Python in any virtual environment
+
+A virtual environment's Python has a different path in every project, and often
+several in one. Instead of listing each path, match the executable with a
+pattern and check its folder with
+[`executable_location`](rule-reference.md#executable-location). This rule runs
+the tests with any environment in the project or an approved write folder, such
+as `.venv/bin/python -m unittest` or `services/api/env/bin/python3 -m unittest`:
+
+```yaml
+id: environment-python-tests
+decision: allow
+trust_execution: true
+conditions:
+  domain: argv
+  executable: {regex: '(?:.*/)?bin/python[0-9.]*'}
+  cwd: {within: {root: project}}
+  arguments: {kind: exact, values: [-m, unittest]}
+requirements:
+  executable_location:
+    path: {within: {root: write}}
+    marker: {file: pyvenv.cfg, levels_above: 2}
+    resolve: folder
+on_unmet: {decision: ask}
+```
+
+`resolve: folder` is needed because `bin/python` usually links to a Python
+installed outside the project. The marker requires the `pyvenv.cfg` file that
+every virtual environment has, so `bin/python` in another folder still asks. So
+do an environment in a folder the agent may only read, and one reached through a
+folder link that leaves the approved folders. Use `root: project` to leave out
+write folders such as a shared `/tmp`, where other programs can also create
+environments.
+
+Name the environment's Python in the command. A plain `python` after
+`source .venv/bin/activate` names no folder, so this rule doesn't cover it and
+your other rules decide. Location checks aren't available on Windows.
+
+A policy file with this rule declares `structured-rules-v1`,
+`argument-rules-v1`, `regex-v1`, `location-v1`, `access-paths-v1`,
+`executable-location-v1`, `executable-location-v2`, `requirements-v1` and
+`trust-execution-v1`.
 
 ### Trust directly supplied inline code
 

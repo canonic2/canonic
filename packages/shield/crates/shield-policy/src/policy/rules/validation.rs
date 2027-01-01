@@ -222,10 +222,7 @@ fn enum_selector(value: &Value, allowed: &[&str]) -> Result<(), Error> {
 }
 
 fn executable_location(value: &Value, allow: bool) -> Result<(), Error> {
-    if allow {
-        return Err(Error::Contract("executable location cannot grant Allow"));
-    }
-    selectors::fields(value, &["path", "marker"])?;
+    selectors::fields(value, &["path", "marker", "resolve"])?;
     let path = &value["path"];
     path_predicate(path)?;
     let within = &path["within"];
@@ -234,6 +231,16 @@ fn executable_location(value: &Value, allow: bool) -> Result<(), Error> {
     {
         return Err(Error::Contract(
             "executable location requires an approved root",
+        ));
+    }
+    if allow && within["root"] == "read" {
+        return Err(Error::Contract(
+            "executable_location in an Allow rule requires path.within with root: project or write",
+        ));
+    }
+    if value.get("resolve").is_some_and(|mode| mode != "folder") {
+        return Err(Error::Contract(
+            "executable_location resolve can only be folder; omit it to check the resolved file",
         ));
     }
     if let Some(marker) = value.get("marker") {

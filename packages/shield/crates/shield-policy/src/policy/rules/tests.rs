@@ -870,12 +870,22 @@ fn argument_path_indices_cannot_leave_dynamic_execution_inputs_unchecked() {
         row["conditions"]["argument_paths"]["operand_indices"] = indices;
         assert!(document(std::slice::from_ref(&row)).is_err());
     }
+    row["conditions"]["argument_paths"]["operand_indices"] = json!([0]);
+    // Declared flags carry no value, so the first operand is still the script.
+    let mut grammar = grammar;
+    grammar["flags"] = json!(["--check", "-q"]);
+    let mut flags = row.clone();
+    flags["conditions"]["arguments"] = grammar.clone();
+    assert!(
+        document(std::slice::from_ref(&flags)).is_err(),
+        "the path check parses other flags"
+    );
+    flags["conditions"]["argument_paths"]["grammar"] = grammar.clone();
+    assert!(document(&[flags]).is_ok());
     // A test runner prefix cannot use a first-file check to skip its other
     // test files, and an earlier option cannot carry unverified code.
-    row["conditions"]["argument_paths"]["operand_indices"] = json!([0]);
     for (field, value) in [
         ("prefix", json!(["--test"])),
-        ("flags", json!(["--check"])),
         ("values", json!(["--import"])),
         ("optional_values", json!(["--inspect"])),
         ("leading", json!({"flags":["--check"],"values":[]})),
@@ -960,6 +970,66 @@ fn a_refused_trusted_rule_names_the_condition_it_fails() {
     trusted["decision"] = json!("ask");
     let error = document(&[trusted]).unwrap_err().to_string();
     assert!(error.contains("requires decision: allow"), "{error}");
+}
+
+#[test]
+fn a_trusted_executable_pattern_needs_a_checked_writable_folder() {
+    let location = json!({"path":{"within":{"root":"project"}},
+        "marker":{"file":"pyvenv.cfg","levels_above":2},"resolve":"folder"});
+    let mut trusted = rule(json!({"kind":"exact","values":["tools/check.py"]}));
+    trusted["trust_execution"] = json!(true);
+    trusted["conditions"]["executable"] = json!({"regex":".*/bin/python3?"});
+    trusted["conditions"]["cwd"] = json!({"within":{"root":"project"}});
+    assert!(document(std::slice::from_ref(&trusted)).is_err());
+
+    let mut required = trusted.clone();
+    required["requirements"] = json!({"executable_location":location});
+    required["on_unmet"] = json!({"decision":"ask"});
+    trusted["conditions"]["executable_location"] = location;
+    let mut schema = json!({"$defs":crate::policy::model::schema::definitions(),
+        "$ref":"#/$defs/rule_custom"});
+    schema["$defs"]["normalized_input"] = json!({"type":"object"});
+    for row in [&trusted, &required] {
+        canonic_mcp_kit::schema::validate(&schema, row).unwrap();
+        let mut source = document(std::slice::from_ref(row)).unwrap();
+        let capabilities = source["capabilities"].as_array_mut().unwrap();
+        for name in ["executable-location-v1", "executable-location-v2"] {
+            assert!(capabilities.contains(&json!(name)), "{name}");
+        }
+        capabilities.retain(|name| name != "executable-location-v2");
+        assert!(CustomRules::from_yaml(&source.to_string()).is_err());
+    }
+
+    for (pointer, value) in [
+        // The agent can't have written or reviewed a folder it may only read.
+        (
+            "/conditions/executable_location/path/within/root",
+            json!("read"),
+        ),
+        ("/conditions/executable_location/resolve", json!("file")),
+        // A launcher rule trusts whatever program its operand names.
+        (
+            "/conditions/arguments",
+            json!({"kind":"options","prefix":[],"flags":[],"values":[],
+                "parse":"stop_at_operand","operands":true}),
+        ),
+    ] {
+        let mut row = trusted.clone();
+        *row.pointer_mut(pointer).unwrap() = value;
+        assert!(document(&[row]).is_err(), "{pointer}");
+    }
+    let mut inline = trusted.clone();
+    inline.as_object_mut().unwrap().remove("trust_execution");
+    inline["trust_inline_code"] = json!(true);
+    assert!(document(&[inline]).is_err());
+
+    // `resolve` needs the second capability in an Ask rule too.
+    let mut ask = trusted;
+    ask.as_object_mut().unwrap().remove("trust_execution");
+    ask["decision"] = json!("ask");
+    let source = document(&[ask]).unwrap();
+    let capabilities = source["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("executable-location-v2")));
 }
 
 #[test]

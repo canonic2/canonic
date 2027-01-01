@@ -253,7 +253,15 @@ still prevent execution.
 `exclude` list uses normal path references. It applies to the resolved
 executable and marker in addition to Shield's protected locations. The
 optional `match` text selector sees the resolved executable relative to the
-approved root, with forward slashes.
+approved root, with forward slashes. An Allow rule needs `project` or `write`,
+because an agent may read folders whose programs it shouldn't run.
+
+Set `resolve: folder` when the executable is itself a link to a program
+installed elsewhere, as `bin/python` is in most virtual environments. Shield
+then checks the folder that holds the executable, still following links in the
+folder's path, and counts the marker's depth from there. The program behind the
+link must still be an executable file outside `exclude` and Shield's protected
+locations. Without `resolve`, Shield checks the file the links lead to.
 
 The optional marker names a single file and a depth from 1 through 16.
 Depth 1 means the executable's containing directory. The marker must
@@ -267,8 +275,11 @@ reject the request when the location check fails.
 Location checks are filesystem observations at policy evaluation time. The
 native hooks return a decision to the host, which still owns launch and can
 resolve the filename again. Paths, symlinks, and marker files can change
-between those events. Shield admits this predicate only in ordinary Ask and
-Deny rules.
+between those events.
+
+Allow rules, and any rule with `resolve`, also declare `executable-location-v2`.
+To trust the code such an executable runs, see
+[Python virtual environments](policy-rules.md#trust-python-in-any-virtual-environment).
 
 ### Command environment
 
@@ -709,7 +720,8 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `argument-paths-v1` | Explicit argument-path checks. |
 | `argument-path-indices-v1` | `operand_indices` on an `argument_paths` check. |
 | `path-reaches-v1` | A `reaches` path predicate. |
-| `executable-location-v1` | Resolved executable path and optional marker checks in ordinary argv Ask/Deny rules. |
+| `executable-location-v1` | An `executable_location` check in an argv rule. |
+| `executable-location-v2` | An `executable_location` check in an Allow rule, or one with `resolve`. |
 | `executable-blake3-v1` | An argv rule uses `requirements.executable_blake3` to pin a canonical project executable by BLAKE3 digest. |
 | `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |
 | `code-variables-v1` | A pack declares `code_variables`. |

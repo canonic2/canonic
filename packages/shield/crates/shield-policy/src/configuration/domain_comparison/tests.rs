@@ -661,6 +661,36 @@ fn filesystem_context_comparison_remains_explicitly_incomplete() {
 }
 
 #[test]
+fn a_new_allow_with_an_executable_location_is_never_reported_equivalent() {
+    let mut located = rule("located", "any", &[], Decision::Allow);
+    located["conditions"]["executable"] = json!(".venv/bin/tool");
+    let other = rule("other", "exact", &["status"], Decision::Ask);
+    for (location, relation) in [
+        (None, Relation::Expansive),
+        (
+            Some(json!({"path":{"within":{"root":"project"}}})),
+            Relation::Unknown,
+        ),
+    ] {
+        let mut located = located.clone();
+        if let Some(location) = location {
+            located["conditions"]["executable_location"] = location;
+        }
+        let report = result(
+            &[(
+                Scope::Project,
+                snapshot(Scope::Project, json!([other.clone()])),
+            )],
+            &[(
+                Scope::Project,
+                snapshot(Scope::Project, json!([other.clone(), located])),
+            )],
+        );
+        assert_eq!(report.relation, relation);
+    }
+}
+
+#[test]
 fn all_context_equivalence_and_one_way_changes_include_unmatched_contexts() {
     let before = [(Scope::Project, snapshot(Scope::Project, json!([])))];
     let local = rule("local", "exact", &["write"], Decision::Deny);

@@ -60,6 +60,8 @@ pub(crate) const ARGUMENT_PATH_FOLDER: &str = "argument-path-folder-v1";
 /// setting `accept: verified_session_temp`.
 pub(crate) const SESSION_TEMP_ROOT: &str = "session-temp-root-v1";
 pub(crate) const VERIFIED_SESSION_TEMP: &str = "verified_session_temp";
+/// `executable_location` in an Allow rule, or with `resolve`.
+pub(crate) const EXECUTABLE_LOCATION_V2: &str = "executable-location-v2";
 
 /// An unmet requirement branch never grants what its requirement guards.
 pub(crate) fn validate_unmet(decision: Decision) -> Result<(), Error> {
@@ -357,6 +359,14 @@ impl Rule {
             && arguments["parse"] == "stop_at_operand"
     }
 
+    /// Whether the rule checks which folder its executable is in. In an Allow
+    /// rule, that folder is in the project or an approved write folder.
+    fn checks_executable_location(&self) -> bool {
+        std::iter::once(&self.conditions)
+            .chain(self.requirements.as_ref())
+            .any(|predicates| predicates.get("executable_location").is_some())
+    }
+
     /// Trust in the code a site serves, for a shell that runs it directly.
     fn validate_download_trust(&self) -> Result<(), Error> {
         let names_host = std::iter::once(&self.conditions)
@@ -388,10 +398,11 @@ impl Rule {
         let operands = &arguments["operands"];
         let launches_program = self.launches_program();
         let bounded_operands = arguments["kind"] == "options" && operands.is_object();
-        // With nothing parsed before it, the first operand is the tool's first
+        // With only flags before it, the first operand is the tool's first
         // word. The rule's path check must exclude words the tool reads as a
-        // subcommand, such as `inspect` for Node.
-        let first_operand_runs = ["prefix", "flags", "values"]
+        // subcommand, such as `inspect` for Node. An option that takes a value
+        // could carry code of its own past a check of that operand alone.
+        let first_operand_runs = ["prefix", "values"]
             .iter()
             .all(|key| arguments[*key] == json!([]))
             && arguments["optional_values"]
@@ -451,7 +462,7 @@ impl Rule {
                 if bounded_operands && !file_layouts.is_empty() {
                     "trust_execution argument_paths need the same prefix and option parsing as the rule's arguments"
                 } else {
-                    "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project or an approved write folder; operand_indices can only be [0], with no prefix or options and parse: stop_at_operand"
+                    "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project or an approved write folder; operand_indices can only be [0], with parse: stop_at_operand, no prefix and no options other than flags"
                 },
             ));
         }
@@ -516,6 +527,7 @@ impl Rule {
                 if inline { $inline_msg } else { $exec }
             };
         }
+        let pattern = agent_outputs::literals(&self.conditions["executable"]).is_none();
         let gap = if field != Some(true) {
             msg!(
                 "trust_execution can only be true; omit it otherwise",
@@ -536,11 +548,13 @@ impl Rule {
                 "trust_execution cannot be used on a fallback rule",
                 "trust_inline_code cannot be used on a fallback rule"
             )
-        } else if agent_outputs::literals(&self.conditions["executable"]).is_none() {
+        } else if pattern && (inline || self.launches_program()) {
             msg!(
-                "trust_execution requires a literal conditions.executable: use a string, exact or one_of, not a pattern",
+                "trust_execution requires a literal conditions.executable to trust the program a command launches: use a string, exact or one_of, not a pattern",
                 "trust_inline_code requires a literal conditions.executable: use a string, exact or one_of, not a pattern"
             )
+        } else if pattern && !self.checks_executable_location() {
+            "trust_execution requires a literal conditions.executable: use a string, exact or one_of, or add an executable_location check to match a pattern"
         } else if !in_writable_scope(&self.conditions["cwd"]) {
             msg!(
                 "trust_execution requires conditions.cwd to be exact or within the project or write root",
@@ -748,6 +762,7 @@ impl Rule {
             || self.conditions.get("environment").is_some()
             || self.conditions.get("targets").is_some()
             || self.conditions.get("argument_paths").is_some()
+            || self.conditions.get("executable_location").is_some()
             || self.conditions.get("graphql").is_some()
             || self.conditions.get("cwd").is_some()
         {
@@ -852,6 +867,11 @@ impl Rule {
         for value in std::iter::once(&self.conditions).chain(self.requirements.as_ref()) {
             if value["url"].get("subdomains").is_some() {
                 result.insert("url-subdomains-v1".into());
+            }
+            if let Some(location) = value.get("executable_location")
+                && (self.decision == Decision::Allow || location.get("resolve").is_some())
+            {
+                result.insert(EXECUTABLE_LOCATION_V2.into());
             }
             capabilities(value, domain, result);
         }
