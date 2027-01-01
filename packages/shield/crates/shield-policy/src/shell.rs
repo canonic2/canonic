@@ -3613,7 +3613,7 @@ fn unknown_operands_may_change(name: &str) -> bool {
     !crate::location::inspects_only(name, None)
         && (matches!(
             name.rsplit('/').next(),
-            Some("find" | "rg" | "git" | "date" | "hostname")
+            Some("find" | "rg" | "git" | "date" | "hostname" | "file")
         ) || filesystem_may_change(&[name.to_owned()], false, false))
 }
 

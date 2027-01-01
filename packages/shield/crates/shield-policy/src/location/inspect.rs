@@ -4,6 +4,12 @@
 //! command. It only tells shell analysis that a verified invocation leaves the
 //! filesystem unchanged, preserving path evidence for later operations.
 
+mod awk;
+mod sqlite;
+
+pub(super) use awk::filters as awk;
+pub(super) use sqlite::queries as sqlite;
+
 fn split_long(word: &str) -> (&str, Option<&str>) {
     word.split_once('=')
         .map_or((word, None), |(name, value)| (name, Some(value)))
@@ -218,12 +224,13 @@ pub(super) fn ps(arguments: &[String]) -> bool {
 /// Whether `rustfmt` runs strictly in check-only mode (`--check`, with no
 /// write-capable `--emit`, `--backup`, `--print-config` or unknown options).
 pub(super) fn rustfmt(executable: &str, arguments: &[String]) -> bool {
-    if !super::installed_tool(executable, "rustfmt", ".cargo/bin/rustfmt") {
-        return false;
-    }
-    let mut words = arguments.iter().map(String::as_str);
+    super::installed_tool(executable, "rustfmt", ".cargo/bin/rustfmt")
+        && rustfmt_checks(arguments.iter().map(String::as_str), false)
+}
+
+/// As [`rustfmt`], where `saw_check` says that the caller adds `--check`.
+fn rustfmt_checks<'a>(mut words: impl Iterator<Item = &'a str>, mut saw_check: bool) -> bool {
     let mut options = true;
-    let mut saw_check = false;
     while let Some(word) = words.next() {
         if options && word == "--" {
             options = false;
@@ -270,9 +277,95 @@ pub(super) fn rustfmt(executable: &str, arguments: &[String]) -> bool {
     saw_check
 }
 
+/// Whether `cargo` only checks formatting or dependencies.
+pub(super) fn cargo(executable: &str, arguments: &[String]) -> bool {
+    if !super::installed_tool(executable, "cargo", ".cargo/bin/cargo") {
+        return false;
+    }
+    let mut words = arguments.iter().map(String::as_str);
+    match words.next() {
+        Some("fmt") => cargo_fmt_checks(words),
+        Some("deny") => cargo_deny_checks(words),
+        _ => false,
+    }
+}
+
+fn cargo_fmt_checks<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    let mut saw_check = false;
+    while let Some(word) = words.next() {
+        match split_long(word) {
+            ("--", None) => break,
+            ("--check", None) => saw_check = true,
+            ("--all" | "-q" | "--quiet" | "-v" | "--verbose", None)
+            | ("--package" | "--manifest-path", Some(_)) => {}
+            ("-p" | "--package" | "--manifest-path", None) => {
+                words.next();
+            }
+            // `-p` takes several packages.
+            _ if !word.starts_with('-') => {}
+            _ => return false,
+        }
+    }
+    rustfmt_checks(words, saw_check)
+}
+
+/// `cargo deny check` can refresh `Cargo.lock` and Cargo's own caches, which
+/// adds no project file. `--graph` deletes and recreates a folder.
+fn cargo_deny_checks<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    while let Some(word) = words.next() {
+        match split_long(word) {
+            ("check", None) => {
+                return !words.any(|word| {
+                    word.starts_with("--graph")
+                        || word.starts_with('-') && !word.starts_with("--") && word.contains('g')
+                });
+            }
+            (
+                "-L" | "--log-level" | "-f" | "--format" | "-c" | "--color" | "--manifest-path"
+                | "--metadata-path" | "--config" | "--exclude" | "-t" | "--target" | "--features",
+                None,
+            ) => {
+                words.next();
+            }
+            _ if word.starts_with("--") => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether `file` only identifies files. `-C` compiles a magic file, and `-z`
+/// and `-Z` can start decompression programs.
+pub(super) fn file(arguments: &[String]) -> bool {
+    !arguments
+        .iter()
+        .take_while(|word| *word != "--")
+        .any(|word| {
+            word.strip_prefix("--").map_or_else(
+                || word.starts_with('-') && word.contains(['C', 'z', 'Z']),
+                |long| long.starts_with("co") || long.starts_with('u'),
+            )
+        })
+}
+
+/// Whether `hub` only validates configuration or prints a command's help.
+pub(super) fn hub(executable: &str, arguments: &[String]) -> bool {
+    if !super::installed_tool(executable, "hub", ".local/bin/hub") {
+        return false;
+    }
+    let words: Vec<_> = arguments.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["config", "check", ..] => true,
+        // After an option, `--help` can be that option's value or belong to a
+        // command that Hub runs.
+        [command @ .., "--help" | "-h"] => !command.iter().any(|word| word.starts_with('-')),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{date, hostname, ps, rustfmt};
+    use super::{cargo, date, file, hostname, hub, ps, rustfmt};
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
@@ -403,5 +496,98 @@ mod tests {
             assert!(!rustfmt("rustfmt", &args(rejected)), "{rejected:?}");
         }
         assert!(!rustfmt("./rustfmt", &args(&["--check", "src/main.rs"])));
+    }
+
+    #[test]
+    fn cargo_accepts_format_and_dependency_checks_only() {
+        for allowed in [
+            &["fmt", "--check"][..],
+            &["fmt", "--all", "--check"],
+            &["fmt", "-p", "acme", "acme-core", "--check", "-q"],
+            &["fmt", "--manifest-path=acme/Cargo.toml", "--check"],
+            &["fmt", "--all", "--", "--check"],
+            &["fmt", "--check", "--", "--config", "skip_children=true"],
+            &["deny", "check"],
+            &["deny", "check", "advisories", "bans"],
+            &["deny", "--manifest-path", "acme/Cargo.toml", "check", "-s"],
+            &[
+                "deny",
+                "--all-features",
+                "--format=json",
+                "check",
+                "--hide-inclusion-graph",
+            ],
+        ] {
+            assert!(cargo("cargo", &args(allowed)), "{allowed:?}");
+        }
+        for rejected in [
+            &[][..],
+            &["build"],
+            &["check"],
+            &["test"],
+            &["+nightly", "fmt", "--check"],
+            &["fmt"],
+            &["fmt", "--all"],
+            &["fmt", "-p", "--check"],
+            &["fmt", "--check", "--", "--emit", "files"],
+            &["fmt", "--check", "--", "--config", "emit_mode=files"],
+            &["fmt", "--check", "--unknown"],
+            &["deny"],
+            &["deny", "fetch"],
+            &["deny", "init"],
+            &["deny", "--config", "check", "init"],
+            &["deny", "check", "-g", "out"],
+            &["deny", "check", "-sgout"],
+            &["deny", "check", "--graph=out"],
+        ] {
+            assert!(!cargo("cargo", &args(rejected)), "{rejected:?}");
+        }
+        assert!(!cargo("./cargo", &args(&["fmt", "--check"])));
+    }
+
+    #[test]
+    fn file_rejects_compiling_and_decompressing() {
+        for allowed in [
+            &["README.md"][..],
+            &["-b", "--mime-type", "a.png"],
+            &["-bI", "a.png"],
+            &["--", "-C"],
+        ] {
+            assert!(file(&args(allowed)), "{allowed:?}");
+        }
+        for rejected in [
+            &["-C", "-m", "magic"][..],
+            &["-bC", "-m", "magic"],
+            &["--compile", "-m", "magic"],
+            &["--comp", "-m", "magic"],
+            &["-z", "a.gz"],
+            &["a.gz", "-bZ"],
+            &["--uncompress", "a.gz"],
+            &["--uncompress-noreport", "a.gz"],
+        ] {
+            assert!(!file(&args(rejected)), "{rejected:?}");
+        }
+    }
+
+    #[test]
+    fn hub_accepts_configuration_checks_and_help_only() {
+        for allowed in [
+            &["config", "check"][..],
+            &["config", "check", "--lenient", "--json"],
+            &["mcp", "serve", "--help"],
+            &["workspace", "create", "-h"],
+        ] {
+            assert!(hub("hub", &args(allowed)), "{allowed:?}");
+        }
+        for rejected in [
+            &[][..],
+            &["config", "plan"],
+            &["setup"],
+            &["mcp", "serve"],
+            &["process", "exec", "--", "acme", "--help"],
+        ] {
+            assert!(!hub("hub", &args(rejected)), "{rejected:?}");
+        }
+        assert!(!hub("./hub", &args(&["config", "check"])));
     }
 }

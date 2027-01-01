@@ -1191,9 +1191,20 @@ starts. A rule that checks files, like the `project-tools` example above, works
 as a stage when Shield knows that every other stage only reads, as in
 `node tools/check.mjs | head -50`. Read-only, print-only and check-only commands
 such as `date` (without setting the clock), `uptime`, `sleep`, `whoami`, `id`,
-`hostname` (without setting it), `uname`, `[` / `test`, metadata-only `ps`,
-`rustfmt --check`, `git grep` and read-only `gate` commands also preserve file
-evidence for later commands. A literal output redirection to a file provably
+`hostname` (without setting it), `uname`, `[` / `test`, metadata-only `ps`, `du`,
+`which`, `rustfmt --check`, `git grep`, `git branch` listings, read-only `gate`
+commands and `NAME --version` or `NAME --help` also preserve file evidence for
+later commands. So do these commands in the forms that can't change files:
+
+| Command | Preserves file evidence | Counts as a possible change |
+| --- | --- | --- |
+| `awk` | A program given as an argument that only filters and prints | `system`, pipes, output files, `@` and program files (`-f`) |
+| `file` | Identifying files | `-C`, `-z` and `-Z` |
+| `sqlite3` | `-readonly` with queries as arguments, such as `sqlite3 -readonly acme.db "SELECT 1"` | Anything without `-readonly`, other statements, calls to `writefile`, `edit` or `load_extension`, dot-commands, `-cmd`, `-init` and SQL on standard input |
+| `cargo` | `cargo fmt --check` and `cargo deny check` | `cargo deny check --graph` and other Cargo commands |
+| `hub` | `hub config check` and a command's `--help` | Other Hub commands |
+
+A literal output redirection to a file provably
 disjoint from a command's checked existing input files preserves `argument_paths`
 file checks for non-interpreter commands (for example `rustfmt --check
 src/main.rs > target/format.log`); script interpreters keep requiring review
