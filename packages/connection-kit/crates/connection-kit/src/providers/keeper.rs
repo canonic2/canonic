@@ -1,7 +1,7 @@
 //! Reads one string field from a Keeper Secrets Manager record.
 
+use super::Result;
 use super::{Resolver, Settings, cli, error, keychain, string};
-use crate::workspaces::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, time::Instant};
@@ -21,7 +21,7 @@ impl Settings for Keeper {
 }
 
 impl Resolver for Keeper {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         if self.record_uid.len() != 22
             || !self
                 .record_uid
@@ -36,7 +36,7 @@ impl Resolver for Keeper {
                 "Keeper requires a record UID and a field type or label",
             ));
         }
-        let config = keychain::token(&self.config_entry)?;
+        let config = keychain::token(host, &self.config_entry)?;
         let data = cli::json(
             &self.executable,
             &[
@@ -86,8 +86,11 @@ fn field(data: &Value, uid: &str, selected: &str) -> Result<String> {
 #[test]
 fn keeper_requires_a_unique_scalar_field_in_the_exact_record() {
     let mut data = serde_json::json!({"uid":"fixture","fields":[{"type":"password","value":["value"]}],"custom":[{"type":"text","label":"API Key","value":["key"]}]});
-    assert_eq!(field(&data, "fixture", "password").unwrap(), "value");
-    assert_eq!(field(&data, "fixture", "API Key").unwrap(), "key");
+    assert_eq!(
+        field(&data, "fixture", "password").expect("fixture"),
+        "value"
+    );
+    assert_eq!(field(&data, "fixture", "API Key").expect("fixture"), "key");
     assert!(field(&data, "different", "password").is_err());
     data["custom"][0]["label"] = serde_json::json!("password");
     assert!(field(&data, "fixture", "password").is_err());

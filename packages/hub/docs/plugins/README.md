@@ -15,6 +15,9 @@ Start with the guide for the tool or provider your project uses.
 | Bitwarden Secrets Manager, Infisical, Keeper Secrets Manager and CyberArk Conjur | [Secret provider grants](../process-secrets.md#set-up-a-provider-grant) |
 
 `hub plugin list` lists compiled adapters and inspects workflow project markers.
+The [additional readers](../process-secrets.md#set-up-a-provider-grant)
+include password manager CLIs, OpenBao, Akeyless, Pulumi ESC and SOPS.
+
 `hub plugin show 1password` shows the provider's capabilities. A provider marked
 `available` is included in this build. Inspection makes no credential lookups or
 provider requests. Select a provider in a private host grant under

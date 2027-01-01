@@ -1,10 +1,10 @@
 //! Resolves one Conjur variable with its API key.
 
+use super::Result;
 use super::{
     Resolver, Settings, VALUE_LIMIT, agent, append_path, error, id, keychain, origin,
     path_segments, response_bytes, secret_text,
 };
-use crate::workspaces::Result;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use url::Url;
@@ -27,9 +27,9 @@ impl Settings for Conjur {
 }
 
 impl Resolver for Conjur {
-    fn resolve(&self, deadline: Instant) -> Result<String> {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
         let (login, secret) = self.urls()?;
-        let key = keychain::token(&self.api_key_entry)?;
+        let key = keychain::token(host, &self.api_key_entry)?;
         let encoded = response_bytes(
             agent(deadline)?
                 .post(login.as_str())
@@ -102,7 +102,7 @@ fn conjur_encodes_the_full_login_and_variable_as_single_path_segments() {
         variable: "billing/dev/TOKEN".into(),
         api_key_entry: "fixture".into(),
     };
-    let (login, variable) = provider.urls().unwrap();
+    let (login, variable) = provider.urls().expect("fixture");
     assert_eq!(
         login.path(),
         "/api/authn/fixture/host%2Fbilling%2Fcontroller/authenticate"
@@ -112,7 +112,7 @@ fn conjur_encodes_the_full_login_and_variable_as_single_path_segments() {
         "/api/secrets/fixture/variable/billing%2Fdev%2FTOKEN"
     );
     assert_eq!(
-        token_header(b"YWJj\n").unwrap().as_str(),
+        token_header(b"YWJj\n").expect("fixture").as_str(),
         "Token token=\"YWJj\""
     );
     assert!(token_header(b"token\"\nfield").is_err());

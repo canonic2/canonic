@@ -8,6 +8,51 @@ struct WorkerPages<'a> {
     id: Uuid,
 }
 impl Pages for WorkerPages<'_> {
+    fn main_document(
+        &mut self,
+        page: Reference,
+        deadline: Instant,
+    ) -> authentication::DocumentRead<'_> {
+        Box::pin(async move {
+            let worker = &mut *self.worker;
+            let route = worker
+                .index
+                .route(page, Some(Kind::Page))
+                .map_err(resource_error)?;
+            let tree = worker
+                .call_read(
+                    self.id,
+                    Some(&route.session_id),
+                    "Page.getFrameTree",
+                    json!({}),
+                    deadline,
+                )
+                .await?;
+            let committed = &tree["frameTree"]["frame"];
+            let frame = worker
+                .index
+                .page_frame(page, None)
+                .map_err(resource_error)?;
+            let native = worker
+                .index
+                .native(frame, Kind::Frame)
+                .map_err(resource_error)?;
+            let loader = worker
+                .index
+                .loader(frame)
+                .map_err(resource_error)?
+                .ok_or("DOCUMENT_UNAVAILABLE")?;
+            if committed["id"] != native || committed["loaderId"] != loader || loader.is_empty() {
+                return Err("DOCUMENT_CHANGED".into());
+            }
+            let origin = committed["url"]
+                .as_str()
+                .and_then(authentication::committed_origin)
+                .filter(|origin| committed["securityOrigin"].as_str() == Some(origin.as_str()))
+                .ok_or("DOCUMENT_UNAVAILABLE")?;
+            Ok((origin, frame))
+        })
+    }
     fn run(
         &mut self,
         request: Request,

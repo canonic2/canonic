@@ -213,6 +213,7 @@ impl Backend for Browser {
 }
 
 mod config;
+pub mod sign_in;
 pub use config::configure_drivers;
 pub(crate) use config::data_root;
 mod device;

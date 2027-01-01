@@ -5,6 +5,10 @@
 //! the trusted transport receives the credential.
 
 mod account;
+#[cfg(feature = "providers")]
+pub mod credentials;
+#[cfg(feature = "providers")]
+pub mod providers;
 mod request;
 
 pub use account::{Access, Account, Authentication, Connections, Error, Method, Operation};

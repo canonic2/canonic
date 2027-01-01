@@ -12,6 +12,11 @@
    is responsible for consent, account selection, expiry, persistence of
    non-secret metadata and coordination between processes.
 
+## Use existing credentials
+
+See [Named credentials](credentials.md) for password managers, encrypted
+files, infrastructure secrets, revocable access and sign-in.
+
 ## Choose a store
 
 The default `native` feature provides `store::system("acme-orders")`. Choose

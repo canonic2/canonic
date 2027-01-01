@@ -8,6 +8,18 @@ struct HostPages<'a> {
     operation: Uuid,
 }
 impl Pages for HostPages<'_> {
+    fn main_document(
+        &mut self,
+        page: Reference,
+        deadline: Instant,
+    ) -> authentication::DocumentRead<'_> {
+        Box::pin(async move {
+            let frame = self.host.page_scope(page, None, deadline).await?.reference;
+            let state = self.host.state.lock().expect("Browser owner");
+            let origin = state.document_origin(frame).ok_or("DOCUMENT_UNAVAILABLE")?;
+            Ok((origin.to_owned(), frame))
+        })
+    }
     fn run(
         &mut self,
         request: Request,

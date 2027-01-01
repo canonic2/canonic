@@ -4,7 +4,9 @@ Give each run a short list of accounts and operations it can use. The caller
 supplies a local name such as `orders`. Your application chooses the
 destination, stores the credentials and decides who may use the account.
 `canonic-connection-kit` supplies scoped HTTP and MCP requests, OAuth
-exchanges and adapters for native credential stores.
+exchanges and adapters for native credential stores. Enable `providers`
+to [bind named credentials](docs/credentials.md) from password managers,
+cloud services and encrypted files and grant time-limited access.
 
 ## Add the library
 

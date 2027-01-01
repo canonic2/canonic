@@ -197,6 +197,17 @@ fn detection_and_dry_run_enable_create_no_local_state() {
     assert_eq!(speckit["roots"][0]["detection"]["detected"], false);
     for id in [
         "1password",
+        "1password-cli",
+        "akeyless",
+        "bitwarden",
+        "dashlane",
+        "keepass",
+        "lastpass",
+        "nordpass",
+        "openbao",
+        "proton-pass",
+        "pulumi-esc",
+        "sops",
         "aws-secrets-manager",
         "azure-key-vault",
         "bitwarden-secrets-manager",

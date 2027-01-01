@@ -6,7 +6,7 @@ use super::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 mod frame_owners;
@@ -183,6 +183,7 @@ pub struct State {
     pub process_exit: Option<ProcessExit>,
     pub identity: Option<Value>,
     pub context_options: BTreeMap<Reference, ContextOptions>,
+    document_origins: HashMap<ObjectRef, String>,
     /// Contexts whose virtual WebAuthn authenticator is installed; the driver
     /// does not report it.
     pub authenticators: BTreeSet<Reference>,
@@ -221,6 +222,7 @@ impl State {
             process_exit: None,
             identity: None,
             context_options: BTreeMap::new(),
+            document_origins: HashMap::new(),
             authenticators: BTreeSet::new(),
         }
     }
@@ -373,6 +375,11 @@ impl State {
             );
             let removed = self.resources.remove(&reference.id);
             self.context_options.remove(&reference);
+            if let Some(resource) = &removed
+                && resource.kind == Kind::Frame
+            {
+                self.document_origins.remove(&resource.wire);
+            }
             self.authenticators.remove(&reference);
             self.closing.remove(&reference);
             if self.selected_context == Some(reference) {
@@ -403,7 +410,29 @@ impl State {
     pub fn worker_disposed(&mut self, wire: &ObjectRef) {
         self.closed_workers.remove(wire);
     }
+    /// Protocol events can arrive before the page is indexed. Record only
+    /// the current origin for a live wire object, never its URL or path.
+    pub fn record_origin(&mut self, wire: &ObjectRef, url: Option<&str>) {
+        self.document_origins.remove(wire);
+        if let Some(origin) = url.and_then(super::authentication::committed_origin)
+            && self.document_origins.len() < MAX_RESOURCES
+        {
+            self.document_origins.insert(wire.clone(), origin);
+        }
+    }
+    pub fn committed_navigation(&mut self, wire: &ObjectRef, url: Option<&str>) {
+        self.navigate(wire);
+        self.record_origin(wire, url);
+    }
+    #[must_use]
+    pub fn document_origin(&self, frame: Reference) -> Option<&str> {
+        let resource = self.resource(frame, Some(Kind::Frame)).ok()?;
+        self.document_origins
+            .get(&resource.wire)
+            .map(String::as_str)
+    }
     pub fn navigate(&mut self, wire: &ObjectRef) {
+        self.document_origins.remove(wire);
         if let Some(frame) = self.by_wire(wire) {
             let children: Vec<_> = self
                 .resources
@@ -673,7 +702,12 @@ mod tests {
             )
             .unwrap();
         let wire = objects.create(&root, "frame", "Frame").unwrap();
+        state.record_origin(&wire, Some("https://popup.example.com/login"));
         let frame = state.issue(Kind::Frame, wire.clone(), Some(page)).unwrap();
+        assert_eq!(
+            state.document_origin(frame),
+            Some("https://popup.example.com")
+        );
         let handle = state
             .issue(
                 Kind::Handle,
@@ -683,7 +717,19 @@ mod tests {
             .unwrap();
         state.selected_context = Some(context);
         state.selected_page = Some(page);
-        state.navigate(&wire);
+        state.committed_navigation(&wire, Some("https://app.example.com/private"));
+        let committed = state.by_wire(&wire).unwrap().reference;
+        assert_eq!(
+            state.document_origin(committed),
+            Some("https://app.example.com")
+        );
+        assert_eq!(state.document_origin(frame), None);
+        state.committed_navigation(&wire, Some("about:blank"));
+        assert_eq!(state.document_origin(committed), None);
+        assert_eq!(
+            state.document_origin(state.by_wire(&wire).unwrap().reference),
+            None
+        );
         assert!(state.resource(frame, None).is_err());
         assert!(state.resource(handle, None).is_err());
         assert!(state.resource(page, Some(Kind::Page)).is_ok());

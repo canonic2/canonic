@@ -113,6 +113,15 @@ impl Host {
     )]
     async fn event(self: &Arc<Self>, event: Event, ordinal: u64) -> Result<(), Error> {
         match event {
+            Event::Created { object, kind } if kind == "Frame" => {
+                // Initial popup navigation can precede the context's page event.
+                let init = self.connection()?.initializer(&object).await?;
+                let url = init.as_ref().and_then(|init| init["url"].as_str());
+                self.state
+                    .lock()
+                    .expect("Browser owner")
+                    .record_origin(&object, url);
+            }
             Event::Disposed { object, .. } => {
                 self.diagnostics
                     .lock()
@@ -120,6 +129,7 @@ impl Host {
                     .forget_object(&object);
                 let mut state = self.state.lock().expect("Browser owner");
                 state.worker_disposed(&object);
+                state.record_origin(&object, None);
                 if let Some(resource) = state.by_wire(&object) {
                     if resource.kind == Kind::Context {
                         self.request_inputs
@@ -181,9 +191,15 @@ impl Host {
                 ) {
                     return Ok(());
                 }
-                let resource = self.state.lock().expect("Browser owner").by_wire(&object);
-                let Some(resource) = resource else {
-                    return Ok(());
+                let resource = {
+                    let mut state = self.state.lock().expect("Browser owner");
+                    let Some(resource) = state.by_wire(&object) else {
+                        if method == "navigated" && params.get("newDocument").is_some() {
+                            state.record_origin(&object, params["url"].as_str());
+                        }
+                        return Ok(());
+                    };
+                    resource
                 };
                 if resource.kind == Kind::Context
                     && matches!(
@@ -362,7 +378,11 @@ impl Host {
                                 .expect("Browser previews")
                                 .document_changed(page, ordinal);
                         }
-                        self.retire_document_handles(&object, resource.reference);
+                        self.retire_document_handles(
+                            &object,
+                            resource.reference,
+                            params["url"].as_str(),
+                        );
                     }
                     (Kind::Page, "viewportSizeChanged") => self
                         .inputs
@@ -427,7 +447,12 @@ impl Host {
         }
         Ok(())
     }
-    fn retire_document_handles(self: &Arc<Self>, object: &ObjectRef, frame: Reference) {
+    fn retire_document_handles(
+        self: &Arc<Self>,
+        object: &ObjectRef,
+        frame: Reference,
+        url: Option<&str>,
+    ) {
         let handles = {
             let mut state = self.state.lock().expect("Browser owner");
             let handles = state
@@ -438,7 +463,7 @@ impl Host {
             // Worker channels own their handles and close/dispose witnesses.
             // A frame document change cannot identify a worker's creator and
             // must not rotate or dispose an independently live worker scope.
-            state.navigate(object);
+            state.committed_navigation(object, url);
             handles
         };
         let host = self.clone();

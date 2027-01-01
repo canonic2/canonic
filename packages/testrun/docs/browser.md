@@ -4304,6 +4304,24 @@ with the identity text when signed in. `SIGN_IN_STATE_UNDETERMINED` means the
 page could not be observed before the deadline, for example on a busy host;
 call `auth_status` again.
 
+### Private sign-in from Rust
+
+A trusted host can use `testrun::drivers::sign_in::open` with a
+`Login`, engine, private directory and timeout. Initialize drivers first
+and keep the Connection Kit broker alive. Supply a host-approved journey,
+URL and principal with a sign-in grant for that exact origin. Use a
+dedicated test account. The host supplies provider resources. No personal
+credential lookup is enabled in suites or agent tools.
+
+The Rust path opens a fresh headless browser. Its single-use callback runs
+after origin, document, sign-in screen and capture checks. It closes the
+login page and returns a blank page named `app` in the same context. Navigate
+to the trusted application there. The application must retain the session
+across pages. A popup or uncertain disposal aborts the handoff. Close the
+session when finished. Protect browser state, cookies and diagnostic access
+and isolate the controller from agent shells. The application itself can
+read entered values.
+
 ## Upload and download files
 
 Register synthetic, blank-template or cleared seed bytes before attaching them.
