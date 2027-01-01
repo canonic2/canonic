@@ -252,13 +252,14 @@ for agents:
 Git merges, rebases, branch switches and other commands that change the working
 tree check the same protected files. A change to one of them needs review, and a
 session grant does not override that check. Some results can't be known in
-advance, such as those of `git pull` or `git rebase -i`. In explicit access
-policy your rules decide those commands. In legacy policy they need review, even
-when a rule allows them, so a new rule doesn't remove the prompt. To update a
-branch without it, run `git fetch` on its own. When it finishes, run
-`git merge --ff-only` or `git rebase` as a separate command. Shield can then
-check the fetched commits, and this check asks only when they change one of its
-files.
+advance, such as those of `git pull`, `git rebase -i`, or a tree-moving Git
+command chained after a mutating command like `git fetch && git merge --ff-only`.
+In explicit access policy your rules decide routine pulls and unchanged tree
+moves. In legacy policy they need review, even when a rule allows them, so a
+new rule doesn't remove the prompt. To update a branch without it, run
+`git fetch` on its own. When it finishes, run `git merge --ff-only` or
+`git rebase` as a separate command. Shield can then check the fetched commits,
+and this check asks only when they change one of its files.
 
 Shield ignores a `protection` key in `config.yml` or `config.local.yml`.
 `status` reports it until you remove it.

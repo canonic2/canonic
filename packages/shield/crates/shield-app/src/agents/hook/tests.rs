@@ -7471,18 +7471,26 @@ fn an_allowed_pull_leads_to_its_checkable_form_instead_of_a_policy_change() {
     let root = settings_fixture("git");
     let root = root.path();
     let source = "git pull --rebase";
-    for agent in ["claude", "codex"] {
-        let value = call(root, agent, source);
-        assert_eq!(
-            decision(&value),
-            if agent == "claude" { "ask" } else { "deny" },
-            "{value}"
-        );
-        let output = &value["hookSpecificOutput"];
-        let context = output["additionalContext"].as_str().unwrap();
-        assert!(context.contains("run `git fetch` on its own"), "{value}");
-        let user = output["permissionDecisionReason"].as_str().unwrap();
-        assert!(!user.contains("git fetch"), "{value}");
+    for (command, expected_hint) in [
+        (source, "run `git fetch` on its own"),
+        (
+            "git fetch && git merge --ff-only",
+            "Run `git fetch` on its own",
+        ),
+    ] {
+        for agent in ["claude", "codex"] {
+            let value = call(root, agent, command);
+            assert_eq!(
+                decision(&value),
+                if agent == "claude" { "ask" } else { "deny" },
+                "{command}: {value}"
+            );
+            let output = &value["hookSpecificOutput"];
+            let context = output["additionalContext"].as_str().unwrap();
+            assert!(context.contains(expected_hint), "{command}: {value}");
+            let user = output["permissionDecisionReason"].as_str().unwrap();
+            assert!(!user.contains("git fetch"), "{command}: {value}");
+        }
     }
     call(root, "claude", source);
     let post = json!({"hook_event_name":"PostToolUse","tool_name":"Bash",

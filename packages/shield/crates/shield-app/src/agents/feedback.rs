@@ -360,17 +360,29 @@ pub(super) fn approval_note(
 }
 
 const COMPLETED_ASK: &str = "Shield: this Ask call completed through the host; that alone does not prove individual approval.";
-/// The form of a `git pull` that Shield can check, after a space. The commits a
-/// pull brings are not in the repository when Shield checks it. The fetch has
-/// to finish first: Shield checks every command of one request before any runs.
+/// The form of a `git pull` or chained fetch-and-move that Shield can check,
+/// after a space. The commits a pull or earlier fetch brings are not in the
+/// repository when Shield checks it. The fetch has to finish first: Shield
+/// checks every command of one request before any runs.
 fn fetch_first(operation: &Value) -> &'static str {
-    let pulls = operation["source"].as_str().is_some_and(|source| {
-        source
-            .split(|c: char| c.is_whitespace() || ";&|()".contains(c))
-            .any(|word| word == "pull")
-    });
-    if pulls {
+    let Some(source) = operation["source"].as_str() else {
+        return "";
+    };
+    let mut saw_pull = false;
+    let mut saw_fetch = false;
+    let mut saw_move = false;
+    for word in source.split(|c: char| c.is_whitespace() || ";&|()".contains(c)) {
+        match word {
+            "pull" => saw_pull = true,
+            "fetch" => saw_fetch = true,
+            "merge" | "rebase" | "reset" | "switch" | "checkout" => saw_move = true,
+            _ => {}
+        }
+    }
+    if saw_pull {
         " Instead of a pull, run `git fetch` on its own. When it finishes, run `git merge --ff-only` or `git rebase` as a separate command: Shield can then check the fetched commits, and this check passes unless they change its files."
+    } else if saw_fetch && saw_move {
+        " Run `git fetch` on its own, then run the other Git command separately: Shield checks every command of one request before any runs, so separating them lets it check the fetched commits."
     } else {
         ""
     }

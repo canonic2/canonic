@@ -29,6 +29,12 @@ pub(super) enum Query {
         revisions: Vec<String>,
         paths: Vec<PathBuf>,
     },
+    /// Under explicit access after a prior mutation, a lone existing file is
+    /// path-only unless it also names a current tree-ish revision.
+    DiffIfRevision {
+        revision: String,
+        paths: Vec<PathBuf>,
+    },
     /// A stash records the index as its second parent, even for a scoped push.
     Staged { paths: Vec<PathBuf> },
     /// Untracked files under `paths` that no ignore rule keeps.
@@ -65,6 +71,7 @@ impl Query {
     pub(super) fn path(&self) -> Option<&PathBuf> {
         match self {
             Self::Diff { paths, .. }
+            | Self::DiffIfRevision { paths, .. }
             | Self::Staged { paths }
             | Self::Untracked { paths }
             | Self::Stash { paths, .. }
@@ -172,9 +179,20 @@ fn checkout(target: &Target, rest: &[&str]) -> Plan {
         [] if widens(rest, &["-f", "--force"], VALUED) => against(target, "HEAD"),
         [] => Plan::Leaves,
         // Git reads a lone existing path as a path, and refuses a word that
-        // is both.
+        // is both. After an earlier mutation that could remove the file,
+        // legacy asks unconditionally and explicit access checks whether the
+        // word also resolves to a current revision.
         [word] if separator.is_none() && !creates && target.base.join(word).exists() => {
-            Plan::Leaves
+            if target.reach.filesystem_known {
+                Plan::Leaves
+            } else if target.reach.guard.explicit_access() {
+                Plan::Queries(vec![Query::DiffIfRevision {
+                    revision: (*word).to_owned(),
+                    paths: target.tracked_paths(),
+                }])
+            } else {
+                against(target, word)
+            }
         }
         [revision] => against(target, revision),
         // Without `--`, a revision followed by paths.

@@ -254,114 +254,132 @@ impl Analysis<'_> {
         depth: usize,
     ) -> Result<Decision, Error> {
         if matches!(operator, "|" | "|&") {
-            // The sides run at the same time, so a change by one makes what the
-            // other observes uncertain. Visiting each side applies its own
-            // changes, as it does outside a pipeline.
-            let left_changes = may_change_files(left, state);
-            let right_changes = may_change_files(right, state);
-            let left_stage = left_changes
-                .then(|| super::state::changing_stage(left))
-                .flatten();
-            let right_stage = right_changes
-                .then(|| super::state::changing_stage(right))
-                .flatten();
-            let mut lhs = state.clone();
-            if right_changes {
-                lhs.sibling_mutation(right_stage);
-            }
-            let mut rhs = state.clone();
-            if left_changes {
-                rhs.sibling_mutation(left_stage);
-            }
-            // Only a simple command directly after the pipe is known
-            // to read it; groups and subshells are not modeled.
-            let start = self.operations.len();
-            let a = self.isolated(left, &mut lhs, depth + 1)?;
-            rhs.stdin = if matches!(right, Node::Command { .. }) {
-                if self.verified_git_fast_export(operator, left, start, a, &lhs) {
-                    crate::location::StdinSource::GitFastExport
-                } else {
-                    crate::location::StdinSource::Pipe
-                }
-            } else {
-                crate::location::StdinSource::Unverified
-            };
-            rhs.stdin_download = self.downloaded(operator, left, start);
-            let b = self.isolated(right, &mut rhs, depth + 1)?;
-            rhs.stdin_download = state.stdin_download;
-            self.discard_saved_output(right, start);
-            if rhs.stopped && self.dialect == Dialect::Bash {
-                state.variables.clear();
-                state.environment_unknown = true;
-            }
-            // Bash lastpipe may propagate the last command's state. The
-            // filesystem uncertainty carries over even if that command stopped.
-            let changes = left_changes
-                || right_changes
-                || lhs.filesystem_unknown && !state.filesystem_unknown;
-            // Once the pipeline finishes, concurrent stage causes become
-            // earlier-command causes for commands that follow. Record any
-            // named pipeline blocker before joining `rhs`, whose sibling
-            // mutation may be `Unknown` for compound left stages.
-            lhs.file_change_cause = lhs
-                .file_change_cause
-                .map(crate::location::FileChangeCause::finished);
-            lhs.links_cause = lhs
-                .links_cause
-                .map(crate::location::FileChangeCause::finished);
-            rhs.file_change_cause = rhs
-                .file_change_cause
-                .map(crate::location::FileChangeCause::finished);
-            rhs.links_cause = rhs
-                .links_cause
-                .map(crate::location::FileChangeCause::finished);
-            if changes {
-                let blocker = left_stage
-                    .or(right_stage)
-                    .or_else(|| {
-                        lhs.file_change_cause
-                            .as_ref()
-                            .and_then(crate::location::FileChangeCause::program)
-                    })
-                    .or_else(|| {
-                        rhs.file_change_cause
-                            .as_ref()
-                            .and_then(crate::location::FileChangeCause::program)
-                    })
-                    .map(str::to_owned);
-                state.filesystem_mutation_by(blocker.as_deref());
-            }
-            state.join(&rhs);
-            state.command_outcomes();
-            Ok(a.max(b))
-        } else {
-            let a = self.visit(left, state, depth + 1)?;
-            let success = operator == "&&";
-            let skipped = state.outcome(!success);
-            let mut branch = state.outcome(success);
-            if !success {
-                branch.expect_failed_cd();
-            }
-            let b = self.visit(right, &mut branch, depth + 1)?;
-            let mut combined = skipped.clone();
-            combined.join(&branch);
-            combined.cwd_success = if success {
-                branch.cwd_success.clone()
-            } else {
-                let mut directories = skipped.directories();
-                directories.join(&branch.outcome(true).directories());
-                Some(directories)
-            };
-            combined.cwd_failure = if success {
-                let mut directories = skipped.directories();
-                directories.join(&branch.outcome(false).directories());
-                Some(directories)
-            } else {
-                branch.cwd_failure.clone()
-            };
-            *state = combined;
-            Ok(a.max(b))
+            return self.pipeline(operator, left, right, state, depth);
         }
+        let a = self.visit(left, state, depth + 1)?;
+        let success = operator == "&&";
+        let skipped = state.outcome(!success);
+        let mut branch = state.outcome(success);
+        if !success {
+            branch.expect_failed_cd();
+        }
+        let b = self.visit(right, &mut branch, depth + 1)?;
+        let mut combined = skipped.clone();
+        combined.join(&branch);
+        combined.cwd_success = if success {
+            branch.cwd_success.clone()
+        } else {
+            let mut directories = skipped.directories();
+            directories.join(&branch.outcome(true).directories());
+            Some(directories)
+        };
+        combined.cwd_failure = if success {
+            let mut directories = skipped.directories();
+            directories.join(&branch.outcome(false).directories());
+            Some(directories)
+        } else {
+            branch.cwd_failure.clone()
+        };
+        *state = combined;
+        Ok(a.max(b))
+    }
+
+    fn pipeline(
+        &mut self,
+        operator: &str,
+        left: &Node,
+        right: &Node,
+        state: &mut State,
+        depth: usize,
+    ) -> Result<Decision, Error> {
+        // The sides run at the same time, so a change by one makes what the
+        // other observes uncertain. Visiting each side applies its own
+        // changes, as it does outside a pipeline.
+        let left_changes = may_change_files(left, state);
+        let right_changes = may_change_files(right, state);
+        let left_env_program = super::state::may_run_env_program(left, state);
+        let right_env_program = super::state::may_run_env_program(right, state);
+        let left_stage = left_changes
+            .then(|| super::state::changing_stage(left))
+            .flatten();
+        let right_stage = right_changes
+            .then(|| super::state::changing_stage(right))
+            .flatten();
+        let mut lhs = state.clone();
+        if right_changes {
+            lhs.sibling_mutation(right_stage);
+        }
+        if right_env_program {
+            lhs.env_program_ran = true;
+        }
+        let mut rhs = state.clone();
+        if left_changes {
+            rhs.sibling_mutation(left_stage);
+        }
+        if left_env_program {
+            rhs.env_program_ran = true;
+        }
+        // Only a simple command directly after the pipe is known
+        // to read it; groups and subshells are not modeled.
+        let start = self.operations.len();
+        let a = self.isolated(left, &mut lhs, depth + 1)?;
+        rhs.stdin = if matches!(right, Node::Command { .. }) {
+            if self.verified_git_fast_export(operator, left, start, a, &lhs) {
+                crate::location::StdinSource::GitFastExport
+            } else {
+                crate::location::StdinSource::Pipe
+            }
+        } else {
+            crate::location::StdinSource::Unverified
+        };
+        rhs.stdin_download = self.downloaded(operator, left, start);
+        let b = self.isolated(right, &mut rhs, depth + 1)?;
+        rhs.stdin_download = state.stdin_download;
+        self.discard_saved_output(right, start);
+        if rhs.stopped && self.dialect == Dialect::Bash {
+            state.variables.clear();
+            state.environment_unknown = true;
+        }
+        // Bash lastpipe may propagate the last command's state. The
+        // filesystem uncertainty carries over even if that command stopped.
+        let changes =
+            left_changes || right_changes || lhs.filesystem_unknown && !state.filesystem_unknown;
+        // Once the pipeline finishes, concurrent stage causes become
+        // earlier-command causes for commands that follow. Record any
+        // named pipeline blocker before joining `rhs`, whose sibling
+        // mutation may be `Unknown` for compound left stages.
+        lhs.file_change_cause = lhs
+            .file_change_cause
+            .map(crate::location::FileChangeCause::finished);
+        lhs.links_cause = lhs
+            .links_cause
+            .map(crate::location::FileChangeCause::finished);
+        rhs.file_change_cause = rhs
+            .file_change_cause
+            .map(crate::location::FileChangeCause::finished);
+        rhs.links_cause = rhs
+            .links_cause
+            .map(crate::location::FileChangeCause::finished);
+        if changes {
+            let blocker = left_stage
+                .or(right_stage)
+                .or_else(|| {
+                    lhs.file_change_cause
+                        .as_ref()
+                        .and_then(crate::location::FileChangeCause::program)
+                })
+                .or_else(|| {
+                    rhs.file_change_cause
+                        .as_ref()
+                        .and_then(crate::location::FileChangeCause::program)
+                })
+                .map(str::to_owned);
+            state.filesystem_mutation_by(blocker.as_deref());
+        }
+        state.env_program_ran |= lhs.env_program_ran;
+        state.join(&rhs);
+        state.command_outcomes();
+        Ok(a.max(b))
     }
 
     fn background(
@@ -586,6 +604,7 @@ impl Analysis<'_> {
         depth: usize,
     ) -> Result<Decision, Error> {
         let mut decision = Decision::Allow;
+        let reach = self.binding_reach(variable, state);
         if variable == "PATH" && !values.is_empty() {
             // This binding changes which executable each literal name selects.
             // Keep inspecting the body, but do not treat the binding as inert.
@@ -597,12 +616,7 @@ impl Analysis<'_> {
                     variable: variable.into(),
                 },
             ))?;
-        } else if !values.is_empty()
-            && matches!(
-                self.binding_reach(variable, state),
-                bindings::Reach::Programs
-            )
-        {
+        } else if !values.is_empty() && matches!(reach, bindings::Reach::Programs) {
             // Like a plain assignment, a binding of an exported name reaches
             // every command launched in or after the loop, such as HOME
             // selecting a client's configuration file.
@@ -623,7 +637,7 @@ impl Analysis<'_> {
                 bindings::loop_value(variable, value, &mut isolated);
                 self.visit(body, &mut isolated, depth + 1)
             } else {
-                state.environment_unknown = true;
+                state.environment_unknown |= reach != bindings::Reach::Shell;
                 bindings::loop_value(variable, value, state);
                 self.visit(body, state, depth + 1)
             };

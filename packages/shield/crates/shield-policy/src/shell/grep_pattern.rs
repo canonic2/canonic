@@ -3,8 +3,8 @@
 //! can only be the text to search for, so policy decides the paths and options.
 use super::structure::{Span, Word};
 use super::{
-    Analysis, ArgumentRewrite, Coverage, Data, Decision, Error, Invocation, Operation, ReportFacts,
-    Request, State, expansion,
+    Analysis, ArgumentRewrite, Coverage, Data, Decision, Error, Invocation, Operation, Request,
+    State, expansion,
 };
 use crate::location::{UnknownPattern, grep_unknown_patterns};
 use std::path::Path;
@@ -49,15 +49,16 @@ impl Analysis<'_> {
                     evaluation: Box::new(evaluation),
                     detail: Box::new(Invocation::Bound {
                         evaluation_model: "unknown-search-pattern",
-                        context: ReportFacts::cwd(true)
-                            .environment(!state.environment_unknown)
-                            .arguments(false),
+                        context: self.state_facts(state).arguments(false),
                         rewrite: None,
                     }),
                 },
             )
             .at(span),
         )?;
+        if state.environment_unknown {
+            state.env_program_ran = true;
+        }
         state.command_outcomes();
         Ok(Some(decision))
     }

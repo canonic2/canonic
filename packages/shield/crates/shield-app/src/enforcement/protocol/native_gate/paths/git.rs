@@ -1,6 +1,9 @@
 //! Literal Git invocation parsing, named-path access, content reach and
 //! protected writes. Historical footprints include missing worktree paths.
-use super::{Access, Finding, Guard, Protection, absolute, classify, resolve_existing, strictest};
+use super::{
+    Access, Finding, Guard, OperationContext, Protection, absolute, classify, resolve_existing,
+    strictest,
+};
 mod restoration;
 mod writes;
 use std::cell::OnceCell;
@@ -472,14 +475,21 @@ pub(super) fn footprint(
     cwd_known: bool,
     guard: Guard<'_>,
 ) -> Finding {
-    inspected(arguments, root, cwd, cwd_known, guard).finding
+    inspected(
+        arguments,
+        root,
+        cwd,
+        OperationContext::cwd(cwd_known),
+        guard,
+    )
+    .finding
 }
 
 pub(super) fn inspected(
     arguments: &[&str],
     root: &Path,
     cwd: &Path,
-    cwd_known: bool,
+    context: OperationContext,
     guard: Guard<'_>,
 ) -> super::Inspection {
     if matches!(arguments, ["--version" | "-v" | "--help" | "-h"]) {
@@ -491,7 +501,7 @@ pub(super) fn inspected(
             [Reach::opaque(root, guard), writes::unknown(arguments)].into_iter(),
         ));
     };
-    let reach = invocation.reach(root, cwd, cwd_known, guard);
+    let reach = invocation.reach(root, cwd, context, guard);
     let mut result = writes::inspect(&invocation, &reach);
     result.finding = strictest([content_of(&invocation, &reach), result.finding].into_iter());
     result
@@ -508,7 +518,10 @@ fn content(
     let Some(invocation) = Invocation::parse(arguments) else {
         return Reach::opaque(root, guard);
     };
-    content_of(&invocation, &invocation.reach(root, cwd, cwd_known, guard))
+    content_of(
+        &invocation,
+        &invocation.reach(root, cwd, OperationContext::cwd(cwd_known), guard),
+    )
 }
 
 fn content_of(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Finding {
@@ -636,7 +649,8 @@ fn show_content(reach: &Reach<'_>, rest: &[&str], patch_or_filter: bool) -> Find
         .copied()
         .filter(|word| object_id(word))
         .collect();
-    let commits = ids.is_empty() || (reach.known && writes::all_commits(&reach.base, &ids));
+    let commits = ids.is_empty()
+        || (reach.known && reach.filesystem_known && writes::all_commits(&reach.base, &ids));
     if !commits
         || (reach.guard.denies_reads()
             && revisions
@@ -943,11 +957,12 @@ impl<'a> Invocation<'a> {
         &self,
         root: &'g Path,
         cwd: &Path,
-        cwd_known: bool,
+        context: OperationContext,
         guard: Guard<'g>,
     ) -> Reach<'g> {
         let base = self.base(cwd);
-        let (explicit_git_dir, explicit_worktree) = cwd_known
+        let (explicit_git_dir, explicit_worktree) = context
+            .cwd_known
             .then(|| self.explicit_worktree(root, &base))
             .flatten()
             .unzip();
@@ -955,7 +970,8 @@ impl<'a> Invocation<'a> {
             root,
             base,
             guard,
-            known: cwd_known && !self.elsewhere,
+            known: context.cwd_known && !self.elsewhere,
+            filesystem_known: context.filesystem_known,
             root_query: self.ordinary_with(explicit_worktree.is_some()),
             worktree: OnceCell::new(),
             explicit_git_dir,
@@ -1034,12 +1050,19 @@ enum Scope {
 }
 
 /// The read exclusions and relocated working files a Git footprint can reach.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one Git reach"
+)]
 struct Reach<'a> {
     root: &'a Path,
     base: PathBuf,
     guard: Guard<'a>,
     /// Whether `base` is where Git runs and finds its repository.
     known: bool,
+    /// Whether no earlier or concurrent operation in this request can mutate
+    /// files, refs or repository state before this command runs.
+    filesystem_known: bool,
     /// Whether the submitted globals permit literal top-pathspec narrowing.
     root_query: bool,
     worktree: OnceCell<Option<PathBuf>>,
@@ -1245,7 +1268,12 @@ impl Reach<'_> {
     }
 
     fn pathspecs<'a>(&self, rest: &[&'a str], pattern_first: bool) -> Vec<&'a str> {
-        pathspecs(rest, &self.base, pattern_first, self.guard.denies_reads())
+        pathspecs(
+            rest,
+            &self.base,
+            pattern_first,
+            self.guard.denies_reads() || !self.filesystem_known,
+        )
     }
 }
 
@@ -1706,14 +1734,19 @@ mod tests {
             project_reads: None,
             wildcards_expanded: false,
         };
-        let reach = invocation.reach(&root, &root, true, guard);
+        let reach = invocation.reach(&root, &root, OperationContext::KNOWN, guard);
         assert_eq!(reach.base, root);
         assert!(reach.known);
         assert!(!invocation.ordinary);
         let absolute = root.join("elsewhere");
         let arguments = ["-C", "src", "-C", absolute.to_str().unwrap(), "status"];
         let invocation = Invocation::parse(&arguments).unwrap();
-        assert_eq!(invocation.reach(&root, &root, true, guard).base, absolute);
+        assert_eq!(
+            invocation
+                .reach(&root, &root, OperationContext::KNOWN, guard)
+                .base,
+            absolute
+        );
     }
 
     #[test]
@@ -2259,5 +2292,90 @@ mod tests {
         assert!(!patch(&["--", "-p"]));
         assert!(!patch(&["--author", "--patch"]));
         assert!(!summary(&["--ignore-matching-lines", "--stat"]));
+    }
+
+    #[test]
+    fn prior_mutation_skips_git_read_narrowing_without_false_positives() {
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/app.txt"), "acme\n").unwrap();
+        std::fs::create_dir(root.join("agent-home")).unwrap();
+        std::fs::write(root.join("agent-home/settings.json"), "{}\n").unwrap();
+        let run_git = |args: &[&str]| {
+            let output = crate::test_support::git()
+                .current_dir(&root)
+                .args([
+                    "-c",
+                    "user.name=Acme",
+                    "-c",
+                    "user.email=acme@example.com",
+                    "-c",
+                    "init.defaultBranch=main",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["add", "--", "src", "agent-home"]);
+        run_git(&["commit", "-q", "-m", "Acme base"]);
+        let head = run_git(&["rev-parse", "HEAD"]);
+        let mutated = OperationContext {
+            cwd_known: true,
+            filesystem_known: false,
+        };
+        let plain = Guard {
+            cache: None,
+            working_files: None,
+            project_reads: None,
+            wildcards_expanded: false,
+        };
+        let working = crate::location::WorkingFiles {
+            protected: vec![root.join("agent-home")],
+            ..Default::default()
+        };
+        let relocated = Guard {
+            working_files: Some(&working),
+            ..plain
+        };
+        let check =
+            |args: &[&str], context, guard| inspected(args, &root, &root, context, guard).finding.0;
+        let show = ["show", head.as_str(), "--", "src/app.txt"];
+        // Without denied reads or a relocated agent home, skipping live
+        // commit/path narrowing after a prior mutation stays allow-neutral.
+        assert_eq!(check(&show, mutated, plain), Protection::None);
+        assert_eq!(
+            check(&["log", "-p", "src"], mutated, plain),
+            Protection::None
+        );
+        // With a relocated agent home inside the repository, prior mutation
+        // skips pre-execution commit and disk-existence narrowing, while an
+        // explicit `--` pathspec still narrows cleanly.
+        assert_eq!(
+            check(&show, OperationContext::KNOWN, relocated),
+            Protection::None
+        );
+        assert_eq!(check(&show, mutated, relocated), Protection::Sensitive);
+        assert_eq!(
+            check(&["log", "-p", "src"], OperationContext::KNOWN, relocated),
+            Protection::None
+        );
+        assert_eq!(
+            check(&["log", "-p", "src"], mutated, relocated),
+            Protection::Sensitive
+        );
+        assert_eq!(
+            check(&["log", "-p", "--", "src"], mutated, relocated),
+            Protection::None
+        );
     }
 }

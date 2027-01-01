@@ -362,6 +362,7 @@ impl State {
         if let Some(cause) = &other.file_change_cause {
             self.record_file_change(cause.clone());
         }
+        self.env_program_ran |= other.env_program_ran;
         self.directories_created |= other.directories_created;
     }
 

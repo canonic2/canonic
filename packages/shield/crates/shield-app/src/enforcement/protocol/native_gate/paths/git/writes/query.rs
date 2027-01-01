@@ -231,6 +231,7 @@ pub(super) fn run(base: Repo<'_>, owner: &Path, root: &Path, query: &Query) -> O
     let deadline = Instant::now() + Duration::from_secs(2);
     let paths = match query {
         Query::Diff { paths, .. }
+        | Query::DiffIfRevision { paths, .. }
         | Query::Staged { paths }
         | Query::Untracked { paths }
         | Query::Stash { paths, .. }
@@ -274,6 +275,27 @@ pub(super) fn run(base: Repo<'_>, owner: &Path, root: &Path, query: &Query) -> O
     }
     match query {
         Query::Diff { revisions, .. } => diff(base, &[], revisions, &selected, deadline),
+        Query::DiffIfRevision { revision, .. } => {
+            let mut check = command(base)?;
+            check.args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{revision}^{{tree}}"),
+            ]);
+            let (status, _, _) = execute(check, deadline)?;
+            if status.success() {
+                diff(
+                    base,
+                    &[],
+                    std::slice::from_ref(revision),
+                    &selected,
+                    deadline,
+                )
+            } else {
+                Some(false)
+            }
+        }
         Query::Staged { .. } => diff(base, &["--cached"], &["HEAD"], &selected, deadline),
         Query::Untracked { .. } => {
             let mut listing = command(base)?;

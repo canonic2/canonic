@@ -29,7 +29,14 @@ fn asked(root: &Path, arguments: &[&str]) -> Result<Vec<Vec<String>>, Protection
         queries.borrow_mut().push(query.clone());
         Some(false)
     };
-    let finding = policy_files_with(arguments, root, root, true, guard(), &unchanged);
+    let finding = policy_files_with(
+        arguments,
+        root,
+        root,
+        OperationContext::KNOWN,
+        guard(),
+        &unchanged,
+    );
     if finding.0 != Protection::None {
         return Err(finding.0);
     }
@@ -49,6 +56,7 @@ fn asked(root: &Path, arguments: &[&str]) -> Result<Vec<Vec<String>>, Protection
                 );
                 revisions
             }
+            Query::DiffIfRevision { revision, .. } => vec!["if-revision".to_owned(), revision],
             Query::Untracked { .. } => vec!["untracked".to_owned()],
             Query::Staged { .. } => vec!["staged".to_owned()],
             Query::Stash { reference, .. } => vec!["stash".to_owned(), reference],
@@ -336,7 +344,7 @@ fn a_changed_or_unknown_answer_asks_and_names_the_policy_folder() {
         &["switch", "acme-branch"],
         &root,
         &root,
-        true,
+        OperationContext::KNOWN,
         guard(),
         &changed,
     );
@@ -346,7 +354,14 @@ fn a_changed_or_unknown_answer_asks_and_names_the_policy_folder() {
         Some(root.join(".shield").to_str().unwrap())
     );
     let unknown = |_: &Target, _: &Query| None;
-    let finding = policy_files_with(&["reset", "--hard"], &root, &root, true, guard(), &unknown);
+    let finding = policy_files_with(
+        &["reset", "--hard"],
+        &root,
+        &root,
+        OperationContext::KNOWN,
+        guard(),
+        &unknown,
+    );
     assert_eq!(finding.0, Protection::Undetermined);
     // An unknown folder asks without running Git.
     let unexpected =
@@ -355,7 +370,7 @@ fn a_changed_or_unknown_answer_asks_and_names_the_policy_folder() {
         &["switch", "acme-branch"],
         &root,
         &root,
-        false,
+        OperationContext::cwd(false),
         guard(),
         &unexpected,
     );
@@ -396,7 +411,14 @@ fn explicit_access_leaves_only_unpredictable_results_to_policy() {
         ..guard()
     };
     let check = |arguments: &[&str], known, answer| {
-        policy_files_with(arguments, &root, &root, known, guard, &|_, _| answer)
+        policy_files_with(
+            arguments,
+            &root,
+            &root,
+            OperationContext::cwd(known),
+            guard,
+            &|_, _| answer,
+        )
     };
     let rebase = &["rebase", "--onto", "main", "acme-a"][..];
     assert_eq!(check(rebase, true, Some(false)).0, Protection::None);
@@ -405,6 +427,107 @@ fn explicit_access_leaves_only_unpredictable_results_to_policy() {
         assert_eq!(check(rebase, known, answer), expected, "{known} {answer:?}");
     }
     assert_eq!(check(&["pull"], true, None).0, Protection::None);
+}
+
+#[test]
+fn prior_mutation_makes_tree_queries_unpredictable_without_running_git() {
+    let (_folder, root) = project();
+    std::fs::write(root.join("acme-branch"), "exists now\n").unwrap();
+    let unexpected =
+        |_: &Target, _: &Query| -> Option<bool> { panic!("no query after prior mutation") };
+    let mutated = OperationContext {
+        cwd_known: true,
+        filesystem_known: false,
+    };
+    let explicit_reads = ProjectReads::new(&root, &[]).with_explicit_access(true);
+    let explicit_guard = Guard {
+        project_reads: Some(&explicit_reads),
+        wildcards_expanded: false,
+        ..guard()
+    };
+    // In legacy policy, prior mutations skip stale tree-move queries and ask;
+    // under explicit access, queries still run so unchanged refs follow policy
+    // while changed private state or unknown queries continue to ask.
+    for arguments in [
+        &["merge", "--ff-only"][..],
+        &["rebase", "origin/main"],
+        &["switch", "acme-branch"],
+        &["checkout", "acme-branch"],
+        &["reset", "--hard"],
+        &["cherry-pick", "1a2b3c4d"],
+        &["stash", "apply"],
+        &["clean", "-fd"],
+    ] {
+        assert_eq!(
+            policy_files_with(arguments, &root, &root, mutated, guard(), &unexpected).0,
+            Protection::Undetermined,
+            "legacy {arguments:?}"
+        );
+        assert_eq!(
+            policy_files_with(arguments, &root, &root, mutated, explicit_guard, &|_, _| {
+                Some(false)
+            })
+            .0,
+            Protection::None,
+            "explicit unchanged {arguments:?}"
+        );
+        for answer in [Some(true), None] {
+            assert_eq!(
+                policy_files_with(arguments, &root, &root, mutated, explicit_guard, &|_, _| {
+                    answer
+                })
+                .0,
+                Protection::Undetermined,
+                "explicit {answer:?} {arguments:?}"
+            );
+        }
+    }
+    // Non-ordinary globals, unknown folders, Asks forms and scoped stash --all
+    // stay guarded without running queries in both contracts.
+    git(&root, &["init", "-q"]);
+    let unknown_cwd = OperationContext {
+        cwd_known: false,
+        filesystem_known: false,
+    };
+    for (label, current_guard) in [("legacy", guard()), ("explicit", explicit_guard)] {
+        for arguments in [
+            &["-c", "color.ui=never", "reset", "--hard"][..],
+            &["switch", "--orphan", "acme-empty"],
+            &["rebase", "--exec", "true", "main"],
+        ] {
+            assert_eq!(
+                policy_files_with(arguments, &root, &root, mutated, current_guard, &unexpected).0,
+                Protection::Undetermined,
+                "{label} {arguments:?}"
+            );
+        }
+        assert_eq!(
+            policy_files_with(
+                &["merge", "--ff-only"],
+                &root,
+                &root,
+                unknown_cwd,
+                current_guard,
+                &unexpected,
+            )
+            .0,
+            Protection::Undetermined,
+            "{label} unknown cwd"
+        );
+        assert_eq!(
+            policy_files_with(
+                &["stash", "push", "--all", "--", "src"],
+                &root,
+                &root,
+                mutated,
+                current_guard,
+                &unexpected,
+            )
+            .0,
+            Protection::UnverifiedStashIndex,
+            "{label} stash"
+        );
+    }
 }
 
 /// `path` as Git takes it: Git for Windows reads no `\\?\` paths.

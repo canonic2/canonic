@@ -76,9 +76,24 @@ impl Project {
     }
 
     fn shell(&self, cwd: &Path, source: &str) -> Value {
+        self.shell_as(
+            cwd,
+            "posix",
+            crate::review::session_modes::Mode::Default,
+            source,
+        )
+    }
+
+    fn shell_as(
+        &self,
+        cwd: &Path,
+        dialect: &str,
+        session_mode: crate::review::session_modes::Mode,
+        source: &str,
+    ) -> Value {
         let request = json!({"protocol_version":1,"request_id":"protected-reads-acme",
             "expected_project_id":self.id,"cwd":cwd,
-            "operation":{"kind":"shell","source":source,"dialect":"posix"},
+            "operation":{"kind":"shell","source":source,"dialect":dialect},
             "host":null,"approval_request_id":null});
         protocol::evaluate_native(
             &self.root,
@@ -88,7 +103,7 @@ impl Project {
                 integration: "claude",
                 event: Event::Before,
                 approval: NativeApproval::Prompt,
-                session_mode: crate::review::session_modes::Mode::Default,
+                session_mode,
                 context_complete: true,
                 working_files: Some(&self.scope),
             },
@@ -651,4 +666,199 @@ fn rebase_and_pick_steps_that_change_policy_files_still_ask() {
     git(root, &["switch", "-q", "main"]);
     let receipt = project.shell(root, "git rebase -i feature");
     assert_ne!(receipt["decision"], "allow", "{receipt}");
+}
+
+fn chained_git_fixture(schema: u64) -> Project {
+    let project = Project::new(schema);
+    project.commit_all();
+    let root = &project.root;
+    // Set up a bare upstream whose main branch advances with a policy change
+    // that the local project has not fetched yet.
+    let remote = project.scratch.join("upstream.git");
+    let peer = project.scratch.join("peer");
+    git(
+        &project.scratch,
+        &["init", "-q", "--bare", "-b", "main", "upstream.git"],
+    );
+    git(root, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(root, &["push", "-q", "-u", "origin", "main"]);
+    git(
+        &project.scratch,
+        &["clone", "-q", remote.to_str().unwrap(), "peer"],
+    );
+    fs::write(peer.join(".shield/rules.yml"), "# upstream policy change\n").unwrap();
+    git(&peer, &["commit", "-qam", "upstream policy"]);
+    git(&peer, &["push", "-q", "origin", "main"]);
+
+    // Prepare local branches and stashes for sibling ref/stash/state checks.
+    git(root, &["branch", "acme-same"]);
+    git(root, &["switch", "-qc", "acme-open"]);
+    fs::write(root.join(".shield/rules.yml"), "# branch policy change\n").unwrap();
+    git(root, &["commit", "-qam", "branch policy"]);
+    git(root, &["switch", "-q", "main"]);
+    git(root, &["switch", "-qc", "acme-state"]);
+    fs::write(
+        root.join(".shield/.gitignore"),
+        "# altered private ignore\n",
+    )
+    .unwrap();
+    git(root, &["add", "-f", "--", ".shield/.gitignore"]);
+    git(root, &["commit", "-qm", "branch private state"]);
+    git(root, &["switch", "-q", "main"]);
+    fs::write(root.join(".shield/rules.yml"), "# stashed policy\n").unwrap();
+    git(root, &["stash", "push", "-q", "-m", "policy stash"]);
+    fs::write(root.join("src/main.rs"), "fn stashed() {}\n").unwrap();
+    git(root, &["stash", "push", "-q", "-m", "source stash"]);
+    // Existing files matching branch names test `rm <branch> && git checkout <branch>`.
+    fs::write(root.join("acme-open"), "placeholder\n").unwrap();
+    fs::write(root.join("acme-state"), "placeholder\n").unwrap();
+    project
+}
+
+#[test]
+fn chained_mutating_commands_make_git_tree_moves_unpredictable() {
+    let project = chained_git_fixture(1);
+    let root = &project.root;
+
+    // Standalone clean operations and read-only prefixes still inspect Git and
+    // allow unchanged tree moves.
+    project.assert_allowed(
+        root,
+        [
+            "git stash apply",
+            "git checkout acme-open",
+            "git stash push --all -- src/main.rs",
+            "git status && git merge --ff-only",
+            "git diff --stat && git switch acme-same",
+            "cd src && git switch acme-same",
+            "grep -q main src/main.rs && git merge --ff-only",
+            "git status >/dev/null 2>&1 && git merge --ff-only",
+            "git merge --ff-only && git fetch",
+        ],
+    );
+
+    // Chained commands that can move refs, stashes or files before a tree move
+    // must ask in legacy policy, including in allow-all and disabled modes.
+    for (dialect, source) in [
+        ("posix", "git fetch && git merge --ff-only"),
+        ("posix", "git merge --ff-only | git fetch"),
+        ("posix", "git fetch && git rebase origin/main"),
+        ("posix", "git fetch && git reset --hard origin/main"),
+        ("posix", "git fetch && git switch -c acme-tmp origin/main"),
+        ("posix", "git fetch && git checkout origin/main"),
+        (
+            "posix",
+            "git branch -f acme-same acme-open && git switch acme-same",
+        ),
+        ("posix", "git reset --soft acme-open && git reset --hard"),
+        ("posix", "git stash drop && git stash apply"),
+        ("posix", "rm acme-open && git checkout acme-open"),
+        ("powershell", "git fetch; git merge --ff-only"),
+        ("cmd", "git fetch && git merge --ff-only"),
+    ] {
+        let receipt = project.shell_as(
+            root,
+            dialect,
+            crate::review::session_modes::Mode::Default,
+            source,
+        );
+        assert_eq!(receipt["decision"], "ask", "{dialect} {source}: {receipt}");
+        assert_eq!(
+            receipt["code"], "policy-file-unknown",
+            "{dialect} {source}: {receipt}"
+        );
+        assert_eq!(
+            receipt["policy_change"], true,
+            "{dialect} {source}: {receipt}"
+        );
+    }
+
+    let allow_all = project.shell_as(
+        root,
+        "posix",
+        crate::review::session_modes::Mode::AllowAll,
+        "git fetch && git merge --ff-only",
+    );
+    assert_eq!(allow_all["decision"], "ask", "{allow_all}");
+    assert_eq!(allow_all["code"], "policy-file-unknown", "{allow_all}");
+
+    let disabled = crate::review::mode::Disabled {
+        root: root.clone(),
+        cache: None,
+    };
+    for source in [
+        "git fetch && git merge --ff-only",
+        "rm acme-open && git checkout acme-open",
+    ] {
+        let op = json!({"kind":"shell","source":source,"dialect":"posix"});
+        assert_eq!(
+            protocol::disabled_protection(root, &op, &disabled, None),
+            Err("protected-access"),
+            "{source}"
+        );
+    }
+
+    // Scoped `git stash push --all` after an index mutation is blocked.
+    let stash = project.shell(
+        root,
+        "git read-tree acme-open && git stash push --all -- src/main.rs",
+    );
+    assert_eq!(stash["code"], "git-stash-index-unverified", "{stash}");
+
+    // Fetching separately then checking with a read-only prefix catches the
+    // fetched upstream policy change.
+    git(root, &["fetch", "-q"]);
+    let fetched = project.shell(root, "git status && git merge --ff-only");
+    assert_eq!(fetched["decision"], "ask", "{fetched}");
+    assert_eq!(fetched["code"], "policy-file-unknown", "{fetched}");
+}
+
+#[test]
+fn chained_git_fetch_follows_policy_under_explicit_access_and_keeps_fixed_guards() {
+    let project = chained_git_fixture(2);
+    let root = &project.root;
+
+    // Routine chained tree moves whose current refs leave private state
+    // unchanged follow policy under explicit access, matching `git pull`.
+    project.assert_allowed(
+        root,
+        [
+            "git fetch && git merge --ff-only",
+            "git fetch && git rebase origin/main",
+            "git branch -f acme-tmp HEAD && git checkout src/main.rs",
+        ],
+    );
+    // Earlier mutations must not bypass private-state queries, lone-word
+    // checkout checks, non-ordinary globals, Asks forms or scoped stashes.
+    for source in [
+        "git branch -f acme-tmp HEAD && git switch acme-state",
+        "git branch -f acme-tmp HEAD && git checkout acme-state",
+        "git fetch && git -c color.ui=never reset --hard origin/main",
+        "git fetch && git rebase --exec 'touch .shield/state/acme.json' origin/main",
+    ] {
+        let receipt = project.shell(root, source);
+        assert_eq!(receipt["decision"], "ask", "{source}: {receipt}");
+        assert_eq!(
+            receipt["code"], "policy-file-unknown",
+            "{source}: {receipt}"
+        );
+    }
+    let disabled = crate::review::mode::Disabled {
+        root: root.clone(),
+        cache: None,
+    };
+    let op = json!({
+        "kind": "shell",
+        "source": "git branch -f acme-tmp HEAD && git switch acme-state",
+        "dialect": "posix",
+    });
+    assert_eq!(
+        protocol::disabled_protection(root, &op, &disabled, None),
+        Err("protected-access")
+    );
+    let stash = project.shell(
+        root,
+        "git read-tree HEAD && git stash push --all -- src/main.rs",
+    );
+    assert_eq!(stash["code"], "git-stash-index-unverified", "{stash}");
 }

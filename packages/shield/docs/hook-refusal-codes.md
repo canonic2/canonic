@@ -239,9 +239,9 @@ intended operation. Use the exact approval form if Shield offers it, or use the
 [policy review workflow](project-review.md) for a policy edit.
 
 This check applies even when a rule allows the command, so a new rule or pack
-doesn't lift it. A `git pull` can be split into a form Shield can check: run
-`git fetch` on its own, and when it finishes, run `git merge --ff-only` or
-`git rebase` as a separate command.
+doesn't lift it. A `git pull` or a chained `git fetch && git merge` can be
+split into a form Shield can check: run `git fetch` on its own, and when it
+finishes, run `git merge --ff-only` or `git rebase` as a separate command.
 
 With explicit access, Shield can check a single [saved text patch](project-review.md#applying-a-saved-git-patch)
 when you run `git apply path/to/file.patch` on its own at the worktree root.

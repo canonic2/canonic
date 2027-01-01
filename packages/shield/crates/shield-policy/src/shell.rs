@@ -1453,6 +1453,11 @@ impl Analysis<'_> {
                 if unknown_operands_may_change(name) {
                     state.filesystem_mutation_by(Some(name));
                 }
+                record_env_program(
+                    state,
+                    Some(name),
+                    context.assignments.is_some() || state.environment_unknown,
+                );
                 state.command_outcomes();
                 return Ok(expansions.max(decision));
             }
@@ -1596,10 +1601,7 @@ impl Analysis<'_> {
                     evaluation: Box::new(evaluation),
                     detail: Box::new(Invocation::Bound {
                         evaluation_model: "known-executable-restriction-bound",
-                        context: ReportFacts::cwd(!state.cwd_unknown)
-                            .cwd_from_cd(state.unresolved_cd.as_ref())
-                            .environment(!state.environment_unknown)
-                            .arguments(false),
+                        context: self.state_facts(state).arguments(false),
                         rewrite: expansion::quoted_grep_globs(words)
                             .map(ArgumentRewrite::QuoteGrepGlob)
                             .or_else(|| {
@@ -1659,10 +1661,7 @@ impl Analysis<'_> {
                         targets: targets.to_vec(),
                         runtime_ownership: "unverified",
                         evaluation_model: "known-executable-restriction-bound",
-                        context: ReportFacts::cwd(!state.cwd_unknown)
-                            .cwd_from_cd(state.unresolved_cd.as_ref())
-                            .environment(!state.environment_unknown)
-                            .arguments(false),
+                        context: self.state_facts(state).arguments(false),
                     }),
                 },
             )
@@ -1692,7 +1691,9 @@ impl Analysis<'_> {
             &request.executable,
             request.arguments.iter().map(String::as_str),
         ) {
-            return self.find_exec(span, request, state);
+            let decision = self.find_exec(span, request, state)?;
+            state.filesystem_mutation_by(Some(&words[0]));
+            return Ok(decision);
         }
         let loop_transfer = control::resolved_loop_transfer(words, &self.frames);
         let literal_exit = control::literal_exit(words);
@@ -1726,12 +1727,9 @@ impl Analysis<'_> {
         };
         let resolved_directory = target_directory.directory.is_some();
         let arg_refs: Vec<_> = words[1..].iter().map(String::as_str).collect();
-        let stable = !state.cwd_unknown
-            && !state.filesystem_unknown
-            && self
-                .working_files
-                .is_none_or(|scope| !scope.filesystem_unknown);
-        let syntax_check = launch.assignments.is_none()
+        let filesystem_known = self.filesystem_known(state);
+        let stable = !state.cwd_unknown && filesystem_known;
+        let syntax_check = !environment_changed
             && self
                 .syntax_check_file(&words[0], &arg_refs, &request.cwd, stable)
                 .is_some();
@@ -1941,9 +1939,7 @@ impl Analysis<'_> {
                     } else {
                         "literal-argv"
                     },
-                    context: ReportFacts::cwd(!state.cwd_unknown)
-                        .cwd_from_cd(state.unresolved_cd.as_ref())
-                        .environment(environment_known),
+                    context: self.state_facts(state),
                     policy_request: policy_request.map(Box::new),
                     transition,
                     stdin: launch.stdin.is_pipe().then_some("pipe"),
@@ -2011,6 +2007,9 @@ impl Analysis<'_> {
         } else if filesystem_may_change(words, syntax_check, environment_changed) {
             state.filesystem_mutation_by(Some(&words[0]));
             state.command_outcomes();
+        }
+        if environment_changed && !pure_shell_builtin(words) {
+            state.env_program_ran = true;
         }
         Ok(decision.max(indirect))
     }
@@ -2124,6 +2123,24 @@ impl Analysis<'_> {
                 .and_then(|files| files.nonempty_environment.as_deref())
                 .is_some_and(|names| names.iter().any(|name| same(name, variable)))
         })
+    }
+
+    fn filesystem_known(&self, state: &State) -> bool {
+        !state.filesystem_unknown
+            && self
+                .working_files
+                .is_none_or(|scope| !scope.filesystem_unknown)
+    }
+
+    fn operation_filesystem_known(&self, state: &State) -> bool {
+        self.filesystem_known(state) && !state.env_program_ran
+    }
+
+    pub(super) fn state_facts(&self, state: &State) -> ReportFacts {
+        ReportFacts::cwd(!state.cwd_unknown)
+            .cwd_from_cd(state.unresolved_cd.as_ref())
+            .environment(!state.environment_unknown)
+            .filesystem(self.operation_filesystem_known(state))
     }
 
     /// Why an environment requirement of a command run in `state` could not be
@@ -2240,10 +2257,7 @@ impl Analysis<'_> {
             return Ok((evaluation, None));
         }
         let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
-        let stable = !state.filesystem_unknown
-            && self
-                .working_files
-                .is_none_or(|scope| !scope.filesystem_unknown);
+        let stable = self.filesystem_known(state);
         if (evaluation.unmatched_fallback() || evaluation.unmatched_project_scope_grant())
             && let Some(file) =
                 self.syntax_check_file(&request.executable, &arguments, &request.cwd, stable)
@@ -2616,6 +2630,8 @@ impl Analysis<'_> {
                 {
                     external.filesystem_mutation_by(words[0].literal.as_deref());
                 }
+                let env_changed = external.environment_unknown;
+                record_env_program(&mut external, words[0].literal.as_deref(), env_changed);
                 decision
             });
             state.join(&external);
@@ -2832,6 +2848,7 @@ impl Analysis<'_> {
                         },
                         context: ReportFacts::cwd(used_inline_cwd)
                             .environment(false)
+                            .filesystem(self.operation_filesystem_known(launch))
                             .namespace(nested.namespace),
                         policy_request: policy_request.map(Box::new),
                     }),
@@ -3553,17 +3570,31 @@ fn same_directory(words: &[String], cwd: &str) -> bool {
     matches!(arguments, [target] if matches!(target.as_str(), "." | "./") || target == cwd)
 }
 
+fn record_env_program(state: &mut State, name: Option<&str>, environment_changed: bool) {
+    if environment_changed
+        && name.is_none_or(|name| {
+            !matches!(
+                name,
+                ":" | "true" | "false" | "pwd" | "echo" | "printf" | "cd"
+            )
+        })
+    {
+        state.env_program_ran = true;
+    }
+}
+
+fn pure_shell_builtin(words: &[String]) -> bool {
+    matches!(
+        words[0].as_str(),
+        ":" | "true" | "false" | "pwd" | "echo" | "printf" | "cd"
+    ) || builtin_query(words)
+        || parent_directory_builtin(words)
+}
+
 /// Whether the command may change files. With `environment_changed`, variables
 /// may add options that `words` don't show.
 fn filesystem_may_change(words: &[String], syntax_check: bool, environment_changed: bool) -> bool {
-    if matches!(
-        words[0].as_str(),
-        ":" | "true" | "false" | "pwd" | "echo" | "printf" | "cd"
-    ) || version_query(words)
-        || builtin_query(words)
-        || syntax_check
-        || parent_directory_builtin(words)
-    {
+    if pure_shell_builtin(words) || version_query(words) || syntax_check {
         return false;
     }
     // TAR_OPTIONS can hold actions that run programs.
