@@ -15,8 +15,45 @@ confidence-threshold = 0.9
 
 # Additional licenses limited to their specific dependency.
 [[licenses.exceptions]]
+name = "borrow-or-share"
+version = "0.2.4"
+allow = ["MIT-0"]
+
+[[licenses.exceptions]]
+name = "foldhash"
+allow = ["Zlib"]
+
+[[licenses.exceptions]]
 name = "encoding_rs"
 allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "aws-lc-rs"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "aws-lc-sys"
+allow = ["BSD-3-Clause", "ISC"]
+
+[[licenses.exceptions]]
+name = "ring"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "rustls-webpki"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "subtle"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "untrusted"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
 
 [bans]
 multiple-versions = "warn"

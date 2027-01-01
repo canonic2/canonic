@@ -131,6 +131,67 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn an_isolated_conversation_keeps_one_process_without_tools_or_ambient_context() {
+    let (_root, cli, rt) = fixture(
+        r#"
+case "$*" in *--safe-mode*--restricted*--strict-mcp-config*"--model sonnet"*"--tools "*--no-session-persistence*"--input-format stream-json"*) ;; *) exit 1 ;; esac
+case "$*" in *--max-turns*|*acme-instruction*) exit 2 ;; esac
+[ "$(ls -A | wc -l)" -eq 1 ]
+tools=unset
+for argument in "$@"; do
+  if [ "${previous:-}" = "--tools" ]; then tools="$argument"; fi
+  if [ "${previous:-}" = "--system-prompt-file" ]; then system="$(cat "$argument")"; fi
+  previous="$argument"
+done
+[ -z "$tools" ]
+[ "$system" = "acme-instruction" ]
+read -r first
+case "$first" in *'"content":"one\ntwo"'*) ;; *) exit 3 ;; esac
+echo '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"fi"}}}'
+echo '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"rst"}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"first"}'
+read -r second
+echo '{"type":"result","subtype":"success","is_error":false,"result":"second"}'
+read -r third
+echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"private"}'
+"#,
+    );
+    rt.block_on(async {
+        let wait = Duration::from_secs(30);
+        let mut chat = cli
+            .open_isolated("acme-instruction", Some("sonnet"))
+            .await
+            .unwrap();
+        assert_eq!(chat.ask("one\ntwo", wait).await.unwrap(), "first");
+        assert_eq!(chat.ask("again", wait).await.unwrap(), "second");
+        assert!(matches!(chat.ask("fail", wait).await, Err(Error::Response)));
+        assert!(matches!(chat.ask("late", wait).await, Err(Error::Process)));
+
+        let mut expired = cli
+            .open_isolated("acme-instruction", Some("sonnet"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            expired.ask("never sent", Duration::ZERO).await,
+            Err(Error::Timeout)
+        ));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_isolated_conversation_refuses_a_model_that_could_be_an_option() {
+    let (_root, cli, rt) = fixture("exit 1");
+    for model in ["", "--tools", "sonnet --tools", "Sonnet"] {
+        assert!(matches!(
+            rt.block_on(cli.open_isolated("", Some(model))),
+            Err(Error::Configuration)
+        ));
+    }
+}
+
 #[test]
 fn cloud_modes_use_only_the_selected_environment() {
     for (connection, flag) in [

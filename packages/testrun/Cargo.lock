@@ -428,6 +428,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-agent-kit-sessions"
+version = "0.20.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "http",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+]
+
+[[package]]
 name = "canonic-agent-kit-usage"
 version = "0.20.0"
 dependencies = [
@@ -987,6 +1001,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "canonic-agent-kit",
+ "canonic-agent-kit-sessions",
  "canonic-cli-update",
  "canonic-connection-kit",
  "canonic-driver-kit",
@@ -1006,6 +1021,7 @@ dependencies = [
  "canonic-testrun-diagnostics",
  "canonic-tui-kit",
  "canonic-workflow-kit",
+ "canonic-workflow-kit-runner",
  "clap",
  "dirs",
  "flate2",
@@ -1086,6 +1102,24 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "canonic-workflow-kit-runner"
+version = "0.1.0"
+dependencies = [
+ "canonic-agent-kit-sessions",
+ "canonic-connection-kit",
+ "canonic-driver-kit-program",
+ "canonic-driver-kit-selectors",
+ "canonic-workflow-kit",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

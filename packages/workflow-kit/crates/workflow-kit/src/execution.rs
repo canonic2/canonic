@@ -2,6 +2,7 @@
 mod lane;
 
 use crate::action::{Action, Capability, Vars};
+use crate::contract::Contract;
 use crate::plan::{self, Error, Step, Workflow};
 use crate::template::Environment;
 use canonic_workflow_kit_core::{MAX_DATA, cost};
@@ -25,6 +26,8 @@ pub struct Dispatch {
     pub env: Vars,
     /// Environment variable to host secret alias, never the secret itself.
     pub secret_env: Vars,
+    /// What a successful result must look like. The run checks it again.
+    pub output: Option<Arc<Contract>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +188,7 @@ impl Run<'_> {
             self.root.poll(&mut self.context, 0)
         };
         Ok(match result {
-            Ok(Progress::Dispatch(dispatch)) => Event::Dispatch(dispatch),
+            Ok(Progress::Dispatch(dispatch)) => Event::Dispatch(*dispatch),
             Ok(Progress::Waiting(until_ms)) => Event::Waiting { until_ms },
             Ok(Progress::Done(value)) => {
                 self.finished = true;
@@ -241,6 +244,14 @@ impl Run<'_> {
                 message: "run cancelled".into(),
             });
         }
+    }
+
+    /// Earliest outstanding action deadline on the run clock. While a host
+    /// is preparing a dispatch it may need to stop for a different step.
+    /// Poll again at this instant to obtain the failure and its source line.
+    #[must_use]
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        self.root.next_deadline()
     }
 
     /// Tickets the host still needs to finish or cancel, including after failure.

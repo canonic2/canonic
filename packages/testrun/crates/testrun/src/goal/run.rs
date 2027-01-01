@@ -356,7 +356,7 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
     result.reviews.clone_from(&goal.reviews);
     let timeout = goal.timeout.unwrap_or(options.timeout);
     let mut runner = Runner::new(project, path, options, &loaded, timeout);
-    let mut programs = workflow::Programs::new();
+    let mut programs = workflow::Programs::default();
     let mut outcome = match tokio::time::timeout(
         timeout,
         runner.execute(goal, workflow.as_ref(), &mut result.reviews, &mut programs),
@@ -381,7 +381,10 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
             ));
         }
     }
-    programs.stop(&mut runner).await;
+    // The outer timeout can interrupt either execution or its cleanup.
+    programs
+        .cancel(|line, job| runner.cancelled_job(line, job))
+        .await;
     if let Err(Stop::Failed(failure)) = &mut outcome
         && runner.showing == Showing::Page
     {
@@ -1367,7 +1370,7 @@ impl Runner<'_> {
         Ok(prepared)
     }
 
-    fn finish_command(&mut self, line: usize, argv: &[String], outcome: command::Outcome) -> Step0 {
+    fn record_command(&mut self, line: usize, argv: &[String], outcome: &command::Outcome) {
         let mut text = format!(
             "$ {}\n",
             argv.iter()
@@ -1380,6 +1383,10 @@ impl Runner<'_> {
         text.push_str(&format!("\n? {}\n", outcome.describe_status()));
         self.keep_transcript(&text);
         self.collect(line, &outcome.violations);
+    }
+
+    fn finish_command(&mut self, line: usize, argv: &[String], outcome: command::Outcome) -> Step0 {
+        self.record_command(line, argv, &outcome);
         let timed_out = outcome.timed_out;
         self.last_run = Some((line, outcome));
         self.latest = Latest::Run;

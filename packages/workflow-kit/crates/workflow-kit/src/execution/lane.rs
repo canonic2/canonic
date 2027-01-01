@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub(super) enum Progress {
-    Dispatch(Dispatch),
+    Dispatch(Box<Dispatch>),
     Waiting(Option<u64>),
     Done(Value),
 }
@@ -85,6 +85,13 @@ impl Lane {
         }
     }
 
+    pub(super) fn next_deadline(&self) -> Option<u64> {
+        if let State::Sent { deadline, .. } = self.state {
+            return deadline;
+        }
+        self.state.children().filter_map(Self::next_deadline).min()
+    }
+
     pub(super) fn expired(&self, now: u64) -> Option<Failure> {
         if let State::Sent {
             deadline: Some(deadline),
@@ -123,8 +130,14 @@ impl Lane {
         result: Value,
         error: Option<String>,
     ) -> Result<(), Failure> {
-        if error.is_none() && step.returns.is_some_and(|ty| !ty.accepts(&result)) {
-            return Err(step.invalid("step returned the wrong type"));
+        if error.is_none()
+            && let Some(contract) = &step.output
+            && let Err(problems) = contract.check(&result)
+        {
+            return Err(step.invalid(format!(
+                "step returned an unexpected result: {}",
+                problems.join("; ")
+            )));
         }
         let mut value = json!({"ok":error.is_none()});
         value["error"] = error.into();
@@ -200,7 +213,7 @@ impl Lane {
             attempt,
             approval,
         };
-        Ok(Progress::Dispatch(Dispatch {
+        Ok(Progress::Dispatch(Box::new(Dispatch {
             ticket,
             step: step.id.clone(),
             line: step.line,
@@ -210,7 +223,8 @@ impl Lane {
             action,
             env,
             secret_env: effect.secrets.clone(),
-        }))
+            output: step.output.clone(),
+        })))
     }
 
     fn begin(&mut self, ctx: &mut Context, step: &Step) -> Result<Option<Progress>, Failure> {

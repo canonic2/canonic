@@ -2,14 +2,17 @@
 //!
 //! Test bindings are intentionally short-lived. Even a workflow with the
 //! same alias as a signed-in account needs an explicit test endpoint.
+mod agents;
 #[cfg(test)]
 mod tests;
+
+use agents::Agents;
 
 use super::Loaded;
 use super::arguments::{Inputs, Values};
 use super::syntax::{self, Goal, Step, StepKind, SyntaxError};
 use canonic_connection_kit::{
-    Access, Account, Authentication, Connections, Method, Operation,
+    Access, Account, Authentication, Connections, Operation,
     store::{Memory, Secret},
 };
 use canonic_workflow_kit::{Capability, Map, Run, Target, Value, Workflow};
@@ -24,18 +27,20 @@ pub(super) struct Prepared {
     pub(super) scripts: BTreeMap<String, String>,
     pub(super) values: Values,
     pub(super) connections: Arc<Connections>,
+    /// Bound only for a workflow that asks an agent.
+    pub(super) agents: Option<Agents>,
 }
 
 impl Prepared {
     pub(super) fn start(&self) -> Result<Run<'_>, SyntaxError> {
         // Keep the host's supported set explicit. Future effects must opt in.
         use Capability::{
-            Approve, Browser, Device, File, Fixture, Http, Mcp, Node, Python, Review, Run, Secrets,
-            Shell, Snapshot, Terminal,
+            Agent, Approve, Browser, Device, File, Fixture, Http, Mcp, Node, Python, Review, Run,
+            Secrets, Shell, Snapshot, Terminal,
         };
         let grants = BTreeSet::from([
             Run, Node, Python, Shell, Mcp, Http, Browser, Device, Terminal, Approve, Review,
-            Snapshot, File, Fixture, Secrets,
+            Snapshot, File, Fixture, Secrets, Agent,
         ]);
         self.plan
             .start(self.arguments.clone(), &grants)
@@ -44,6 +49,14 @@ impl Prepared {
 
     fn check(&mut self, root: &Path) -> Result<(), SyntaxError> {
         let mut remaining = 16usize * 1024 * 1024;
+        let mut read = |path: &str| {
+            let text = project_file(root, path)
+                .ok_or("Expected a UTF-8 file up to 1 MiB inside the project")?;
+            remaining = remaining
+                .checked_sub(text.len())
+                .ok_or("External files exceed 16 MiB")?;
+            Ok::<_, String>(text)
+        };
         for (line, target) in self.plan.targets() {
             let fail = |message: &str| SyntaxError {
                 line: *line,
@@ -51,7 +64,8 @@ impl Prepared {
             };
             match target {
                 Target::Http { connection, method } => {
-                    let method = verb(method).ok_or_else(|| fail("Unsupported HTTP method"))?;
+                    let method = canonic_workflow_kit_runner::connections::method(method)
+                        .ok_or_else(|| fail("Unsupported HTTP method"))?;
                     if !self.connections.allows(connection, Operation::Http(method)) {
                         return Err(fail("The test connection does not allow this HTTP method"));
                     }
@@ -63,14 +77,16 @@ impl Prepared {
                 }
                 Target::ScriptFile(path) => {
                     if !self.scripts.contains_key(path) {
-                        let source = project_script(root, path).ok_or_else(|| {
-                            fail("Expected a UTF-8 script up to 1 MiB inside the project")
-                        })?;
-                        remaining = remaining
-                            .checked_sub(source.len())
-                            .ok_or_else(|| fail("External scripts exceed 16 MiB"))?;
+                        let source = read(path).map_err(|e| fail(&e))?;
                         self.scripts.insert(path.clone(), source);
                     }
+                }
+                Target::Agent { agent, prompt } => {
+                    self.agents
+                        .as_mut()
+                        .ok_or_else(|| fail("No test agent for this step"))?
+                        .admit(agent, prompt, &mut read)
+                        .map_err(|e| fail(&e))?;
                 }
                 Target::Snapshot(name) => {
                     syntax::snapshot_name(name).map_err(|message| fail(&message))?;
@@ -89,7 +105,7 @@ impl Prepared {
     }
 }
 
-fn project_script(root: &Path, relative: &str) -> Option<String> {
+fn project_file(root: &Path, relative: &str) -> Option<String> {
     use std::io::Read;
     const LIMIT: u64 = 1024 * 1024;
     let root = root.canonicalize().ok()?;
@@ -104,10 +120,6 @@ fn project_script(root: &Path, relative: &str) -> Option<String> {
         .read_to_string(&mut source)
         .ok()?;
     (source.len() <= LIMIT as usize).then_some(source)
-}
-
-pub(super) fn verb(name: &str) -> Option<Method> {
-    serde_json::from_value(Value::String(name.to_owned())).ok()
 }
 
 fn syntax_error(e: canonic_workflow_kit::Error) -> SyntaxError {
@@ -225,11 +237,18 @@ pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Loade
             .collect(),
         ..Goal::default()
     };
+    let agents = plan
+        .required()
+        .contains(&Capability::Agent)
+        .then(|| Agents::bind(inputs))
+        .transpose()
+        .map_err(declaration)?;
     let mut workflow = Prepared {
         plan,
         arguments,
         values,
         connections: Arc::new(connections),
+        agents,
         scripts: BTreeMap::new(),
     };
     workflow.check(root)?;
