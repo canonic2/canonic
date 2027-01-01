@@ -12,8 +12,8 @@ mod process;
 pub mod sse;
 
 pub use claude::{
-    ClaudeCode, ClaudeDecoder, ClaudeOptions, ClaudeRequest, Event, PendingProfile, ProfileError,
-    SystemPrompt, Turn,
+    ClaudeCode, ClaudeDecoder, ClaudeOptions, ClaudeRequest, Event, IsolatedConversation,
+    PendingProfile, ProfileError, SystemPrompt, Turn,
 };
 pub use connection::{Auth, Connection, Endpoint};
 pub use conversations::{Conversation, Conversations, Lease, OpenError, Selection};
@@ -32,6 +32,9 @@ pub enum Error {
     Process,
     #[error("provider did not return a valid result")]
     Response,
+    /// Repeating the same request on this account won't help.
+    #[error("provider refused the request")]
+    Refused,
     #[error("provider deadline expired")]
     Timeout,
     #[error("provider output too large")]

@@ -1,5 +1,12 @@
 # Testrun changelog
 
+## Unreleased
+
+### Workflows
+
+- Ask an agent for judgment with an `agent` step, and check its answer with an `output` schema. Name the test agent in `TESTRUN_AGENT`. Agents run without tools and see only the step's instructions, prompt and data.
+- Check any step's result in detail with `output`, a subset of JSON Schema.
+
 ## 0.32.0
 
 ### Updates

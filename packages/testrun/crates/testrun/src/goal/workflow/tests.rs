@@ -520,6 +520,166 @@ steps:
     }
 }
 
+/// A test agent that runs `script` in place of Claude Code.
+#[cfg(unix)]
+fn test_agent(script: &str) -> (tempfile::TempDir, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("agent");
+    std::fs::write(&executable, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let binding = json!({"harness":"claude","executable":executable,"connection":"bedrock"});
+    (dir, binding.to_string())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_answer_is_corrected_once_in_the_same_conversation() {
+    let source = r#"version: 1
+permissions: [agent]
+steps:
+  - id: sort
+    agent: {instructions: You pack orders.}
+    prompt: Choose a truck.
+    with: {item: milk}
+    output: {type: object, required: [truck], properties: {truck: {enum: [cold, dry]}}}
+  - id: check
+    assert: steps.sort.result.truck == 'cold'
+"#;
+    let corrected = r#"
+case "$*" in *--safe-mode*--restricted*) ;; *) exit 1 ;; esac
+read -r question
+case "$question" in *"Choose a truck."*milk*) ;; *) exit 2 ;; esac
+echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"truck\":\"hidden-answer\"}"}'
+read -r correction
+case "$correction" in *"result.truck"*) ;; *) exit 3 ;; esac
+"#;
+    let reply = |truck: &str| {
+        json!({"type":"result","subtype":"success","is_error":false,
+            "result":json!({"truck":truck}).to_string()})
+    };
+    let (_dir, binding) = test_agent(&format!(
+        "{corrected}echo '{}'\ncat >/dev/null",
+        reply("cold")
+    ));
+    let result = goal(source, &[("TESTRUN_AGENT", &binding)]).await;
+    assert_eq!(result.status, Status::Passed, "{result:#?}");
+
+    let (_dir, binding) = test_agent(&format!(
+        "{corrected}echo '{}'\ncat >/dev/null",
+        reply("still-wrong")
+    ));
+    let result = goal(source, &[("TESTRUN_AGENT", &binding)]).await;
+    let failure = result.failure.as_ref().unwrap();
+    assert_eq!(failure.line, 4, "{result:#?}");
+    assert!(
+        failure.message.contains("after one correction"),
+        "{failure:?}"
+    );
+    let report = json!(result).to_string();
+    assert!(!report.contains("hidden-answer") && !report.contains("still-wrong"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_agents_overlap_and_stop_with_a_failed_branch() {
+    let shared = tempfile::tempdir().unwrap();
+    let path = shared.path().display();
+    let (_dir, binding) = test_agent(&format!(
+        r#"read -r question
+touch "{path}/$$"
+while [ "$(ls "{path}" | wc -l)" -lt 2 ]; do sleep 0.05; done
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"ready"}}'
+cat >/dev/null"#
+    ));
+    let source = "version: 1\nsteps:\n  - id: both\n    parallel:\n      - [{id: a, agent: {}, prompt: Hi, returns: string}]\n      - [{id: b, agent: {}, prompt: Hi, returns: string}]\n  - {id: check, assert: \"steps.both.result[1] == 'ready'\"}\n";
+    let result = goal(source, &[("TESTRUN_AGENT", &binding)]).await;
+    assert_eq!(result.status, Status::Passed, "{result:#?}");
+
+    let (_dir, binding) = test_agent("sleep 30");
+    let source = "version: 1\nsteps:\n  - id: both\n    parallel:\n      - [{id: slow, agent: {}, prompt: Hi}]\n      - [{id: fails, run: [/bin/sh, -c, exit 3]}]\n";
+    let result = goal(source, &[("TESTRUN_AGENT", &binding)]).await;
+    assert!(
+        result.failure.as_ref().unwrap().message.contains("fails"),
+        "{result:#?}"
+    );
+    assert!(result.duration_ms < 15_000, "{result:#?}");
+
+    let source = "version: 1\nsteps:\n  - id: both\n    parallel:\n      - [{id: slow, agent: {}, prompt: Hi}]\n      - [{id: note, file: note.txt, contents: hi, timeout_ms: 200}]\n";
+    let result = goal(source, &[("TESTRUN_AGENT", &binding)]).await;
+    assert_eq!(result.failure.as_ref().unwrap().line, 6, "{result:#?}");
+    assert!(result.duration_ms < 15_000, "{result:#?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_temporary_agent_failure_is_retried() {
+    for (status, launches) in [(403, 1), (529, 2)] {
+        let shared = tempfile::tempdir().unwrap();
+        let log = shared.path().join("launches");
+        let record = json!({"type":"result","subtype":"success","is_error":true,
+            "api_error_status":status,"result":"provider-private"});
+        let (_dir, binding) = test_agent(&format!(
+            "echo started >> '{}'\nread -r question\necho '{record}'\ncat >/dev/null",
+            log.display()
+        ));
+        let source = "version: 1\nsteps:\n  - {id: ask, agent: {}, prompt: Hi, retry: {attempts: 2, delay_ms: 1}}\n";
+        let result = goal(source, &[("TESTRUN_AGENT", &binding)]).await;
+        assert_eq!(result.status, Status::Failed, "{result:#?}");
+        assert!(!json!(result).to_string().contains("provider-private"));
+        let started = std::fs::read_to_string(log).unwrap().lines().count();
+        assert_eq!(started, launches, "{status}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn agents_need_an_explicit_binding_and_enforceable_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("sorter.md"), "---\nmodel: sonnet\n---\nSort.").unwrap();
+    std::fs::write(root.join("tools.md"), "---\ntools: [read]\n---\nSort.").unwrap();
+    std::fs::write(root.join("prompt.md"), "Choose a truck.\n").unwrap();
+    let (_dir, binding) = test_agent("exit 1");
+    let load = |step: &str, env: &[(&str, &str)]| {
+        let source = format!(
+            "version: 1\nsteps:\n  - if: false\n    id: maybe\n    then:\n      - {{id: ask, {step}}}\n"
+        );
+        super::load(root, source, &Inputs::fixed(&[], env)).map(drop)
+    };
+    let bound = [("TESTRUN_AGENT", binding.as_str())];
+    load(
+        "agent: {file: sorter.md}, prompt: {file: prompt.md}",
+        &bound,
+    )
+    .unwrap();
+    for (step, problem) in [
+        ("agent: {file: tools.md}, prompt: Hi", "without tools"),
+        ("agent: {harness: codex}, prompt: Hi", "cannot isolate"),
+        ("agent: {model: Other}, prompt: Hi", "does not accept"),
+        (
+            "agent: {file: missing.md}, prompt: Hi",
+            "inside the project",
+        ),
+    ] {
+        let failure = load(step, &bound).unwrap_err();
+        assert!(failure.message.contains(problem), "{failure:?}");
+        assert_eq!(failure.line, 6);
+    }
+    for env in [
+        &[][..],
+        &[("TESTRUN_AGENT", "private-value")],
+        &[(
+            "TESTRUN_AGENT",
+            r#"{"harness":"claude","executable":"claude","connection":"claude"}"#,
+        )],
+    ] {
+        let failure = load("agent: {}, prompt: Hi", env).unwrap_err();
+        assert!(failure.message.contains("TESTRUN_AGENT"), "{failure:?}");
+        assert!(!failure.message.contains("private-value"));
+    }
+}
+
 #[test]
 fn bundled_editor_schema_accepts_the_examples_and_rejects_ambiguous_steps() {
     use canonic_workflow_kit::{SCHEMA, Workflow};
@@ -527,6 +687,7 @@ fn bundled_editor_schema_accepts_the_examples_and_rejects_ambiguous_steps() {
     for source in [
         include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/portable.yml"),
         include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/reminders.yml"),
+        include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/spending.yml"),
         include_str!("../../../../../fixtures/apps/cli/goals/workflow.yml"),
         include_str!("../../../../../fixtures/apps/terminal/goals/workflow.yml"),
         include_str!("../../../../../fixtures/apps/mcp/goals/workflow.yml"),
@@ -542,6 +703,9 @@ fn bundled_editor_schema_accepts_the_examples_and_rejects_ambiguous_steps() {
         json!({"id":"typo","run":["cmd"],"secrets_env":{"KEY":"token"}}),
         json!({"id":"missing","for_each":[],"as":"row"}),
         json!({"id":"wrong","http":"GET","connection":"api","body":{}}),
+        json!({"id":"silent","agent":"helper"}),
+        json!({"id":"both","agent":{},"prompt":"Hi","returns":"string","output":{}}),
+        json!({"id":"loose","agent":{"skills":["all"]},"prompt":"Hi"}),
     ] {
         let value = json!({"version":1,"steps":[step]});
         assert!(crate::schema::validate_at(&schema, &value, "workflow").is_err());

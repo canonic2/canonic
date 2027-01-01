@@ -123,8 +123,14 @@ impl Lane {
         result: Value,
         error: Option<String>,
     ) -> Result<(), Failure> {
-        if error.is_none() && step.returns.is_some_and(|ty| !ty.accepts(&result)) {
-            return Err(step.invalid("step returned the wrong type"));
+        if error.is_none()
+            && let Some(contract) = &step.output
+            && let Err(problems) = contract.check(&result)
+        {
+            return Err(step.invalid(format!(
+                "step returned an unexpected result: {}",
+                problems.join("; ")
+            )));
         }
         let mut value = json!({"ok":error.is_none()});
         value["error"] = error.into();
@@ -210,6 +216,7 @@ impl Lane {
             action,
             env,
             secret_env: effect.secrets.clone(),
+            output: step.output.clone(),
         }))
     }
 

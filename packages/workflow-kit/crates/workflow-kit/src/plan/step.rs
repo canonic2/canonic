@@ -1,6 +1,7 @@
 //! Compile each block in lexical order. Validate unchosen branches too.
 use super::{Error, Inputs, Resources, Steps, Type, present};
 use crate::action::{Effect, literal};
+use crate::contract::Contract;
 use crate::expression::Expr;
 use crate::template::{Names, Template, identifier};
 use serde::Deserialize;
@@ -33,7 +34,8 @@ pub(crate) struct Step {
     pub(crate) id: String,
     pub(crate) line: usize,
     pub(crate) description: String,
-    pub(crate) returns: Option<Type>,
+    /// The result check from `returns` or `output`.
+    pub(crate) output: Option<Arc<Contract>>,
     pub(crate) kind: Kind,
 }
 
@@ -144,6 +146,17 @@ fn take(fields: &mut Map<String, Value>, name: &str) -> Result<String, String> {
     )
 }
 
+fn contract(fields: &mut Map<String, Value>) -> Result<Option<Contract>, String> {
+    match (fields.remove("returns"), fields.remove("output")) {
+        (None, None) => Ok(None),
+        (None, Some(schema)) => Contract::parse(schema).map(Some),
+        (Some(kind), None) => serde_json::from_value::<Type>(kind)
+            .map(|kind| Some(kind.into()))
+            .map_err(|_| "invalid result type".into()),
+        (Some(_), Some(_)) => Err("use either `returns` or `output`".into()),
+    }
+}
+
 const ACTIONS: &[&str] = &[
     "set",
     "assert",
@@ -162,6 +175,7 @@ const ACTIONS: &[&str] = &[
     "browser",
     "device",
     "terminal",
+    "agent",
     "approve",
     "review",
     "snapshot",
@@ -256,11 +270,7 @@ impl Compiler<'_, '_> {
             })
             .transpose()?
             .unwrap_or_default();
-        let returns = f
-            .remove("returns")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|_| "invalid result type")?;
+        let output = contract(f)?.map(Arc::new);
         let keys: Vec<_> = ACTIONS
             .iter()
             .copied()
@@ -299,7 +309,7 @@ impl Compiler<'_, '_> {
             id,
             line,
             description,
-            returns,
+            output,
             kind,
         })
     }

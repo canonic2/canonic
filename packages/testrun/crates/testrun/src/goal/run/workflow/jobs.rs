@@ -1,7 +1,8 @@
-//! Independent programs in parallel branches can run together. Every
-//! launch still goes through the project's binary resolver and isolation.
+//! Independent programs and agents in parallel branches can run together.
+//! Every program launch still goes through the project's binary resolver and
+//! isolation. An agent shares no state with the goal.
 use super::super::{Failure, Runner, command};
-use crate::goal::workflow::Prepared;
+use crate::goal::workflow::{Prepared, Question};
 use canonic_workflow_kit::{Action, Completion, Dispatch, FailureKind, Source, script};
 use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use serde_json::{Value, json};
@@ -9,7 +10,7 @@ use std::io::Write;
 use std::time::Instant;
 use tokio::sync::watch;
 
-/// Keep the running commands outside the goal timeout. A failed branch or
+/// Keep the running work outside the goal timeout. A failed branch or
 /// the overall deadline must stop and settle the others before evidence is read.
 pub(in crate::goal::run) struct Programs {
     pub(super) active: FuturesUnordered<BoxFuture<'static, Finished>>,
@@ -27,6 +28,27 @@ impl Programs {
     pub(super) fn push(&self, job: Job) {
         self.active
             .push(Box::pin(job.execute(self.cancelled.subscribe())));
+    }
+
+    pub(super) fn ask(&self, question: Question, ticket: u64, line: usize, deadline: Instant) {
+        let mut cancelled = self.cancelled.subscribe();
+        self.active.push(Box::pin(async move {
+            let stopped = async {
+                let _ = cancelled.wait_for(|stop| *stop).await;
+            };
+            let completion = tokio::select! {
+                biased;
+                () = stopped => {
+                    Completion::Failure(FailureKind::Failed, "Agent cancelled".into())
+                }
+                completion = question.answer(deadline) => completion,
+            };
+            Finished {
+                ticket,
+                line,
+                work: Work::Agent(completion),
+            }
+        }));
     }
 
     pub(in crate::goal::run) async fn stop(&mut self, runner: &mut Runner<'_>) {
@@ -61,10 +83,17 @@ pub(super) struct Job {
 pub(super) struct Finished {
     pub(super) ticket: u64,
     line: usize,
-    argv: Vec<String>,
-    expect_exit: i32,
-    outcome: crate::error::Result<command::Outcome>,
-    script: Option<Script>,
+    work: Work,
+}
+
+enum Work {
+    Program {
+        argv: Vec<String>,
+        expect_exit: i32,
+        outcome: crate::error::Result<command::Outcome>,
+        script: Option<Script>,
+    },
+    Agent(Completion),
 }
 
 impl Job {
@@ -89,10 +118,12 @@ impl Job {
         Finished {
             ticket: self.ticket,
             line: self.line,
-            argv: self.argv,
-            expect_exit: self.expect_exit,
-            outcome,
-            script: self.script,
+            work: Work::Program {
+                argv: self.argv,
+                expect_exit: self.expect_exit,
+                outcome,
+                script: self.script,
+            },
         }
     }
 }
@@ -163,15 +194,17 @@ impl Runner<'_> {
     }
 
     pub(super) fn receipt(&mut self, finished: Finished) -> Result<Completion, Box<Failure>> {
-        let Finished {
-            line,
-            argv,
-            script,
-            expect_exit,
-            outcome,
-            ..
-        } = finished;
+        let line = finished.line;
         self.line = line;
+        let (argv, expect_exit, outcome, script) = match finished.work {
+            Work::Agent(completion) => return Ok(completion),
+            Work::Program {
+                argv,
+                expect_exit,
+                outcome,
+                script,
+            } => (argv, expect_exit, outcome, script),
+        };
         let mut outcome = outcome.map_err(|e| self.failure(line, e.message))?;
         let code = outcome.code;
         self.leftovers.append(&mut outcome.leftovers);

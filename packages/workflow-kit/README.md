@@ -37,7 +37,7 @@ use the component that provides the API you need.
 
 | Crate | Use |
 | --- | --- |
-| `canonic-workflow-kit-core` | Action, capability, language and source types and JSON data limits |
+| `canonic-workflow-kit-core` | Action, agent, capability, language and source types and JSON data limits |
 | `canonic-workflow-kit-scripts` | Prepare Node, Python and shell scripts and decode results without a YAML parser |
 
 ## Guides
@@ -47,6 +47,8 @@ use the component that provides the API you need.
 - [Use the editor schema](crates/workflow-kit/src/workflow.schema.json) for completion and shape checks.
 - [Packing list](crates/workflow-kit/examples/portable.yml) and [its host](crates/workflow-kit/examples/host.rs) show
   Python passing a typed result to Node.
+- [Categorize spending](crates/workflow-kit/examples/spending.yml) asks an agent for
+  judgment, then checks its answer in Python.
 - [Development](DEVELOPMENT.md) lists the local tools and checks.
 
 See the [license](LICENSE) and [changelog](CHANGELOG.md).

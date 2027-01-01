@@ -1,7 +1,9 @@
 //! Versioned workflow documents and their preflight checks.
 mod step;
-use crate::action::{Capability, Resources, Target};
+use crate::action::{AgentSource, Capability, Resources, Target};
+use crate::agent;
 use crate::template::{Names, identifier};
+use crate::yaml;
 use canonic_workflow_kit_core::check_inputs;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
@@ -44,6 +46,21 @@ pub enum Type {
 }
 
 impl Type {
+    /// The name a document uses for this type.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Integer => "integer",
+            Self::Number => "number",
+            Self::Boolean => "boolean",
+            Self::Object => "object",
+            Self::Array => "array",
+            Self::Null => "null",
+            Self::Any => "any",
+        }
+    }
+
     #[must_use]
     pub fn accepts(self, value: &Value) -> bool {
         match self {
@@ -60,7 +77,9 @@ impl Type {
 }
 
 /// Parse a present field even when its value is explicitly null.
-fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
 
@@ -101,6 +120,8 @@ struct Document {
     connections: Vec<String>,
     #[serde(default)]
     secrets: Vec<String>,
+    #[serde(default)]
+    agents: BTreeMap<String, Value>,
     #[serde(default)]
     triggers: Vec<Trigger>,
     #[serde(default, rename = "use")]
@@ -157,6 +178,20 @@ fn declarations(values: Vec<String>, kind: &str) -> Result<BTreeSet<String>, Err
         }
     }
     Ok(set)
+}
+
+fn agents(values: BTreeMap<String, Value>) -> Result<BTreeMap<String, Arc<AgentSource>>, Error> {
+    values
+        .into_iter()
+        .map(|(name, value)| {
+            if !identifier(&name) {
+                return Err(Error::document("invalid agent name"));
+            }
+            let agent = agent::definition(value)
+                .map_err(|e| Error::document(format!("agent `{name}`: {e}")))?;
+            Ok((name, Arc::new(agent)))
+        })
+        .collect()
 }
 
 fn names(inputs: &Inputs) -> Result<Names, Error> {
@@ -232,26 +267,7 @@ impl Workflow {
     /// # Errors
     /// Rejects malformed, excessive, ambiguous or unsupported documents.
     pub fn parse(source: &str) -> Result<Self, Error> {
-        if source.len() > 1_048_576 {
-            return Err(Error::document("workflow exceeds 1 MiB"));
-        }
-        let options = serde_saphyr::options! {
-            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
-            strict_booleans: true, reject_unsupported_tags: true, with_snippet: false,
-            budget: serde_saphyr::budget! {
-                max_depth:48, max_documents:1, max_nodes:50_000, max_aliases:0,
-                max_anchors:0, max_total_scalar_bytes:1_048_576
-            },
-        };
-        let doc: Document = serde_saphyr::from_str_with_options(source, options).map_err(|e| {
-            Error::at(
-                e.location()
-                    .and_then(|loc| usize::try_from(loc.line()).ok())
-                    .unwrap_or(1),
-                format!("invalid workflow: {e}"),
-            )
-        })?;
-        Self::compile(doc)
+        Self::compile(yaml::read(source, "workflow")?)
     }
 
     fn compile(doc: Document) -> Result<Self, Error> {
@@ -270,6 +286,7 @@ impl Workflow {
             ));
         }
         let secrets = declarations(doc.secrets, "secret")?;
+        let agents = agents(doc.agents)?;
         let mut required = BTreeSet::new();
         if doc.fixtures.iter().any(|s| s.trim().is_empty()) {
             return Err(Error::document("empty fixture"));
@@ -281,6 +298,7 @@ impl Workflow {
         let mut resources = Resources {
             connections: &connections,
             secrets: &secrets,
+            agents: &agents,
             required: &mut required,
             targets: &mut targets,
         };

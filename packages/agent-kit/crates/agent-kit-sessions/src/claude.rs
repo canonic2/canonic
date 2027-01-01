@@ -1,11 +1,13 @@
 //! Claude Code account selection, command construction and login checks.
 mod discovery;
+mod isolated;
 mod launch;
 mod profile;
 #[cfg(test)]
 mod tests;
 mod turn;
 
+pub use isolated::IsolatedConversation;
 pub use launch::{ClaudeOptions, ClaudeRequest, SystemPrompt};
 pub use profile::{PendingProfile, ProfileError};
 pub use turn::{ClaudeDecoder, Event, Turn};

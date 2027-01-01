@@ -83,9 +83,35 @@ impl Runner<'_> {
                         programs.push(job);
                         continue;
                     }
+                    if let Action::Agent {
+                        agent,
+                        prompt,
+                        input,
+                    } = &request.action
+                    {
+                        let question = plan
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| {
+                                agents.question(agent, prompt, input, request.output.clone())
+                            })
+                            .ok_or_else(|| self.failure(self.line, "Agent unavailable"))?;
+                        programs.ask(question, request.ticket, request.line, deadline);
+                        continue;
+                    }
                     // Stateful operations use the same current page, app, program
-                    // and files. Settle other writers before touching that state.
-                    while let Some(done) = programs.active.next().await {
+                    // and files. Settle other work before touching that state, but
+                    // never past this step's own deadline.
+                    while let Some(done) =
+                        tokio::time::timeout_at(deadline.into(), programs.active.next())
+                            .await
+                            .map_err(|_| {
+                                self.failure(
+                                    request.line,
+                                    "Step deadline reached while waiting for parallel work",
+                                )
+                            })?
+                    {
                         self.finish_job(&mut run, start, done)?;
                     }
                     self.line = request.line;
@@ -245,7 +271,10 @@ impl Runner<'_> {
                 )
                 .await);
             }
-            Action::Run { .. } | Action::Script { .. } | Action::Approve(_) => {
+            Action::Run { .. }
+            | Action::Script { .. }
+            | Action::Agent { .. }
+            | Action::Approve(_) => {
                 unreachable!("handled before dispatch")
             }
         };

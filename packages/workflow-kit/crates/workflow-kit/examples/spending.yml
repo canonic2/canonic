@@ -1,0 +1,60 @@
+version: 1
+name: Categorize spending
+description: |
+  Python reads and totals the amounts. An agent only chooses a category for
+  each transaction, and Python checks its answer before using it.
+permissions: [python, agent]
+inputs:
+  transactions:
+    type: array
+    default:
+      - { id: t1, payee: Acme Grocer, amount: "42.10" }
+      - { id: t2, payee: Acme Rail, amount: "18.05" }
+      - { id: t3, payee: Acme Grocer, amount: "7.95" }
+agents:
+  bookkeeper:
+    tools: []
+    instructions: |
+      You categorize bank transactions.
+      Use "other" when you aren't sure.
+steps:
+  - id: categorize
+    agent: bookkeeper
+    prompt: Give every transaction exactly one category.
+    with:
+      transactions: ${{ inputs.transactions }}
+    output:
+      type: object
+      required: [labels]
+      additionalProperties: false
+      properties:
+        labels:
+          type: array
+          items:
+            type: object
+            required: [id, category]
+            additionalProperties: false
+            properties:
+              id: { type: string }
+              category: { enum: [groceries, transport, housing, other] }
+    timeout_ms: 300000
+  - id: totals
+    python: |
+      from collections import defaultdict
+      from decimal import Decimal
+
+      def main(transactions, labels):
+          ids = [label["id"] for label in labels]
+          if sorted(ids) != sorted(t["id"] for t in transactions):
+              raise ValueError("every transaction needs exactly one category")
+          category = {label["id"]: label["category"] for label in labels}
+          totals = defaultdict(Decimal)
+          for transaction in transactions:
+              totals[category[transaction["id"]]] += Decimal(transaction["amount"])
+          return {name: str(total) for name, total in sorted(totals.items())}
+    with:
+      transactions: ${{ inputs.transactions }}
+      labels: ${{ steps.categorize.result.labels }}
+    returns: object
+outputs:
+  totals: ${{ steps.totals.result }}

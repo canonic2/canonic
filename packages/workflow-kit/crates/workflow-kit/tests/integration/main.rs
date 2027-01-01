@@ -1,9 +1,10 @@
 //! Exercise documents through the API a host uses.
 use canonic_workflow_kit::{
-    Action, Capability, Completion, Dispatch, Event, FailureKind, Map, Run, RunError, Workflow,
+    Action, AgentSource, Capability, Completion, Dispatch, Event, FailureKind, Map, Run, RunError,
+    Source, Target, Workflow,
 };
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn request(run: &mut Run<'_>, t: u64) -> Dispatch {
     match run.poll(t).expect("poll workflow for the next dispatch") {
@@ -91,6 +92,18 @@ fn preflight_rejects_invalid_documents_before_dispatch() {
         "version: 1\nsteps: [{id: x, run: [a], secret_env: {TOKEN: missing}}]",
         "version: 1\npermissions: []\nsteps: [{id: x, node: foo}]",
         "version: 1\nworkflows: {sub: {steps: [{id: y, call: sub}]}}\nsteps: [{id: x, call: sub}]",
+        "version: 1\nsteps: [{id: x, agent: missing, prompt: Hi}]",
+        "version: 1\nsteps: [{id: x, agent: {}}]",
+        "version: 1\nsteps: [{id: x, agent: {}, prompt: ' '}]",
+        "version: 1\nsteps: [{id: x, agent: {}, prompt: 'Hi ${{ inputs }}'}]",
+        "version: 1\nsteps: [{id: x, agent: {skills: [a]}, prompt: Hi}]",
+        "version: 1\nsteps: [{id: x, agent: {tools: [a, a]}, prompt: Hi}]",
+        "version: 1\nsteps: [{id: x, agent: {file: ../a.md}, prompt: Hi}]",
+        "version: 1\nsteps: [{id: x, agent: {}, prompt: Hi, with: text}]",
+        "version: 1\npermissions: []\nsteps: [{id: x, agent: {}, prompt: Hi}]",
+        "version: 1\nagents: {a: {model: ''}}\nsteps: [{id: x, set: 1}]",
+        "version: 1\nsteps: [{id: x, set: 1, returns: integer, output: {type: integer}}]",
+        "version: 1\nsteps: [{id: x, set: 1, output: {pattern: a}}]",
     ] {
         assert!(Workflow::parse(body).is_err(), "accepted {body}");
     }
@@ -360,6 +373,114 @@ outputs: [ '${{ steps.inner.result }}', '${{ steps.outer.result }}' ]
     .unwrap();
     let mut run = doc.start(Map::new(), &BTreeSet::new()).unwrap();
     assert!(matches!(run.poll(0),Ok(Event::Complete(v)) if v==json!([[true,false],true])));
+}
+
+#[test]
+fn an_agent_step_gives_the_host_a_closed_request_and_a_checked_result() {
+    let plan = Workflow::parse(include_str!("../../examples/spending.yml")).unwrap();
+    assert!(plan.required().contains(&Capability::Agent));
+    let (
+        _,
+        Target::Agent {
+            agent: admitted, ..
+        },
+    ) = &plan.targets()[0]
+    else {
+        panic!("expected an agent target");
+    };
+    let inputs = plan.arguments(&BTreeMap::new()).unwrap();
+    assert!(plan.start(inputs.clone(), &BTreeSet::new()).is_err());
+
+    let answer = json!({"labels":[{"id":"t1","category":"groceries"}]});
+    for (result, valid) in [
+        (answer.clone(), true),
+        (json!({"labels":[{"id":"t1","category":"fun"}]}), false),
+    ] {
+        let mut run = plan.start(inputs.clone(), plan.required()).unwrap();
+        let dispatch = request(&mut run, 0);
+        assert_eq!(dispatch.deadline_ms, Some(300_000));
+        let output = dispatch.output.expect("the host sees the output schema");
+        assert_eq!(output.check(&result).is_ok(), valid);
+        let Action::Agent {
+            agent,
+            prompt: Source::Inline(prompt),
+            input,
+        } = dispatch.action
+        else {
+            panic!("expected an agent request");
+        };
+        assert_eq!(&agent, admitted);
+        let AgentSource::Inline(agent) = agent.as_ref() else {
+            panic!("expected the agent's definition");
+        };
+        assert_eq!(agent.harness, None);
+        assert!(agent.tools.is_empty());
+        assert!(agent.instructions.starts_with("You categorize"));
+        assert_eq!(prompt, "Give every transaction exactly one category.");
+        assert_eq!(input["transactions"][0]["id"], "t1");
+        run.complete(dispatch.ticket, 1, Completion::Success(result))
+            .unwrap();
+        if valid {
+            let Action::Script { input, .. } = request(&mut run, 1).action else {
+                panic!("expected the totals script");
+            };
+            assert_eq!(input["labels"], answer["labels"]);
+        } else {
+            assert!(
+                matches!(run.poll(1), Ok(Event::Failed(f)) if f.kind == FailureKind::Invalid
+                    && f.message.contains("result.labels[0].category"))
+            );
+        }
+    }
+}
+
+#[test]
+fn agents_and_prompts_can_come_from_files_or_the_step() {
+    let plan = Workflow::parse(
+        r"
+version: 1
+agents:
+  reviewer: {file: agents/reviewer.md}
+steps:
+  - id: review
+    agent: reviewer
+    prompt: {file: prompts/review.md}
+  - id: summarize
+    agent: {harness: claude, model: sonnet, tools: [search]}
+    prompt: Summarize these findings.
+    with: {findings: '${{ steps.review.result }}'}
+    returns: string
+",
+    )
+    .unwrap();
+    let targets: Vec<_> = plan.targets().iter().map(|(_, target)| target).collect();
+    assert_eq!(
+        *targets[0],
+        Target::Agent {
+            agent: AgentSource::File("agents/reviewer.md".into()).into(),
+            prompt: Source::File("prompts/review.md".into()),
+        }
+    );
+    let Target::Agent { agent, .. } = targets[1] else {
+        panic!("expected an agent target");
+    };
+    let AgentSource::Inline(agent) = agent.as_ref() else {
+        panic!("expected the inline agent");
+    };
+    assert_eq!(agent.harness.as_deref(), Some("claude"));
+    assert_eq!(agent.tools, ["search"]);
+}
+
+#[test]
+fn output_checks_the_result_of_any_step() {
+    let plan = Workflow::parse(
+        "version: 1\nsteps: [{id: x, set: {count: 0}, output: {properties: {count: {minimum: 1}}}}]",
+    )
+    .unwrap();
+    let mut run = plan.start(Map::new(), plan.required()).unwrap();
+    assert!(
+        matches!(run.poll(0), Ok(Event::Failed(f)) if f.message.contains("result.count: number is too small"))
+    );
 }
 
 #[test]

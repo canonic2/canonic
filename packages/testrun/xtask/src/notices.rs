@@ -18,6 +18,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit-core",
     "canonic-agent-kit-files",
     "canonic-agent-kit-registration",
+    "canonic-agent-kit-sessions",
     "canonic-agent-kit-usage",
     "canonic-agent-kit-worktree",
     "canonic-connection-kit",

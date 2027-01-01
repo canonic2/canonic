@@ -8,3 +8,5 @@ permissions, runs actions and handles approvals.
 [Prepare reminders](../crates/workflow-kit/examples/reminders.yml) uses a connection and only
 asks for approval when a record meets a threshold. [Prepare a packing
 list](../crates/workflow-kit/examples/portable.yml) transfers an object from Python to Node.
+[Categorize spending](../crates/workflow-kit/examples/spending.yml) asks an agent for judgment
+and checks its answer in Python.
