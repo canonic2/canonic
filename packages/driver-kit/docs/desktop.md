@@ -5,6 +5,9 @@ the target path, identity, strategy, helper executable and lease directory.
 Keep these separate from workflow input. Calls block, so use a dedicated
 worker and set the native timeout above the expected startup and exit times.
 
+A session works through accessibility actions. To use the pointer and keyboard
+or to record video, see [Control a desktop](desktop-control.md).
+
 ```rust
 use canonic_driver_kit::{element::Selector, desktop::{
     Action, Assurance, Mode, Plan, Session, Strategy, native::{Native, Platform}

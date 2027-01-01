@@ -1,5 +1,10 @@
-//! One authorized application per session. A host selects the adapter, target,
-//! launch policy and evidence destination. Input never uses the global desktop.
+//! Desktop automation at the level of access a host grants.
+//!
+//! [`Session`] drives one application through accessibility actions and never
+//! uses the operator's pointer or keyboard. [`Controller`] adds pointer, keyboard,
+//! screenshots and recordings for one application or the whole desktop. A host
+//! selects the adapter, target, policy and evidence destination.
+mod controller;
 mod observation;
 mod session;
 
@@ -7,8 +12,14 @@ pub mod native;
 
 use canonic_driver_kit_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::{num::NonZeroU32, path::PathBuf};
+use std::{
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+};
 
+pub use controller::{
+    Access, Button, Capture, Clip, Controller, Delivery, Input, Scope, Surface, SurfaceId, Surfaces,
+};
 pub use observation::{Control, Snapshot};
 pub use session::Session;
 
@@ -62,15 +73,7 @@ pub struct Plan {
 
 impl Plan {
     fn validate(&self) -> Result<()> {
-        if !self.path.is_absolute()
-            || self.path.to_str().is_none_or(|s| s.contains('\0'))
-            || self.application.trim().is_empty()
-            || self.application.contains('\0')
-        {
-            return Err(Error::invalid(
-                "expected an absolute path and application identity",
-            ));
-        }
+        identity(&self.path, &self.application)?;
         if let Strategy::AgentHandoff { agent } = &self.strategy
             && (!agent.is_absolute()
                 || agent == &self.path
@@ -144,6 +147,20 @@ pub trait Backend {
     /// # Errors
     /// Release the session, terminating only owned instances. Safe after partial open.
     fn close(&mut self) -> Result<()>;
+}
+
+/// Check the host-supplied identity of one application.
+fn identity(path: &Path, application: &str) -> Result<()> {
+    if !path.is_absolute()
+        || path.to_str().is_none_or(|s| s.contains('\0'))
+        || application.trim().is_empty()
+        || application.contains('\0')
+    {
+        return Err(Error::invalid(
+            "expected an absolute path and application identity",
+        ));
+    }
+    Ok(())
 }
 
 fn unavailable() -> Error {

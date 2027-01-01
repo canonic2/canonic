@@ -3,7 +3,8 @@
 mod pipe;
 
 use crate::{
-    Action, Assurance, Backend, Mode, Plan, Snapshot, State, Strategy, unavailable, uncertain,
+    Access, Action, Assurance, Backend, Delivery, Mode, Plan, Scope, Snapshot, State, Strategy,
+    unavailable, uncertain,
 };
 use canonic_driver_kit_core::error::{Error, Result};
 use pipe::Pipe;
@@ -14,6 +15,8 @@ use std::{fs::File, path::PathBuf, process::Command, time::Duration};
 /// Source for a host-built macOS owner and its optional fixed-target agent.
 pub const MACOS_OWNER: &str = include_str!("../native/macos/Owner.swift");
 pub const MACOS_AGENT: &str = include_str!("../native/macos/Agent.swift");
+/// Source for the host-built macOS helper behind [`crate::Controller`].
+pub const MACOS_CONTROLLER: &str = include_str!("../native/macos/Controller.swift");
 /// Source for adapters to deploy alongside an authorized host.
 pub const LINUX: &str = include_str!("../native/linux.py");
 pub const WINDOWS: &str = include_str!("../native/windows.ps1");
@@ -50,17 +53,67 @@ impl Native {
         }
     }
 
-    fn call<T: DeserializeOwned>(&mut self, request: &Value, input: bool) -> Result<T> {
+    pub(crate) fn call<T: DeserializeOwned>(&mut self, request: &Value, input: bool) -> Result<T> {
         self.active
             .as_mut()
             .ok_or_else(disconnected)?
             .0
             .call(request, input)
     }
-}
 
-impl Backend for Native {
-    fn admit(&self, plan: &Plan) -> Result<()> {
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Refuse access this platform cannot provide as requested.
+    pub(crate) fn admit_access(&self, access: &Access) -> Result<()> {
+        self.configured()?;
+        match (self.platform, &access.scope, access.input) {
+            (Platform::IsolatedHost, ..)
+            | (Platform::Mac, Scope::Application { .. }, _)
+            | (Platform::Mac, Scope::Desktop, Delivery::None | Delivery::Shared) => Ok(()),
+            _ => Err(unavailable()),
+        }
+    }
+
+    /// Take the lease, start the helper and open `request` under `name`.
+    pub(crate) fn acquire<T: DeserializeOwned>(
+        &mut self,
+        name: &str,
+        request: &Value,
+    ) -> Result<T> {
+        if self.active.is_some() {
+            return Err(busy());
+        }
+        let lease = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.lock)
+            .map_err(|_| Error::new("LEASE_UNAVAILABLE", "cannot open desktop lease"))?;
+        lease.try_lock().map_err(|_| busy())?;
+        self.active = Some((Pipe::start(&mut self.command, self.timeout)?, lease));
+        if matches!(self.platform, Platform::IsolatedHost) {
+            let admitted: Value = self.call(&json!({"op":"admit", (name):request}), false)?;
+            if admitted != *request {
+                return Err(unavailable());
+            }
+        }
+        // The helper holds the companion lock until exit, including when
+        // the manager disappears during a request or shutdown.
+        self.call(
+            &json!({
+                "op":"open", (name):request,
+                "lease":self.lock.with_added_extension("owner"),
+                "timeout_ms":self.timeout.as_millis()
+            }),
+            false,
+        )
+    }
+
+    /// Check the lease path and timeout every helper needs.
+    fn configured(&self) -> Result<()> {
         if !self.lock.is_absolute()
             || self.lock.to_str().is_none()
             || self.timeout.is_zero()
@@ -70,6 +123,13 @@ impl Backend for Native {
                 "expected an absolute lease path and a bounded timeout",
             ));
         }
+        Ok(())
+    }
+}
+
+impl Backend for Native {
+    fn admit(&self, plan: &Plan) -> Result<()> {
+        self.configured()?;
         if plan.assurance == Assurance::Enforced && !matches!(self.platform, Platform::IsolatedHost)
         {
             return Err(unavailable());
@@ -105,34 +165,7 @@ impl Backend for Native {
 
     fn open(&mut self, plan: &Plan) -> Result<State> {
         self.admit(plan)?;
-        if self.active.is_some() {
-            return Err(busy());
-        }
-        let lease = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&self.lock)
-            .map_err(|_| Error::new("LEASE_UNAVAILABLE", "cannot open desktop lease"))?;
-        lease.try_lock().map_err(|_| busy())?;
-        self.active = Some((Pipe::start(&mut self.command, self.timeout)?, lease));
-        if matches!(self.platform, Platform::IsolatedHost) {
-            let admitted: Value = self.call(&json!({"op":"admit","plan":plan}), false)?;
-            if admitted != json!(plan) {
-                return Err(unavailable());
-            }
-        }
-        // The helper holds the companion lock until exit, including when
-        // the manager disappears during a request or shutdown.
-        self.call(
-            &json!({
-                "op":"open", "plan":plan,
-                "lease":self.lock.with_added_extension("owner"),
-                "timeout_ms":self.timeout.as_millis()
-            }),
-            false,
-        )
+        self.acquire("plan", &json!(plan))
     }
 
     fn observe(&mut self) -> Result<Snapshot> {

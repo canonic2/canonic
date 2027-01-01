@@ -189,7 +189,7 @@ fn stale() -> Error {
     Error::new("STALE_TARGET", "desktop application identity changed")
 }
 
-fn terminal(error: &Error) -> bool {
+pub(crate) fn terminal(error: &Error) -> bool {
     matches!(
         error.code.as_str(),
         "INPUT_UNCERTAIN"

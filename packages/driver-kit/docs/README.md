@@ -1,7 +1,8 @@
 # Use Driver Kit
 
 For application launch, attachment and background controls on a desktop,
-see [Desktop sessions](desktop.md).
+see [Desktop sessions](desktop.md). For pointer and keyboard input, screenshots
+and recordings, see [Control a desktop](desktop-control.md).
 
 Driver Kit provides concrete Rust drivers for browsers, Android devices, iOS
 simulators and physical iOS devices, desktop apps, and isolated command-line,
@@ -26,7 +27,8 @@ Add only the crates your application needs, or enable a platform feature on
   continuous media streaming, playback buttons and bundled XCTest runner sources
   via `canonic_driver_kit_ios::runner`).
 - **Desktop** (`canonic-driver-kit-desktop`): macOS, Windows and Linux desktop
-  sessions with bundled native accessibility helpers.
+  sessions with bundled native accessibility helpers, and macOS pointer,
+  keyboard, screenshot and recording control.
 - **Program / Terminal / MCP** (`canonic-driver-kit-program`): isolated CLI
   command runner, PTY/`vt100` terminal emulator with PNG frame rendering, MCP
   stdio/HTTP target client, and run-root/guard/container isolation.

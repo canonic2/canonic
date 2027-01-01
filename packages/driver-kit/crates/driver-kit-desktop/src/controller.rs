@@ -1,0 +1,288 @@
+//! Pointer, keyboard, screenshots and recordings under one host-issued grant.
+//! A grant covers the whole desktop or one running application.
+mod input;
+
+use crate::{Backend, native::Native, session::terminal};
+use canonic_driver_kit_core::error::{Error, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub use input::{Button, Input};
+
+/// What a controller can see and reach.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Scope {
+    /// Every display, window and application in the session.
+    Desktop,
+    /// The windows of one running application.
+    Application {
+        /// Absolute bundle path on macOS, executable path elsewhere.
+        path: PathBuf,
+        /// Expected bundle identifier on macOS, host application key elsewhere.
+        application: String,
+        pid: NonZeroU32,
+    },
+}
+
+/// Whose pointer and keyboard deliver input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    /// Observation only.
+    None,
+    /// Leave the operator's pointer and keyboard alone. Never falls back to `Shared`.
+    Isolated,
+    /// Use the operator's own pointer and keyboard.
+    Shared,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capture {
+    None,
+    Screenshot,
+    /// Screenshots and video files.
+    Recording,
+}
+
+/// A host-issued grant. Never deserialize this from an input request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Access {
+    pub scope: Scope,
+    pub input: Delivery,
+    pub capture: Capture,
+}
+
+impl Access {
+    fn validate(&self) -> Result<()> {
+        if self.input == Delivery::None && self.capture == Capture::None {
+            return Err(Error::invalid("desktop access grants nothing"));
+        }
+        if let Scope::Application {
+            path, application, ..
+        } = &self.scope
+        {
+            crate::identity(path, application)?;
+        }
+        Ok(())
+    }
+}
+
+/// A display or window reported by [`Controller::surfaces`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum SurfaceId {
+    Display(u32),
+    Window(u32),
+}
+
+/// Bounds use the desktop's own coordinates. Input uses fractions of the surface.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Surface {
+    pub id: SurfaceId,
+    /// Empty for displays, and for macOS windows without Screen Recording permission.
+    pub title: String,
+    /// The process that owns a window.
+    pub pid: Option<NonZeroU32>,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One page of the list taken by the latest first page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Surfaces {
+    pub items: Vec<Surface>,
+    /// Pass this as `after` for the next page.
+    pub next: Option<SurfaceId>,
+}
+
+/// A finalized recording at the path the host chose.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct Clip {
+    pub duration_ms: u64,
+    pub bytes: u64,
+}
+
+/// Calls block. Run them on a dedicated worker.
+pub struct Controller {
+    native: Native,
+    access: Access,
+    listed: Vec<Surface>,
+    failed: bool,
+}
+
+const PAGE_BYTES: usize = 256 * 1024;
+
+impl Controller {
+    /// # Errors
+    /// Refuse unsupported access before starting a helper.
+    pub fn open(mut native: Native, access: Access) -> Result<Self> {
+        access.validate()?;
+        native.admit_access(&access)?;
+        if let Err(mut cause) = native.acquire::<Value>("access", &json!(access)) {
+            if let Err(cleanup) = native.close() {
+                cause = cause.details(json!({"cleanup": cleanup.code}));
+            }
+            return Err(cause);
+        }
+        Ok(Self {
+            native,
+            access,
+            listed: Vec::new(),
+            failed: false,
+        })
+    }
+
+    /// List 1 to 100 displays and windows in scope, windows front to back.
+    /// Without `after`, take a new list. Input and capture refer to the latest one.
+    ///
+    /// # Errors
+    /// Returns transport or target identity errors. An `after` outside the
+    /// latest list returns `STALE_ELEMENT`; start again without it.
+    pub fn surfaces(&mut self, limit: usize, after: Option<SurfaceId>) -> Result<Surfaces> {
+        if !(1..=100).contains(&limit) {
+            return Err(Error::invalid("surface limit must be between 1 and 100"));
+        }
+        let start = if let Some(after) = after {
+            let last = self.listed.iter().position(|s| s.id == after);
+            last.ok_or_else(|| Error::new("STALE_ELEMENT", "list the desktop surfaces again"))? + 1
+        } else {
+            self.listed = self.call(&json!({"op":"surfaces"}), false)?;
+            0
+        };
+        let rest = &self.listed[start..];
+        let mut bytes = 2;
+        let mut count = 0;
+        for surface in rest.iter().take(limit) {
+            bytes += json!(surface).to_string().len() + 1;
+            // A surface larger than the whole budget still gets its own page.
+            if count > 0 && bytes > PAGE_BYTES {
+                break;
+            }
+            count += 1;
+        }
+        let items = rest[..count].to_vec();
+        let next = (count < rest.len()).then(|| items[count - 1].id);
+        Ok(Surfaces { items, next })
+    }
+
+    /// Deliver one complete action. No button or key stays pressed afterwards.
+    ///
+    /// # Errors
+    /// Refuse ungranted, invalid, moved, covered or out-of-scope targets. Never
+    /// retry when the result is uncertain.
+    pub fn input(&mut self, input: &Input) -> Result<()> {
+        let granted = match self.access.input {
+            Delivery::None => false,
+            // Changing the focus affects the operator.
+            Delivery::Isolated => !matches!(input, Input::Focus { .. }),
+            Delivery::Shared => true,
+        };
+        if !granted {
+            return Err(denied());
+        }
+        let action = input.encode(self.native.timeout())?;
+        self.call::<bool>(&json!({"op":"input","action":action}), true)?;
+        Ok(())
+    }
+
+    /// Capture one surface as PNG. With application scope, a display shows
+    /// only that application's windows.
+    ///
+    /// # Errors
+    /// Refuse ungranted captures and surfaces that changed since the latest list.
+    pub fn screenshot(&mut self, surface: SurfaceId) -> Result<Vec<u8>> {
+        if self.access.capture == Capture::None {
+            return Err(denied());
+        }
+        let data: String = self.call(&json!({"op":"screenshot","surface":surface}), false)?;
+        data_encoding::BASE64
+            .decode(data.as_bytes())
+            .map_err(|_| Error::new("INVALID_OBSERVATION", "invalid desktop screenshot"))
+    }
+
+    /// Start recording one surface to a new MP4 file. Recording ends at
+    /// `limit`, on [`Self::finish_recording`] or when the controller closes.
+    ///
+    /// # Errors
+    /// Refuse ungranted recordings, existing files and a second recording.
+    pub fn record(&mut self, surface: SurfaceId, file: &Path, limit: Duration) -> Result<()> {
+        if self.access.capture != Capture::Recording {
+            return Err(denied());
+        }
+        if !(Duration::from_millis(100)..=Duration::from_mins(10)).contains(&limit) {
+            return Err(Error::invalid(
+                "recording limit must be between 100 ms and 10 minutes",
+            ));
+        }
+        if !file.is_absolute()
+            || file.extension().is_none_or(|e| e != "mp4")
+            || file.to_str().is_none_or(|s| s.contains('\0'))
+        {
+            return Err(Error::invalid("expected an absolute .mp4 path"));
+        }
+        self.call::<bool>(
+            &json!({"op":"record","surface":surface,"file":file,"limit_ms":limit.as_millis()}),
+            false,
+        )?;
+        Ok(())
+    }
+
+    /// Finalize the recording, including one that already reached its limit.
+    /// A controller that stopped after a failed action can still keep its evidence.
+    ///
+    /// # Errors
+    /// Reports a missing or failed recording.
+    pub fn finish_recording(&mut self) -> Result<Clip> {
+        if self.access.capture != Capture::Recording {
+            return Err(denied());
+        }
+        self.native.call(&json!({"op":"finish_recording"}), false)
+    }
+
+    /// Finalize any recording and release the desktop.
+    ///
+    /// # Errors
+    /// Reports release failure. Dropping instead only attempts cleanup.
+    pub fn close(mut self) -> Result<()> {
+        self.native.close()
+    }
+
+    fn call<T: serde::de::DeserializeOwned>(&mut self, request: &Value, input: bool) -> Result<T> {
+        if self.failed {
+            return Err(Error::new(
+                "SESSION_STOPPED",
+                "close the failed desktop controller",
+            ));
+        }
+        let result = self.native.call(request, input);
+        if let Err(error) = &result {
+            self.failed |= terminal(error);
+        }
+        result
+    }
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        // Closing twice has no effect, so an explicit close is safe here.
+        let _ = self.native.close();
+    }
+}
+
+fn denied() -> Error {
+    Error::new("PERMISSION_DENIED", "desktop access does not include this")
+}

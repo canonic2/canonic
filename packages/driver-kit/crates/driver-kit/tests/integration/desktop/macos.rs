@@ -1,5 +1,11 @@
-use super::{Action, Command, Duration, Native, Platform, Session, Strategy, json, plan, selector};
-use canonic_driver_kit::desktop::native::{MACOS_AGENT, MACOS_OWNER};
+use super::{
+    Action, Command, Duration, Mode, Native, NonZeroU32, Platform, Session, Strategy, json, plan,
+    selector,
+};
+use canonic_driver_kit::desktop::{
+    Access, Button, Capture, Controller, Delivery, Input, Scope,
+    native::{MACOS_AGENT, MACOS_CONTROLLER, MACOS_OWNER},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -158,6 +164,116 @@ if CommandLine.arguments.last == "--test-pending" {
         .write_all(b"{\"op\":\"open\"}\n")
         .unwrap();
     assert!(child.wait().unwrap().success());
+}
+
+fn running(path: PathBuf, pid: u32, input: Delivery, capture: Capture) -> Access {
+    Access {
+        scope: Scope::Application {
+            path,
+            application: "com.example.Acme".into(),
+            pid: NonZeroU32::new(pid).unwrap(),
+        },
+        input,
+        capture,
+    }
+}
+
+#[test]
+fn desktop_native_controller_checks_the_application_before_permissions() {
+    let fixture = Fixture::new();
+    let helper = fixture.0.join("controller");
+    fixture.build("Controller", MACOS_CONTROLLER, &helper);
+    let target = fixture.bundle("Acme", "print(1)", "");
+    let open = |path: PathBuf| {
+        // This test process is not the requested application.
+        let access = running(path, std::process::id(), Delivery::Shared, Capture::None);
+        Controller::open(fixture.native(&helper), access)
+            .err()
+            .unwrap()
+            .code
+    };
+    assert_eq!(open(fixture.0.join("Missing.app")), "INVALID_ARGUMENT");
+    assert_eq!(open(target), "STALE_TARGET");
+}
+
+#[test]
+#[ignore = "requires an explicitly selected live macOS desktop, Accessibility and Screen Recording"]
+fn desktop_live_controller_clicks_and_records_one_background_application() {
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let fixture = Fixture::new();
+    let helper = fixture.0.join("controller");
+    let owner = fixture.0.join("owner");
+    fixture.build("Controller", MACOS_CONTROLLER, &helper);
+    fixture.build("Owner", MACOS_OWNER, &owner);
+    let target = fixture.bundle("Acme", include_str!("Acme.swift"), "");
+    let app = Running(
+        Command::new(target.join("Contents/MacOS/Acme"))
+            .spawn()
+            .unwrap(),
+    );
+    let access = running(
+        target.clone(),
+        app.0.id(),
+        Delivery::Isolated,
+        Capture::Recording,
+    );
+    let until = std::time::Instant::now() + Duration::from_secs(8);
+    // A new process takes a moment to register, then to show its window.
+    let mut controller = loop {
+        match Controller::open(fixture.native(&helper), access.clone()) {
+            Ok(controller) => break controller,
+            Err(error) if error.code == "STALE_TARGET" && std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    let window = loop {
+        let surfaces = controller.surfaces(100, None).unwrap();
+        if let Some(window) = surfaces.items.iter().find(|s| s.title == "Acme") {
+            break window.id;
+        }
+        assert!(std::time::Instant::now() < until, "window did not appear");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let file = fixture.0.join("clip.mp4");
+    controller
+        .record(window, &file, Duration::from_secs(30))
+        .unwrap();
+    controller
+        .input(&Input::Click {
+            surface: window,
+            at: [0.5, 0.64],
+            button: Button::Left,
+            count: 1,
+            modifiers: Vec::new(),
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!controller.screenshot(window).unwrap().is_empty());
+    let clip = controller.finish_recording().unwrap();
+    assert!(clip.duration_ms >= 1000);
+    assert_eq!(clip.bytes, fs::metadata(&file).unwrap().len());
+    controller.close().unwrap();
+
+    let mut request = plan();
+    request.path = target;
+    request.application = "com.example.Acme".into();
+    request.mode = Mode::Background;
+    request.strategy = Strategy::Attach {
+        pid: NonZeroU32::new(app.0.id()).unwrap(),
+    };
+    let mut session = Session::open(fixture.native(&owner), request).unwrap();
+    session
+        .read(&selector(json!({"role":"button","name":"Done"})))
+        .unwrap();
+    session.close().unwrap();
 }
 
 #[test]
