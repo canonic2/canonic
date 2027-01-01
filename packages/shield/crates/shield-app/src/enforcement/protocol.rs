@@ -102,6 +102,10 @@ struct Input {
     request_id: String,
     expected_project_id: Option<String>,
     cwd: String,
+    /// Host-reported working folder kept for history provenance when the hook
+    /// settled a deleted folder onto an existing one for evaluation.
+    #[serde(skip)]
+    history_cwd: Option<String>,
     operation: Operation,
     host: Option<Host>,
     approval_request_id: Option<String>,
@@ -113,25 +117,35 @@ struct Input {
 const MAX_NATIVE_INPUT: usize = 262_144;
 
 impl Input {
-    fn parse(bytes: &[u8], limit: usize) -> Option<Self> {
-        if bytes.len() > limit {
+    fn parse(bytes: &[u8], limit: usize, history_cwd: Option<&str>) -> Option<Self> {
+        if bytes.len() > limit || history_cwd.is_some_and(|cwd| !Self::valid_cwd(cwd)) {
             return None;
         }
-        let input: Self = serde_json::from_slice(bytes).ok()?;
-        (matches!(input.protocol_version, 1 | 2)
+        let mut input: Self = serde_json::from_slice(bytes).ok()?;
+        let valid = matches!(input.protocol_version, 1 | 2)
             && !input.request_id.is_empty()
             && input.request_id.len() <= 128
             && !input.request_id.contains('\0')
-            && input.cwd.len() <= 4096
-            && !input.cwd.contains('\0'))
-        .then_some(input)
-        .filter(|i| {
-            i.host.as_ref().is_none_or(Host::valid)
-                && i.operation.valid_window()
-                && i.approval_request_id
-                    .as_ref()
-                    .is_none_or(|s| !s.is_empty() && s.len() <= 128 && !s.contains('\0'))
-        })
+            && Self::valid_cwd(&input.cwd)
+            && input.host.as_ref().is_none_or(Host::valid)
+            && input.operation.valid_window()
+            && input
+                .approval_request_id
+                .as_ref()
+                .is_none_or(|s| !s.is_empty() && s.len() <= 128 && !s.contains('\0'));
+        if !valid {
+            return None;
+        }
+        input.history_cwd = history_cwd.map(str::to_owned);
+        Some(input)
+    }
+
+    fn valid_cwd(cwd: &str) -> bool {
+        cwd.len() <= 4096 && !cwd.contains('\0')
+    }
+
+    fn history_cwd(&self) -> &str {
+        self.history_cwd.as_deref().unwrap_or(&self.cwd)
     }
 }
 
@@ -270,7 +284,7 @@ pub(crate) fn run(root: &Path) -> ExitCode {
 }
 
 pub(crate) fn evaluate(root: &Path, bytes: &[u8]) -> (Value, u8) {
-    let outcome = evaluate_with_original(root, bytes, None, None, None, &|_| {});
+    let outcome = evaluate_with_original(root, bytes, None, None, None, None, &|_| {});
     (outcome.receipt, outcome.code)
 }
 
@@ -402,9 +416,18 @@ pub(crate) fn evaluate_native_guarded(
     original: &Value,
     native: NativeContext<'_>,
     prepared: Option<PreparedResult>,
+    history_cwd: Option<&str>,
     stage: &dyn Fn(&'static str),
 ) -> NativeOutcome {
-    evaluate_with_original(root, bytes, Some(original), Some(native), prepared, stage)
+    evaluate_with_original(
+        root,
+        bytes,
+        Some(original),
+        Some(native),
+        prepared,
+        history_cwd,
+        stage,
+    )
 }
 
 #[cfg(test)]
@@ -417,7 +440,7 @@ pub(crate) fn evaluate_native(
     stage: &dyn Fn(&'static str),
 ) -> (Value, u8) {
     let mut outcome =
-        evaluate_native_guarded(root, bytes, original, native, prepared.map(Ok), stage);
+        evaluate_native_guarded(root, bytes, original, native, prepared.map(Ok), None, stage);
     drop(outcome.authority);
     if let Some(history) = outcome.pending_history
         && let Some(recorded) = history.record(root, None, true, stage)
@@ -433,9 +456,14 @@ fn evaluate_with_original(
     original: Option<&Value>,
     native: Option<NativeContext<'_>>,
     prepared: Option<PreparedResult>,
+    history_cwd: Option<&str>,
     stage: &dyn Fn(&'static str),
 ) -> NativeOutcome {
-    let input = Input::parse(bytes, native.map_or(MAX_INPUT, |_| MAX_NATIVE_INPUT));
+    let input = Input::parse(
+        bytes,
+        native.map_or(MAX_INPUT, |_| MAX_NATIVE_INPUT),
+        history_cwd,
+    );
     let mut source = None;
     stage("policy_evaluation_start");
     let (mut value, mut code) = match &input {
@@ -509,26 +537,8 @@ fn evaluate_with_original(
             .as_ref()
             .is_some_and(crate::review::runtime::consumer::NativeSource::explicit_access)
         && value["policy_unavailable"] != true
-        && let Some(host) = &input.host
     {
-        // A confirmed fallback can independently allow a policy Ask.
-        let independently_allowed = value["disposition"] == "allowed";
-        let result = observations::context(
-            root,
-            input.expected_project_id.as_deref().unwrap_or_default(),
-            &input.cwd,
-            host,
-        )
-        .and_then(|context| crate::review::session_grants::handoff(&context, &mut value, original));
-        if let Err(error) = result
-            && !independently_allowed
-        {
-            replace_with_failure(
-                &mut value,
-                review_failure(Stage::SessionGrant, &error).receipt(Some(&input.request_id)),
-            );
-            code = 2;
-        }
+        handoff_shell_session_grant(root, input, original, &mut value, &mut code);
     }
     let (receipt, pending_history) =
         finish_response(root, input.as_ref(), original, native, value, code, stage);
@@ -537,6 +547,36 @@ fn evaluate_with_original(
         code,
         authority,
         pending_history,
+    }
+}
+
+fn handoff_shell_session_grant(
+    root: &Path,
+    input: &Input,
+    original: Option<&Value>,
+    value: &mut Value,
+    code: &mut u8,
+) {
+    let Some(host) = &input.host else {
+        return;
+    };
+    // A confirmed fallback can independently allow a policy Ask.
+    let independently_allowed = value["disposition"] == "allowed";
+    let result = observations::context(
+        root,
+        input.expected_project_id.as_deref().unwrap_or_default(),
+        &input.cwd,
+        host,
+    )
+    .and_then(|context| crate::review::session_grants::handoff(&context, value, original));
+    if let Err(error) = result
+        && !independently_allowed
+    {
+        replace_with_failure(
+            value,
+            review_failure(Stage::SessionGrant, &error).receipt(Some(&input.request_id)),
+        );
+        *code = 2;
     }
 }
 
@@ -653,7 +693,7 @@ fn finish_response(
         .then_some(())?;
         Some(PendingNativeHistory {
             project_id: input.expected_project_id.clone()?,
-            cwd: input.cwd.clone(),
+            cwd: input.history_cwd().to_owned(),
             host: input.host.clone()?,
             details: decision_details(input, &value, &observed, original, false),
             recorded_request: None,
@@ -696,7 +736,7 @@ fn finish_response(
     {
         pending_history = Some(PendingNativeHistory {
             project_id: project_id.clone(),
-            cwd: input.cwd.clone(),
+            cwd: input.history_cwd().to_owned(),
             host: host.clone(),
             details: json!({}),
             recorded_request: Some(request.into()),
@@ -806,7 +846,7 @@ fn record(
             "observation registration missing",
         ))?;
     let host = input.host.as_ref().expect("caller checked host");
-    let context = observations::context(root, id, &input.cwd, host)?;
+    let context = observations::context(root, id, input.history_cwd(), host)?;
     if let Operation::Completion {
         delivery_id,
         request_id,

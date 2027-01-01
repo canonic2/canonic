@@ -1022,7 +1022,7 @@ fn approved_external_workdirs_keep_launch_policy_and_path_permissions() {
 fn a_deleted_working_folder_blocks_only_requests_that_depend_on_it() {
     let fixture = assert_fs::TempDir::new().unwrap();
     let root = fixture.path().canonicalize().unwrap();
-    scoped_project(&root);
+    let context = scoped_project(&root);
     fs::create_dir(root.join("app")).unwrap();
     fs::write(root.join("app/note.txt"), "Acme note").unwrap();
     let gone = root.join("worktree/deleted");
@@ -1042,7 +1042,15 @@ fn a_deleted_working_folder_blocks_only_requests_that_depend_on_it() {
         assert_permitted(&shell(command), "claude");
     }
     let read = json!({"file_path":root.join("app/note.txt")});
-    assert_permitted(&decide("Read", read), "claude");
+    let send_read = |event_name: &str| {
+        let event = find("claude").unwrap().event(event_name).unwrap();
+        let mut host = native_host(&gone, "claude", event_name, "Read", &read);
+        host["tool_use_id"] = json!("acme-deleted-read");
+        translate_for(&root, "claude", event, &serde_json::to_vec(&host).unwrap())
+    };
+    assert_permitted(&send_read("PreToolUse"), "claude");
+    send_read("PostToolUse");
+    assert_joined(&context, "acme-deleted-read", "worktree/deleted");
     for command in [
         "cat note.txt".to_owned(),
         format!("cat '{app}/note.txt'"),
@@ -1067,6 +1075,60 @@ fn a_deleted_working_folder_blocks_only_requests_that_depend_on_it() {
     assert!(!reply.to_string().contains("no longer exists"), "{reply}");
     let outside = json!({"file_path":"/acme-outside/note.txt","content":"x"});
     assert_eq!(denial_decision(&decide("Write", outside)), "deny");
+}
+
+#[cfg(unix)]
+#[test]
+fn deleted_folder_shell_completions_keep_joining_when_folders_change() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let context = scoped_project(&root);
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("note.txt"), "Acme note").unwrap();
+    let send = |cwd: &Path, event_name: &str, tool_id: &str, command: &str| {
+        let event = find("claude").unwrap().event(event_name).unwrap();
+        let mut host = native_host(
+            cwd,
+            "claude",
+            event_name,
+            "Bash",
+            &json!({"command": command}),
+        );
+        host["tool_use_id"] = json!(tool_id);
+        translate_for(&root, "claude", event, &serde_json::to_vec(&host).unwrap())
+    };
+
+    // A command that deletes its own existing working folder still joins.
+    let wt = root.join("wt");
+    fs::create_dir(&wt).unwrap();
+    let root_str = root.to_str().unwrap();
+    let cmd = format!("cd '{root_str}' && cat app/note.txt");
+    assert_permitted(
+        &send(&wt, "PreToolUse", "acme-self-delete-shell", &cmd),
+        "claude",
+    );
+    fs::remove_dir(&wt).unwrap();
+    send(&wt, "PostToolUse", "acme-self-delete-shell", &cmd);
+    assert_joined(&context, "acme-self-delete-shell", "wt");
+
+    // From an already-deleted cwd, deleting the `cd` target before completion
+    // still joins because history keeps the host-reported cwd.
+    let gone = root.join("worktree/deleted");
+    let ephemeral = root.join("ephemeral");
+    fs::create_dir(&ephemeral).unwrap();
+    let cmd = format!(
+        "cd '{}' && cat '{}'",
+        ephemeral.to_str().unwrap(),
+        app.join("note.txt").to_str().unwrap()
+    );
+    assert_permitted(
+        &send(&gone, "PreToolUse", "acme-deleted-target-shell", &cmd),
+        "claude",
+    );
+    fs::remove_dir(&ephemeral).unwrap();
+    send(&gone, "PostToolUse", "acme-deleted-target-shell", &cmd);
+    assert_joined(&context, "acme-deleted-target-shell", "worktree/deleted");
 }
 
 #[cfg(unix)]

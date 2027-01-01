@@ -2,6 +2,7 @@
 use super::*;
 mod copilot;
 mod custom_rules;
+mod deleted_folder;
 mod host_scopes;
 mod hub_decisions;
 
@@ -15,6 +16,12 @@ fn automatic_mcp_matching_host_scope_fixture() {
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_matching_copilot_fixture() {
     copilot::check();
+}
+
+#[test]
+#[ignore = "run by parent with isolated agent configuration homes"]
+fn deleted_working_folder_mcp_fixture() {
+    deleted_folder::check();
 }
 
 #[test]
@@ -110,6 +117,7 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
         "automatic_mcp_matching_callbacks_fixture",
         "automatic_mcp_matching_antigravity_fixture",
         "automatic_mcp_matching_copilot_fixture",
+        "deleted_working_folder_mcp_fixture",
         "automatic_mcp_explicit_policy_fixture",
         "automatic_mcp_explicit_policy_binding_drift_fixture",
         "claude_accept_edits_leaves_unverified_mcp_allow_to_host_fixture",
@@ -1174,30 +1182,44 @@ fn automatic_mcp_matching_callbacks_fixture() {
 /// The `PreToolUse` payload Antigravity CLI 1.6.0 sends for an MCP call, as
 /// captured on macOS, with neutral paths and values.
 fn antigravity_call(root: &Path, workspaces: &[&Path], tool: &str, query: &str) -> Value {
+    antigravity_event(
+        root,
+        workspaces,
+        "PreToolUse",
+        "call_1290129823439798319",
+        tool,
+        query,
+    )
+}
+
+fn antigravity_event(
+    root: &Path,
+    workspaces: &[&Path],
+    event_name: &str,
+    tool_id: &str,
+    tool: &str,
+    query: &str,
+) -> Value {
     let brain = root.join(".agy-brain/acme-conversation");
+    let event = find("agy").unwrap().event(event_name).unwrap();
     let payload = json!({
         "artifactDirectoryPath": brain,
         "conversationId": "acme-conversation",
         "cwd": root,
-        "hookEventName": "PreToolUse",
+        "hookEventName": event_name,
         "lastUserInput": "Search the Acme docs once.",
         "modelName": "acme-model",
         "rootConversationId": "acme-conversation",
         "stepIdx": 4,
         "toolCall": {
             "args": {"Arguments": {"query": query}, "ServerName": "acme", "ToolName": tool},
-            "id": "call_1290129823439798319",
+            "id": tool_id,
             "name": "call_mcp_tool",
         },
         "transcriptPath": brain.join(".system_generated/logs/transcript_full.jsonl"),
         "workspacePaths": workspaces,
     });
-    translate_for(
-        root,
-        "agy",
-        Event::Before,
-        &serde_json::to_vec(&payload).unwrap(),
-    )
+    translate_for(root, "agy", event, &serde_json::to_vec(&payload).unwrap())
 }
 
 #[test]
