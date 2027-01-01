@@ -35,6 +35,21 @@ pub(super) fn after_source_write() {
 }
 
 #[test]
+fn a_denied_read_does_not_blame_the_file() {
+    use crate::integrations::agent_setup::Error as Setup;
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let message = codec(&Setup::Io(denied), "/srv/acme/mcp_config.json").to_string();
+    assert!(
+        message.starts_with("/srv/acme/mcp_config.json: "),
+        "{message}"
+    );
+    assert!(message.contains("outside the sandbox"), "{message}");
+    assert!(!message.contains("fix the file"), "{message}");
+    let malformed = codec(&Setup::invalid("expected an object"), "mcp.json").to_string();
+    assert!(malformed.contains("fix the file"), "{malformed}");
+}
+
+#[test]
 fn source_edit_revalidates_drift_before_touching_the_definition() {
     const SOURCE: &str = ".hub/mcp/remote.yml";
     const NATIVE: &str = ".codex/config.toml";

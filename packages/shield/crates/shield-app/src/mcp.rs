@@ -387,16 +387,7 @@ impl Server {
         review_binding: Option<u64>,
         mut guard: Option<PolicyWait>,
     ) -> Outcome {
-        if crate::agents::review::for_context(&review).confirmation()
-            == crate::agents::review::Confirmation::Terminal
-            || review
-                .agent
-                .as_deref()
-                .and_then(crate::agents::find)
-                .is_some_and(|adapter| {
-                    adapter.native_forms_unavailable(review.host_version.as_deref())
-                })
-        {
+        if crate::agents::review::forms_unavailable(&review) {
             if let Some(guard) = &mut guard {
                 guard.disarm();
             }
@@ -1210,35 +1201,7 @@ fn reply(
                 && call.name == crate::review::setup::TOOL
                 && value["error"]["code"] == "approval_unavailable"))
     {
-        let request = ["request_approve", "request_deny", "session_grant_approve"]
-            .contains(&call.name.as_str());
-        let message = if crate::review::mcp::admin_route(&call.name).is_some() {
-            if code == "approval_declined" {
-                "The administrative change was declined. Nothing was applied; do not repeat the offer unless the user requests it.".to_owned()
-            } else if matches!(review.agent.as_deref(), Some("gemini" | "agy")) {
-                "This host did not provide administrative confirmation; in-session approval is unavailable. No change was approved.".to_owned()
-            } else {
-                messages::request_unavailable(review.agent.as_deref())
-                    .replace("request_approve", &call.name)
-            }
-        } else if call.name == "session_grant_revoke" {
-            if code == "approval_declined" {
-                "The revocation form was declined or cancelled. The current grant terms still apply."
-                    .to_owned()
-            } else {
-                crate::review::mcp::SESSION_REVOCATION_UNAVAILABLE.to_owned()
-            }
-        } else {
-            match (code, request) {
-            (_, _) if call.name == "session_grant_approve" && matches!(review.agent.as_deref(), Some("gemini" | "agy")) => "This host did not provide session-grant confirmation; in-session approval is unavailable. No permission was issued.",
-            (_, _) if matches!(call.name.as_str(), "session_grant_approve") => "Session-grant confirmation is unavailable under this host's current settings; no permission was issued.",
-            ("approval_declined", true) => messages::REQUEST_DECLINED,
-            ("approval_declined", false) => messages::APPROVAL_DECLINED,
-            (_, true) => messages::request_unavailable(review.agent.as_deref()),
-            (_, false) => messages::approval_unavailable(review.agent.as_deref()),
-        }.replace("request_approve", &call.name)
-        };
-        value["error"] = serde_json::json!({"code":code,"message":message,"operator_route":null});
+        value["error"] = unconfirmed(review.agent.as_deref(), call, code);
     }
     let failed = !value["error"].is_null();
     // Cursor data is an immutable historical view, so it cannot supply a fresh
@@ -1249,6 +1212,51 @@ fn reply(
         });
     }
     response::with_pack_notice(review, &call.name, value, failed, &|| context.check())
+}
+
+/// The error of a call whose confirmation was refused or could not be shown.
+fn unconfirmed(agent: Option<&str>, call: &ToolCall, code: &str) -> serde_json::Value {
+    let formless = matches!(agent, Some("gemini" | "agy"));
+    let request = ["request_approve", "request_deny"].contains(&call.name.as_str());
+    // The proposal stays open, and a terminal shows the same review.
+    let route = (call.name == "session_grant_approve")
+        .then(|| call.arguments["proposal_id"].as_str())
+        .flatten()
+        .map(crate::review::session_grants::terminal_approval);
+    let message = if let Some(route) = &route {
+        let gap = if formless {
+            "This host did not provide session-grant confirmation; in-session approval is unavailable."
+        } else {
+            "Session-grant confirmation is unavailable under this host's current settings."
+        };
+        format!(
+            "{gap} No permission was issued. The user can review this proposal by running `{route}` in a terminal in this project."
+        )
+    } else if crate::review::mcp::admin_route(&call.name).is_some() {
+        if code == "approval_declined" {
+            "The administrative change was declined. Nothing was applied; do not repeat the offer unless the user requests it.".to_owned()
+        } else if formless {
+            "This host did not provide administrative confirmation; in-session approval is unavailable. No change was approved.".to_owned()
+        } else {
+            messages::request_unavailable(agent).replace("request_approve", &call.name)
+        }
+    } else if call.name == "session_grant_revoke" {
+        if code == "approval_declined" {
+            "The revocation form was declined or cancelled. The current grant terms still apply."
+                .to_owned()
+        } else {
+            crate::review::mcp::SESSION_REVOCATION_UNAVAILABLE.to_owned()
+        }
+    } else {
+        match (code, request) {
+            ("approval_declined", true) => messages::REQUEST_DECLINED,
+            ("approval_declined", false) => messages::APPROVAL_DECLINED,
+            (_, true) => messages::request_unavailable(agent),
+            (_, false) => messages::approval_unavailable(agent),
+        }
+        .replace("request_approve", &call.name)
+    };
+    serde_json::json!({"code":code,"message":message,"operator_route":route})
 }
 
 /// The published tools, in inventory order.

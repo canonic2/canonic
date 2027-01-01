@@ -126,6 +126,12 @@ pub(crate) enum Error {
         alias: String,
         problem: mcp_binding::Problem,
     },
+    /// The operating system refused one of an agent's MCP configuration files.
+    #[error("cannot read MCP configuration {}: {source}", path.display())]
+    McpConfiguration {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error(
         "policy artifact {pack}@{version} from {source_identity} is known revoked; remove or update the affected pack"
     )]
@@ -305,6 +311,7 @@ impl Error {
             | Self::HookOwnership(_)
             | Self::McpAliasConflict { .. }
             | Self::McpBinding { .. }
+            | Self::McpConfiguration { .. }
             | Self::StateFormat { .. }
             | Self::StateCorrupt { .. }
             | Self::Ambiguous { .. }

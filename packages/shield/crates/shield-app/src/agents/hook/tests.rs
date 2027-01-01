@@ -7480,6 +7480,11 @@ fn an_allowed_pull_leads_to_its_checkable_form_instead_of_a_policy_change() {
     ] {
         for agent in ["claude", "codex"] {
             let value = call(root, agent, command);
+            // PowerShell's bounded native grammar does not admit the chain.
+            if cfg!(windows) && agent == "codex" && command != source {
+                assert_unsupported_shell(&value);
+                continue;
+            }
             assert_eq!(
                 decision(&value),
                 if agent == "claude" { "ask" } else { "deny" },

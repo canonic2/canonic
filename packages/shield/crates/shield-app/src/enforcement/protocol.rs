@@ -1885,6 +1885,17 @@ fn review_failure_with_code(code: &'static str, stage: Stage, error: &ReviewErro
             code,
             detail: Some(Cause::resolved(stage, &error.to_string(), problem.recovery()).message()),
         },
+        ReviewError::McpConfiguration { .. } => Refusal {
+            code,
+            detail: Some(
+                Cause::resolved(
+                    stage,
+                    "an agent's MCP configuration file cannot be read",
+                    "Restore access to the agent's MCP configuration files, then retry. Shield doctor names the file.",
+                )
+                .message(),
+            ),
+        },
         ReviewError::Invalid(reason) => Refusal::diagnosed(code, stage, reason),
         ReviewError::StateCorrupt { .. } => Refusal::diagnosed(
             code,

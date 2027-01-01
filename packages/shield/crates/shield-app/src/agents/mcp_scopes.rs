@@ -225,10 +225,14 @@ pub(crate) fn host_server(
 
 pub(super) fn read(path: &Path) -> Result<Option<String>, Error> {
     crate::diagnostics::trace::count("mcp.scope_file_probes", 1);
+    let unreadable = |source| Error::McpConfiguration {
+        path: path.into(),
+        source,
+    };
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(Error::Invalid("cannot inspect MCP configuration scope")),
+        Err(error) => return Err(unreadable(error)),
     };
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 1024 * 1024 {
         return Err(Error::Invalid(
@@ -238,7 +242,7 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, Error> {
     let mut text = String::new();
     fs::File::open(path)
         .and_then(|file| file.take(1024 * 1024 + 1).read_to_string(&mut text))
-        .map_err(|_| Error::Invalid("cannot read MCP configuration scope"))?;
+        .map_err(unreadable)?;
     if text.len() > 1024 * 1024 {
         return Err(Error::Invalid("MCP configuration scope exceeds limit"));
     }

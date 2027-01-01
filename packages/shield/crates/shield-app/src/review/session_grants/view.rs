@@ -104,6 +104,34 @@ pub(super) fn public_with(
         "next_action":next_action})
 }
 
+/// The command with which the user reviews and approves a pending proposal
+/// outside the agent's session.
+pub(crate) fn terminal_approval(proposal_id: &str) -> String {
+    format!("shield session grant approve {proposal_id}")
+}
+
+/// Adds the terminal route to an open proposal's next step for an MCP host
+/// that can't show its form: `session_grant_approve` would only refuse there.
+/// A proposal of another contract, or one the installed Shield would not
+/// apply, has nothing to approve.
+pub(crate) fn for_host(context: &Context, mut value: Value) -> Value {
+    if matches!(
+        value["proposal_status"].as_str(),
+        Some("pending" | "unavailable")
+    ) && value["apply_arguments"].is_object()
+        && value["newer_shield"].is_null()
+        && crate::agents::review::forms_unavailable(context)
+        && let (Some(id), Some(next)) =
+            (value["proposal_id"].as_str(), value["next_action"].as_str())
+    {
+        value["next_action"] = json!(format!(
+            "{next} This host cannot show that form: instead of calling session_grant_approve, ask the user to run `{}` in a terminal in this project.",
+            terminal_approval(id)
+        ));
+    }
+    value
+}
+
 pub(super) fn message(row: &Record, project_root: &str, now: u64) -> Result<String, Error> {
     if let Some(policy) = &row.policy {
         return super::policy::message(row, policy, project_root);

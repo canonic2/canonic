@@ -1407,47 +1407,27 @@ fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
     }
 }
 
-// mkdir's missing parents stay below its resolved operand. Modes are unmodeled.
 fn mkdir_argv(arguments: &[String], cwd: &Path) -> Targets {
-    let mut items = Vec::new();
-    let mut options = true;
-    let mut terminated = false;
-    let mut complete = cfg!(any(unix, windows));
-    for argument in arguments {
-        if options && argument == "--" {
-            options = false;
-            terminated = true;
-        } else if options && argument.starts_with('-') && argument != "-" {
-            complete &= portable_flags(argument, "p");
-        } else {
-            complete &= terminated || !argument.starts_with('-') || argument == "-";
-            options = false;
-            complete &= !Path::new(argument)
-                .components()
-                .any(|c| c == std::path::Component::ParentDir);
-            items.push(Target {
-                action: "write",
-                role: "destination",
-                path: super::join_operand(cwd, argument, &mut complete),
-                recursive: false,
-                descendants: Descendants::All,
-                follow: true,
-            });
-        }
-    }
-    complete &= !items.is_empty();
+    let words: Vec<_> = arguments.iter().map(String::as_str).collect();
+    let footprint = super::mkdir::parse("mkdir", &words).expect("known mkdir name");
+    let mut complete = footprint.complete;
+    let items = footprint
+        .destinations
+        .into_iter()
+        .map(|path| Target {
+            action: "write",
+            role: "destination",
+            path: super::join_operand(cwd, path, &mut complete),
+            recursive: false,
+            descendants: Descendants::All,
+            follow: true,
+        })
+        .collect();
     Targets {
         items,
         complete,
         ..Targets::default()
     }
-}
-
-fn portable_flags(argument: &str, flags: &str) -> bool {
-    !argument.starts_with("--")
-        && argument[1..]
-            .bytes()
-            .all(|flag| flags.as_bytes().contains(&flag))
 }
 
 fn resources(

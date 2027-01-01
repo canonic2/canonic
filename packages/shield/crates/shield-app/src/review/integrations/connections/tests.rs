@@ -6,6 +6,41 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+/// A sandbox around the command blocks the read, not the agent's setup; a
+/// file nobody may read still needs attention. Both name the file.
+#[cfg(unix)]
+#[test]
+fn only_a_sandboxed_read_leaves_discovery_without_a_repair() {
+    for (code, sandbox) in [(1, true), (13, false)] {
+        let error = super::super::Error::McpConfiguration {
+            path: "/srv/acme/mcp_config.json".into(),
+            source: std::io::Error::from_raw_os_error(code),
+        };
+        let mut diagnostics = Vec::new();
+        let row = undiscovered("agy", Some(&error), &mut diagnostics);
+        assert_eq!(diagnostics.is_empty(), sandbox, "{row}");
+        assert_eq!(
+            row["configuration"],
+            if sandbox {
+                INSPECTION_RESTRICTED
+            } else {
+                "discovery unavailable"
+            }
+        );
+        assert!(
+            row["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("/srv/acme/mcp_config.json"),
+            "{row}"
+        );
+        assert_eq!(super::super::agent_discovery_issue(&[row], "agy"), !sandbox);
+    }
+    assert!(!drifted(
+        &json!({"agent":"agy","configuration":INSPECTION_RESTRICTED})
+    ));
+}
+
 fn installation() -> super::super::native::Installation {
     serde_json::from_value(json!({"groups":{},"mcp":null,"settings":null}))
         .expect("fixture installation")

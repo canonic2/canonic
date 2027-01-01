@@ -164,6 +164,12 @@ and modern MCP protocol modes; classic forms cancel without UI and modern
 `input_required` responses fail to decode the confirmation reply. Shield
 reports `approval_unavailable` immediately for both `1.5.1` and `v1.0.0`
 without requesting a form.
+
+A session grant proposal stays open when its form is unavailable. The result
+names the command that lets you review it in your terminal,
+`shield session grant approve PROPOSAL_ID`. See
+[Session grants](session-grants.md).
+
 Ordinary native Ask dialogs are independent: Gemini supports acceptance and
 cancellation even in yolo mode, and Antigravity's Yes action releases the
 withheld read while No withholds it. On Antigravity CLI 1.5.28, `force_ask`
@@ -218,7 +224,7 @@ a matching Allow.
 | Shared policy, setup/repair/removal, explicit MCP identity | Supported | Supported |
 | Native Allow/Ask/Deny | Verified on 0.67.0 and 0.73.0, including interactive Ask | Verified on 1.5.1, 1.5.27 (headless only), 1.5.28 (interactive Ask and `force_ask` overriding native `permissions.allow`), 1.6.4 (interactive command decisions in default and accept-edits modes) and 1.6.5 (`accept-edits`, `proceed-in-sandbox`, and outside-workspace reads/writes) |
 | Policy confirmation | Native 0.67.0 and 0.73.0 omit MCP form capability | Native 1.5.1 and 1.5.28 (`v1.0.0`) lack usable MCP forms; Shield reports `approval_unavailable` immediately |
-| Skills and current-session files | Editable skills; read-only session outputs | Editable skills and session scratch folder; read-only session outputs and MCP tool schemas |
+| Skills and current-session files | Editable skills; read-only session outputs | Editable skills and session scratch folder; read-only session outputs, MCP tool schemas and built-in skills |
 | Session grants | Supported; untested in a live session | Supported; untested in a live session |
 | Hub-managed publication | Hook interception and MCP server load verified on macOS 0.73.0 | Headless hook interception verified on macOS 1.5.27 |
 | Linux and Windows | Untested | Untested |
@@ -242,7 +248,7 @@ file and command policy, but does not inspect skill content for executable hooks
 or permission directives. Host-internal execution may occur outside intercepted
 tool calls, and changes to user skill libraries can affect other projects.
 
-## Session files and MCP tool schemas
+## Session files, MCP tool schemas and built-in skills
 
 Gemini receives read-only access to its current session's output directory
 under `.gemini/tmp`, after matching the transcript layout, session ID and
@@ -256,13 +262,26 @@ inside it, the agent can also create, edit and remove files, for example to
 prepare a commit message. That verified `scratch/` folder also supplies the
 `session_temp` policy root (and satisfies `accept: verified_session_temp` on
 `argument_paths`). Ordinary command and file policy still applies there.
+Creating the folder with `mkdir -p` works whether or not it exists; removing or
+replacing it is refused.
 The rest of the conversation folder stays read-only. Commands still run from the
 project or another approved folder, so they name scratch files by absolute path.
 
 Antigravity can also read the MCP tool schemas under
-`~/.gemini/antigravity-cli/mcp/`, which it looks up before calling a tool. It
-can't change them, and Antigravity's MCP settings files stay protected.
+`~/.gemini/antigravity-cli/mcp/`, which it looks up before calling a tool, and
+the skills that ship with the CLI under
+`~/.gemini/antigravity-cli/builtin/skills/`. It can't change either, and
+Antigravity's MCP settings files stay protected.
 
 Other sessions and symlinked folders receive no automatic access. A
 `policy_evaluate` preview doesn't know the current conversation, so it reports
 scratch files as refused even though the agent can use them.
+
+## Shield commands inside Antigravity's sandbox
+
+On macOS, Antigravity's terminal sandbox blocks some files that Shield's own
+commands use, such as `~/.gemini/config/mcp_config.json` and the project's
+Shield state. Shield's hooks and MCP server run outside it, so policy still
+applies. See
+[A sandboxed command cannot inspect everything](troubleshooting.md#a-sandboxed-command-cannot-inspect-everything)
+for what `shield status` and `shield doctor` report there.

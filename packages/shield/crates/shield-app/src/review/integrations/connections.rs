@@ -172,6 +172,14 @@ const MATCHES: &str = "matches reviewed settings";
 const HOOKS_MISSING: &str = "hooks missing";
 const SHADOWED: &str = "shadowed by another scope";
 const UNREADABLE: &str = "unreadable entry";
+/// This process may not read one of the agent's MCP files, as in a sandboxed
+/// command. It limits the inspection and says nothing about the setup.
+pub(in crate::review) const INSPECTION_RESTRICTED: &str = "inspection restricted";
+
+fn restricted(error: &super::Error) -> bool {
+    matches!(error, super::Error::McpConfiguration { source, .. }
+        if crate::failure_cause::sandboxed(source))
+}
 
 /// The step for a row's `configuration`. Setup refuses the conflicting states,
 /// so only the entry's owner can resolve them.
@@ -182,6 +190,7 @@ pub(in crate::review) fn next_action(configuration: &str) -> &'static str {
         }
         SHADOWED => "Rename or remove the definition in the named scope, then run Shield setup.",
         UNREADABLE => "Fix or restore the named file so its entry parses, then run Shield setup.",
+        INSPECTION_RESTRICTED => crate::failure_cause::OUTSIDE_SANDBOX,
         _ => {
             "Review Shield setup to update this entry. To withdraw the connection instead, remove it from the policy files first."
         }
@@ -245,6 +254,9 @@ fn installed_binding(
     let Err(error) = verify_mcp_connection(root, agent, alias, &transport) else {
         return EntryState::of(MATCHES);
     };
+    if restricted(&error) {
+        return EntryState::explained(INSPECTION_RESTRICTED, &error);
+    }
     let super::Error::McpBinding { problem, .. } = &error else {
         return EntryState::explained("needs reviewed setup", &error);
     };
@@ -320,8 +332,12 @@ fn entry_unchanged(root: &Path, agent: &str, alias: &str, owned: &Value) -> bool
 /// Whether a declared connection's row needs setup or its owner's attention.
 /// Automatically discovered servers have their own diagnostics.
 pub(super) fn drifted(row: &Value) -> bool {
-    row["mode"] != "automatic"
-        && !matches!(row["configuration"].as_str(), Some("disabled" | MATCHES))
+    row["mode"] != "automatic" && !row["configuration"].as_str().is_some_and(settled)
+}
+
+/// Whether a declared connection's state asks nothing of setup.
+fn settled(configuration: &str) -> bool {
+    matches!(configuration, "disabled" | MATCHES | INSPECTION_RESTRICTED)
 }
 
 pub(super) fn diagnose(
@@ -361,7 +377,7 @@ pub(super) fn diagnose(
                     diagnostics.push(
                         "project MCP alias conflicts with another entry; resolve it before setup",
                     );
-                } else if !matches!(binding.configuration, "disabled" | MATCHES) {
+                } else if !settled(binding.configuration) {
                     diagnostics.push("project MCP binding needs reviewed setup");
                 }
                 let mut row = json!({"id":id,"agent":agent,"alias":alias,"configuration":binding.configuration,"source":if connection.local {"local"}else{"project"},"packs":connection.packs,"credential_readiness":"unverified","host_loading":"unverified","effective_connection_identity":"unverified"});
@@ -386,6 +402,30 @@ pub(super) fn diagnose(
     rows
 }
 
+/// The row of an agent whose MCP servers could not be listed. Only a failure
+/// that a sandbox does not explain is a problem to repair.
+fn undiscovered(
+    agent: &str,
+    error: Option<&super::Error>,
+    diagnostics: &mut Vec<&'static str>,
+) -> Value {
+    let restricted = error.is_some_and(restricted);
+    let configuration = if restricted {
+        INSPECTION_RESTRICTED
+    } else {
+        diagnostics.push("automatic MCP discovery unavailable; inspect host configuration");
+        "discovery unavailable"
+    };
+    let mut row = json!({"agent":agent,"mode":"automatic","configuration":configuration,"effective_connection_identity":"unverified"});
+    if let Some(error) = error {
+        row["diagnostic"] = json!(error.to_string());
+    }
+    if restricted {
+        row["configuration_next_action"] = json!(next_action(configuration));
+    }
+    row
+}
+
 fn automatic(
     root: &Path,
     snapshot: &review::cache::Inspection,
@@ -395,10 +435,12 @@ fn automatic(
 ) {
     for agent in ["claude", "codex", "agy"] {
         let adapter = crate::agents::find(agent).expect("supported discovery adapter");
-        let Ok(Some(observation)) = adapter.discover_mcp(root, root) else {
-            diagnostics.push("automatic MCP discovery unavailable; inspect host configuration");
-            rows.push(json!({"agent":agent,"mode":"automatic","configuration":"discovery unavailable","effective_connection_identity":"unverified"}));
-            continue;
+        let observation = match adapter.discover_mcp(root, root) {
+            Ok(Some(observation)) => observation,
+            unavailable => {
+                rows.push(undiscovered(agent, unavailable.err().as_ref(), diagnostics));
+                continue;
+            }
         };
         let hooks = if registered.is_some_and(|r| r.agents.contains_key(agent)) {
             "registered; host loading unverified"

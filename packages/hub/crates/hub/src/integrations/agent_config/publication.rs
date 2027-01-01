@@ -269,7 +269,15 @@ fn empty_document(format: Format) -> &'static str {
 }
 
 fn codec(error: &crate::integrations::agent_setup::Error, path: &str) -> Error {
-    Error::OwnershipConflict(format!("{path}: {error}; fix the file, then review again"))
+    use crate::integrations::agent_setup::Error as Setup;
+    let recovery = match error {
+        // The file itself may be fine: a sandbox refuses the read the same way.
+        Setup::Io(source) if source.kind() == std::io::ErrorKind::PermissionDenied => {
+            "Hub isn't allowed to access this file. In a sandboxed agent session, use Hub's MCP tools or a terminal outside the sandbox. Otherwise restore access to the file, then review again"
+        }
+        _ => "fix the file, then review again",
+    };
+    Error::OwnershipConflict(format!("{path}: {error}; {recovery}"))
 }
 
 fn inherited_text(

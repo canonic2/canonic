@@ -95,19 +95,8 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
         checks.push(mcp_worker_check(issue));
     }
 
-    // Hooks write the project's state on every decision; without space or
-    // write access each one is refused, so this outranks integration repair.
-    // It leads `checks`, so section previews keep it ahead of advisory rows;
-    // an integration repair keeps its own route.
-    if let Some(check) = state_storage(probe_state_write(Path::new(&context.project_root))) {
-        if value["repair_needed"] != true {
-            value["repair_route"] = check["repair"].clone();
-        }
-        value["repair_needed"] = json!(true);
-        value["state_storage"] =
-            json!({"writable":false,"detail":check["detail"],"repair":check["repair"]});
-        checks.insert(0, check);
-    }
+    let probe = probe_state_write(Path::new(&context.project_root));
+    report_storage(&mut value, &mut checks, probe);
 
     value["checks"] = json!(checks);
     state::inspection_location(context, &mut value);
@@ -169,6 +158,27 @@ fn mcp_worker_check(issue: &McpWorkerIssue) -> Value {
     json!({"check":check,"blocking":false,"detail":detail,"repair":repair})
 }
 
+/// Hooks write the project's state on every decision; without space or write
+/// access each one is refused, so this outranks integration repair. It leads
+/// `checks`, so section previews keep it ahead of advisory rows; an
+/// integration repair keeps its own route. A sandbox around this command does
+/// not apply to hooks, so its refusal leaves their access unknown.
+fn report_storage(value: &mut Value, checks: &mut Vec<Value>, probe: std::io::Result<()>) {
+    if probe.as_ref().is_err_and(crate::failure_cause::sandboxed) {
+        value["state_storage"] = json!({"writable":null,
+            "detail":"Shield could not check whether its project state is writable: the operating system did not permit it, as in a sandboxed command.",
+            "repair":crate::failure_cause::OUTSIDE_SANDBOX});
+    } else if let Some(check) = state_storage(probe) {
+        if value["repair_needed"] != true {
+            value["repair_route"] = check["repair"].clone();
+        }
+        value["repair_needed"] = json!(true);
+        value["state_storage"] =
+            json!({"writable":false,"detail":check["detail"],"repair":check["repair"]});
+        checks.insert(0, check);
+    }
+}
+
 /// The failing check for a write probe of the project's Shield state folder.
 fn state_storage(probe: std::io::Result<()>) -> Option<Value> {
     let error = probe.err()?;
@@ -187,9 +197,10 @@ fn probe_state_write(root: &Path) -> std::io::Result<()> {
     if !folder.is_dir() {
         return Ok(());
     }
+    // `tempfile_in` would replace the error code that identifies a sandbox.
     tempfile::Builder::new()
         .prefix(".doctor-probe-")
-        .tempfile_in(folder)?
+        .make_in(folder, |path| std::fs::File::create_new(path))?
         .write_all(&[0; 4096])
 }
 
@@ -244,6 +255,22 @@ mod tests {
             "Shield could not write its project state: the disk is full."
         );
         assert_eq!(check["repair"], "Free disk space, then retry.");
+    }
+
+    /// A process sandbox fails with `EPERM`, folder permissions with `EACCES`.
+    #[cfg(unix)]
+    #[test]
+    fn a_sandboxed_probe_leaves_storage_unknown_without_a_repair() {
+        for (code, sandbox) in [(1, true), (13, false)] {
+            let mut value = json!({"repair_needed":false});
+            let mut checks = Vec::new();
+            let probe = Err(std::io::Error::from_raw_os_error(code));
+            report_storage(&mut value, &mut checks, probe);
+            assert_eq!(value["repair_needed"], !sandbox, "{value}");
+            assert_eq!(value["state_storage"]["writable"].is_null(), sandbox);
+            assert!(value["state_storage"]["detail"].is_string(), "{value}");
+            assert_eq!(checks.is_empty(), sandbox, "{checks:?}");
+        }
     }
 
     #[cfg(unix)]

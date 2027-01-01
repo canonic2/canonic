@@ -269,7 +269,7 @@ impl AgentAdapter for Antigravity {
                     )]));
                 scope.read.push(root);
             }
-            scope.read.extend(tool_schemas(config.clone()));
+            scope.read.extend(host_files(&config));
             candidates.extend([
                 (config.clone(), "config/skills"),
                 (config.clone(), "skills"),
@@ -283,9 +283,7 @@ impl AgentAdapter for Antigravity {
     }
     fn preview_read_roots(&self, _: &Path, _: &str) -> Vec<std::path::PathBuf> {
         std::env::home_dir()
-            .and_then(|home| tool_schemas(home.join(".gemini")))
-            .into_iter()
-            .collect()
+            .map_or_else(Vec::new, |home| host_files(&home.join(".gemini")).collect())
     }
     fn approval(&self, _: Event) -> NativeApproval {
         NativeApproval::Prompt
@@ -374,10 +372,12 @@ impl AgentAdapter for Antigravity {
     }
 }
 
-/// Antigravity writes each MCP tool's schema here and tells the agent to read
-/// it before calling the tool.
-fn tool_schemas(config: std::path::PathBuf) -> Option<std::path::PathBuf> {
-    super::working_files::existing_directory(config, "antigravity-cli/mcp")
+/// Folders Antigravity maintains and tells the agent to read: each MCP tool's
+/// schema and the skills shipped with the CLI.
+fn host_files(config: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+    ["antigravity-cli/mcp", "antigravity-cli/builtin/skills"]
+        .into_iter()
+        .filter_map(move |folder| super::working_files::existing_directory(config.into(), folder))
 }
 
 fn shell_context<'a>(
