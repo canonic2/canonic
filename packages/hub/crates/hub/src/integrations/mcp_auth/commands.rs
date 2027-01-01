@@ -329,21 +329,26 @@ pub(crate) fn show(args: &AuthServer) -> Result<()> {
         &Call::Show { key: key.clone() },
         false,
     )?;
-    let (running, view) = if let Some(data) = reply {
+    let (running, view, store_failure) = if let Some(data) = reply {
         let view = serde_json::from_value::<Option<View>>(data["session"].clone())
             .context("Invalid manager reply")?;
-        (true, view)
+        (
+            true,
+            view,
+            data["store_failure"].as_str().map(str::to_owned),
+        )
     } else {
         let settings = Settings::load(&env.home.settings())?;
         let record = Records::new(env.home.clone()).inspect(&key.id())?;
         let view = record.map(|record| sessions::view_of(&record, &settings, 0));
-        (false, view)
+        (false, view, None)
     };
     if args.selection.json {
         return print_json(json!({
             "server": args.server,
             "manager_running": running,
             "session": view,
+            "store_failure": store_failure,
         }));
     }
     let Some(view) = view else {
@@ -367,6 +372,14 @@ pub(crate) fn show(args: &AuthServer) -> Result<()> {
     );
     println!("Account:       {}", view.account.as_deref().unwrap_or("-"));
     println!("State:         {}", state(&view));
+    if let Some(failure) = store_failure {
+        println!("Store error:   {failure}");
+        println!(
+            "Recovery:      unlock the credential store if it is locked; Hub keeps retrying. If the error stays, run `hub mcp auth logout {}`, then {}.",
+            args.server,
+            login_hint(&args.server)
+        );
+    }
     println!(
         "Scopes:        {}",
         if view.scopes.is_empty() {

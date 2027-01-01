@@ -869,6 +869,43 @@ fn a_locked_store_leaves_sessions_waiting_until_it_unlocks() {
 }
 
 #[test]
+fn a_waiting_session_reports_the_current_store_failure_until_the_store_answers() {
+    let fixture = Fixture::new();
+    let before = fixture.sessions(Settings::default());
+    let key = fixture.login(&before, &fixture.key("acme-client", Some(PROJECT)));
+    assert_eq!(before.store_failure(&key), None);
+    before.stop();
+    fixture.store.set_failures(Failures {
+        unavailable: true,
+        ..Failures::default()
+    });
+    let after = fixture.sessions(Settings::default());
+    after.load().unwrap();
+    let reported = |expected: &str| {
+        let failure = after.store_failure(&key).expect("the failure is reported");
+        assert!(failure.contains(expected), "{failure}");
+        for refusal in [after.readiness(&key).err(), after.bearer(&key).err()] {
+            let Some(Need::Unavailable(text)) = refusal else {
+                panic!("a waiting session is temporarily unavailable: {refusal:?}");
+            };
+            assert!(text.contains(&failure), "{text}");
+        }
+    };
+    reported("no credential store on this host");
+    let session = after.session(&key.id()).unwrap();
+    fixture.store.set_failures(Failures {
+        locked: true,
+        ..Failures::default()
+    });
+    after.reload(&session);
+    reported("locked");
+    fixture.store.set_failures(Failures::default());
+    after.reload(&session);
+    assert_eq!(view(&after, &key).state, State::Ready);
+    assert_eq!(after.store_failure(&key), None);
+}
+
+#[test]
 fn a_session_refreshes_before_expiry_with_no_client_using_it() {
     let fixture = Fixture::new();
     let sessions = fixture.sessions(Settings::default());

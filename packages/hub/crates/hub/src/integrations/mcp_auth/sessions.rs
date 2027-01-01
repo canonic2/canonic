@@ -46,8 +46,23 @@ struct Session {
     /// Held for the whole of a refresh, so only one runs at a time.
     refreshing: Mutex<()>,
     retry: Mutex<Retry>,
+    /// Why the credential store last refused this session's tokens, while it waits.
+    store_failure: Mutex<Option<String>>,
     /// The last use written to the record, which paces use writes.
     written_use: AtomicU64,
+}
+
+impl Session {
+    /// The answer to a request while the credential store refuses the tokens.
+    fn waiting(&self) -> Need {
+        let failure = lock(&self.store_failure);
+        Need::Unavailable(format!(
+            "Hub cannot load this login yet and keeps retrying: {}",
+            failure
+                .as_deref()
+                .unwrap_or("the credential store is not ready")
+        ))
+    }
 }
 
 struct Residence {
@@ -311,6 +326,7 @@ impl Sessions {
                 "Session {id}: interrupted credential change requires a new login"
             ));
         }
+        let mut store_failure = None;
         let secret = if remote_pending {
             None
         } else {
@@ -326,6 +342,7 @@ impl Sessions {
                 }
                 Err(error) => {
                     problems.push(format!("Session {id}: {error}"));
+                    store_failure = Some(error.to_string());
                     record.state = State::WaitingForStore;
                     None
                 }
@@ -347,6 +364,7 @@ impl Sessions {
             secret: Mutex::new(secret),
             refreshing: Mutex::new(()),
             retry: Mutex::new(Retry::default()),
+            store_failure: Mutex::new(store_failure),
         }
     }
 
@@ -371,9 +389,7 @@ impl Sessions {
         let session = self.session(&key.id()).ok_or(Need::Login)?;
         match lock(&session.record).state {
             State::NeedsLogin => Err(Need::Login),
-            State::WaitingForStore => Err(Need::Unavailable(
-                "Hub is waiting for the credential store to be unlocked".into(),
-            )),
+            State::WaitingForStore => Err(session.waiting()),
             State::Ready => Ok(()),
         }
     }
@@ -428,11 +444,7 @@ impl Sessions {
         };
         match state {
             State::NeedsLogin => return Err(Need::Login),
-            State::WaitingForStore => {
-                return Err(Need::Unavailable(
-                    "Hub is waiting for the credential store to be unlocked".into(),
-                ));
-            }
+            State::WaitingForStore => return Err(session.waiting()),
             State::Ready => {}
         }
         if expired {
@@ -574,7 +586,11 @@ impl Sessions {
                     client_secret: current.client_secret.clone(),
                 };
                 // Store first: a rotated token set that is not stored is never used.
-                if self.store.write(&session.id, &secret).is_err() {
+                if let Err(error) = self.store.write(&session.id, &secret) {
+                    eprintln!(
+                        "hub mcp auth manager: Session {}: the refreshed tokens could not be stored: {error}",
+                        session.id
+                    );
                     self.needs_login(session, Outcome::StoreFailure);
                     return Err(Need::Login);
                 }
@@ -791,6 +807,7 @@ impl Sessions {
             secret: Mutex::new(Some(secret)),
             refreshing: Mutex::new(()),
             retry: Mutex::new(Retry::default()),
+            store_failure: Mutex::new(None),
         });
         {
             let mut table = lock(&self.table);
@@ -996,6 +1013,15 @@ impl Sessions {
         Some(self.view(&session))
     }
 
+    /// Why a session waiting for the credential store cannot load its tokens.
+    pub(crate) fn store_failure(&self, key: &SessionKey) -> Option<String> {
+        let session = self.session(&key.id())?;
+        if lock(&session.record).state != State::WaitingForStore {
+            return None;
+        }
+        lock(&session.store_failure).clone()
+    }
+
     fn view(&self, session: &Session) -> View {
         let retry = lock(&session.retry).at;
         view_of(&lock(&session.record), &self.settings, retry)
@@ -1111,10 +1137,23 @@ impl Sessions {
                 *lock(&session.secret) = Some(secret);
             }
             Ok(None) => record.state = State::NeedsLogin,
-            Err(_) => {
+            Err(error) => {
+                let failure = error.to_string();
+                let mut last = lock(&session.store_failure);
+                // Retries go on for as long as the store refuses; log only a change.
+                if last.as_ref() != Some(&failure) {
+                    eprintln!("hub mcp auth manager: Session {}: {failure}", session.id);
+                    *last = Some(failure);
+                }
                 lock(&session.retry).at = record::now() + STORE_RETRY;
                 return;
             }
+        }
+        if lock(&session.store_failure).take().is_some() {
+            eprintln!(
+                "hub mcp auth manager: Session {}: the credential store answers again",
+                session.id
+            );
         }
         if let Err(error) = self
             .records

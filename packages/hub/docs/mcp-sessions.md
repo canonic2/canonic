@@ -321,6 +321,15 @@ control which agents can use it.
 The agent entries stay after `logout`; the next request asks the agent to log
 in again.
 
+A login in the state `waiting for the credential store` cannot be used until Hub
+can read its tokens, so its tools can disappear from your agent. `show` prints
+the store's error and what to do about it. On macOS the error names the failed
+Keychain operation and its status number, which `security error <number>`
+explains. Hub retries every 30 seconds. Unlock the credential store if it is
+locked. If the error stays, run `hub mcp auth logout <server>` and log in again
+through your agent. Include the error when you report the problem: it contains
+no token or Keychain item name.
+
 ## Refresh, logout and port settings
 
 The manager refreshes each login when 20% of its access token's lifetime

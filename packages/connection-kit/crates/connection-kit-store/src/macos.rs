@@ -32,15 +32,39 @@ unsafe extern "C" {
 
 pub(super) struct Keychain(pub(super) SecKeychain, pub(super) &'static str);
 
-fn error(cause: Error) -> StoreError {
-    map_error(keyring::macos::decode_error(cause))
+/// A native failure with its operation, numeric status and, for one item, which
+/// kind of entry it was. The item's name and contents stay out of the message.
+fn error(operation: &str, name: Option<&str>, cause: Error) -> StoreError {
+    let entry = match name {
+        None => "",
+        Some(name) if is_part(name) => " for a session fragment",
+        Some(_) => " for the session header",
+    };
+    let detail = |text: String| {
+        format!(
+            "{operation} failed{entry} with OSStatus {}: {text}",
+            cause.code()
+        )
+    };
+    match map_error(keyring::macos::decode_error(cause)) {
+        StoreError::Unavailable(text) => StoreError::Unavailable(detail(text)),
+        StoreError::Failed(text) => StoreError::Failed(detail(text)),
+        StoreError::Locked => StoreError::Locked,
+    }
+}
+
+/// Whether `name` is a numbered part that [`super::part_name`] built.
+fn is_part(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, index)| {
+        !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 impl Keychain {
     fn default_user(service: &'static str) -> Result<Chunked<Self>, StoreError> {
         SecKeychain::default_for_domain(SecPreferencesDomain::User)
             .map(|chain| Chunked(Self(chain, service)))
-            .map_err(error)
+            .map_err(|cause| error("default keychain lookup", None, cause))
     }
 
     fn item(&self, name: &str) -> Result<Option<SecKeychainItem>, StoreError> {
@@ -68,7 +92,7 @@ impl Keychain {
                 SecKeychainItem::wrap_under_create_rule(item)
             })),
             SUCCESS => Err(StoreError::Failed("missing keychain item reference".into())),
-            code => Err(error(Error::from_code(code))),
+            code => Err(error("item lookup", Some(name), Error::from_code(code))),
         }
     }
 }
@@ -80,7 +104,7 @@ impl Entries for Keychain {
                 .map(|text| Some(Zeroizing::new(text.to_owned())))
                 .map_err(|_| StoreError::Failed("invalid credential encoding".into())),
             Err(cause) if cause.code() == NOT_FOUND => Ok(None),
-            Err(cause) => Err(error(cause)),
+            Err(cause) => Err(error("secret read", Some(name), cause)),
         }
     }
 
@@ -92,11 +116,14 @@ impl Entries for Keychain {
         match self.0.add_generic_password(self.1, name, value.as_bytes()) {
             Ok(()) => Ok(()),
             Err(cause) if cause.code() == DUPLICATE => {
-                let mut item = self.item(name)?.ok_or_else(|| error(cause))?;
+                let mut item = self
+                    .item(name)?
+                    .ok_or_else(|| error("item add", Some(name), cause))?;
                 // Update the item in place so native access controls are retained.
-                item.set_password(value.as_bytes()).map_err(error)
+                item.set_password(value.as_bytes())
+                    .map_err(|cause| error("item update", Some(name), cause))
             }
-            Err(cause) => Err(error(cause)),
+            Err(cause) => Err(error("item add", Some(name), cause)),
         }
     }
 
@@ -110,7 +137,11 @@ impl Entries for Keychain {
         // SAFETY: The live keychain and writable status output are borrowed.
         let status = unsafe { SecKeychainGetStatus(self.0.as_concrete_TypeRef(), &raw mut state) };
         if status != SUCCESS {
-            return Err(error(Error::from_code(status)));
+            return Err(error(
+                "keychain status check",
+                None,
+                Error::from_code(status),
+            ));
         }
         if state & KEYCHAIN_UNLOCKED == 0 {
             return Err(StoreError::Locked);
@@ -118,7 +149,7 @@ impl Entries for Keychain {
         // SAFETY: The live item reference is borrowed for this call.
         match unsafe { SecKeychainItemDelete(item.as_concrete_TypeRef()) } {
             SUCCESS | NOT_FOUND => Ok(()),
-            code => Err(error(Error::from_code(code))),
+            code => Err(error("item delete", Some(name), Error::from_code(code))),
         }
     }
 }
@@ -134,5 +165,48 @@ impl CredentialStore for System {
 
     fn delete(&self, id: &str) -> Result<(), StoreError> {
         Keychain::default_user(self.0)?.delete(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, StoreError, error};
+    use crate::part_name;
+
+    #[test]
+    fn native_failures_name_the_operation_status_and_entry_kind_without_the_item() {
+        const INTERNAL: i32 = -67_671; // errSecInternalError
+        const NO_KEYCHAIN: i32 = -25_294; // errSecNoSuchKeychain
+        let id = "acme-session";
+        let failed = |operation: &str, name: Option<&str>| {
+            let cause = error(operation, name, Error::from_code(INTERNAL));
+            assert!(matches!(cause, StoreError::Failed(_)), "{cause}");
+            let text = cause.to_string();
+            assert!(text.contains("OSStatus -67671"), "{text}");
+            assert!(!text.contains(id), "{text}");
+            text
+        };
+        let header = failed("secret read", Some(part_name(id, 0).as_str()));
+        assert!(
+            header.contains("secret read failed for the session header"),
+            "{header}"
+        );
+        let part = failed("item update", Some(part_name(id, 12).as_str()));
+        assert!(
+            part.contains("item update failed for a session fragment"),
+            "{part}"
+        );
+        let chain = error(
+            "default keychain lookup",
+            None,
+            Error::from_code(NO_KEYCHAIN),
+        );
+        assert!(matches!(chain, StoreError::Unavailable(_)), "{chain}");
+        assert!(
+            chain
+                .to_string()
+                .contains("default keychain lookup failed with OSStatus -25294"),
+            "{chain}"
+        );
     }
 }
