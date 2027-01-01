@@ -538,8 +538,41 @@ control. Tools that write a layered image take turns, and one that is still
 waiting after 30 seconds, or when its `timeout` ends, fails with `timeout`
 and writes nothing.
 
+<a id="export-a-layered-images-files"></a>
+A layered image can list the files it ships as
+[export settings](layered-images.md#export-the-files-a-layered-image-ships)
+on its artboards and layers. `image_export` (`workbench image export`)
+writes them all into one folder:
+
+```sh
+workbench image export brand.design.json --out public/brand/
+workbench image export brand.design.json --out public/brand/ --layer logo --dry-run
+```
+
+- Each file is named after the layer or artboard it shows, then its size:
+  `logo.png`, `logo@2x.png`, `logo-256w.webp`. An artboard's file is the
+  whole artboard; a layer's file is that layer alone, cut to what it draws,
+  a line around a shape included.
+- `artboard` (`--artboard`) keeps one artboard's settings and `layers`
+  (`--layer`, repeated) those of the named layers and the layers inside
+  them. Without either, every setting in the file is written.
+- `dryRun` (`--dry-run`) lists the files without drawing or writing any,
+  and needs no `out`.
+- Existing files are kept unless `replace` (`--replace`) is set. Every file
+  is drawn before any is put in the folder, so a call that fails, is
+  cancelled or times out while drawing writes nothing. If putting them in
+  place fails part of the way, the error's `details` list the files
+  `written` and `notWritten`.
+- `ifRevision` (`--if-revision`) refuses a file that changed since the
+  `revision` an earlier result gave, with `document_changed`.
+
+The result lists the first 100 files with their sizes and says how many
+there are; one call writes up to 1,000. A file without export settings
+returns no files and a note that says how to add one.
+
 `image_layer_list`, `image_layer_show`, `image_layer_edit`,
-`image_history_compare`, and `image_compose` with `layer`,
+`image_history_compare`, `image_export` unless it is a dry run, and
+`image_compose` with `layer`,
 `region`, `scale` or `marks`, need the project's Workbench manager to be the
 version you run. When an earlier one is still running they fail with
 `manager_upgrade_required`; stop it with `workbench manager stop` and call
