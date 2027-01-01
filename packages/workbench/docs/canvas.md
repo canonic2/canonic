@@ -201,7 +201,9 @@ resizing the editor fits it again. Fitting never magnifies past 100%.
 
 A [layered image page](layered-images.md#see-it-on-the-canvas) is drawn again
 at each zoom level, so its text and shapes stay sharp as you move in. It has
-nothing to scroll: over it, the wheel pans the canvas.
+nothing to scroll: over it, the wheel pans the canvas. A click on its
+selected artboard
+[selects the layer there](layered-images.md#select-layers-on-the-canvas).
 
 These shortcuts work while a page has focus, because the workbench reads them
 inside the pages it serves, and through Storybook's key channel for a Storybook
@@ -251,7 +253,7 @@ the sidebar. Use Ctrl where a shortcut shows ⌘ on Windows and Linux.
 | ⌘ 0, or Shift 0 | Zoom to 100% |
 | Shift 1 | Zoom to fit |
 | Space + drag | Pan |
-| Escape | Close an open menu |
+| Escape | Close an open menu; on a layered image page with [layers selected](layered-images.md#select-layers-on-the-canvas), select none |
 
 Shift 0 and Shift 1 don't apply while you type in a field or a note.
 
@@ -319,7 +321,9 @@ after a restart; the hash part stays valid. Share a
 ## Copy a reference
 
 **Copy reference** identifies every artboard and the selection, with each page's
-label, design file, scenario or story, size, and lens. Paste it into a conversation
+label, design file, scenario or story, size, and lens, and on a layered image
+page the [layers selected](layered-images.md#select-layers-on-the-canvas) on
+it. Paste it into a conversation
 to point an agent or a colleague at the canvas. It doesn't take a screenshot or include annotations. For
 those, use a [handoff](annotations-and-handoff.md#hand-off-to-an-agent).
 
@@ -328,7 +332,8 @@ tells Workbench which artboards it shows, and the `workbench` command returns
 the reference from the canvas you changed most recently:
 
 - `workbench view show` prints it; add `--json` for each artboard's page,
-  scenario, lens and size.
+  scenario, lens and size, and a layered image page's file and selected
+  layers.
 - Its MCP server, `workbench mcp serve`, gives it to MCP clients through the
   `view_show` tool.
 - Its prompt hook, `workbench hook user-prompt`, gives it to Claude Code,

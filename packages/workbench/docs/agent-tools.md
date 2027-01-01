@@ -710,6 +710,21 @@ It does not reveal or focus the editor tab. A closed or disconnected canvas
 fails with `canvas_closed`; open or reload it and retry. If selection changes
 or the call times out, read `view_show` before retrying. The command uses the
 canvas's media color scheme; choose a page scenario for dark or light content.
+An artboard's `target` names its `scenario` unless it shows the page's first
+one, which is what the page shows when none is named.
+
+On a [layered image page](layered-images.md#select-layers-on-the-canvas),
+`view_show` gives the artboard an `image` with the `file` the image tools
+take and the layers `selected` on it, and `view_set` takes `layers`, a list
+of layer ids to select (`--layer`, once for each, in the CLI):
+
+```sh
+workbench view set covers/night-drive.design.json --layer badge --layer title
+```
+
+The page is shown with exactly those layers selected. `layers` holds up to
+100 ids, each once. It is refused with `invalid_target` for a page that is
+not a layered image, and when the artboard has no layer with one of the ids.
 
 Page tools accept an optional MCP `timeout` in milliseconds up to 120,000.
 It includes time in the queue, opening the page and running its operations.
