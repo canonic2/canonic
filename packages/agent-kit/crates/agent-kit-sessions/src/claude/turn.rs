@@ -77,7 +77,12 @@ impl ClaudeDecoder {
     }
 
     fn result(&self, record: &Value) -> Result<Event, Error> {
-        if record["is_error"] != false || record["subtype"] != "success" {
+        // A busy or overloaded provider can still answer a later attempt.
+        let status = record["api_error_status"].as_u64().unwrap_or_default();
+        if (400..500).contains(&status) && !matches!(status, 408 | 409 | 429) {
+            return Err(Error::Refused);
+        }
+        if status >= 400 || record["is_error"] != false || record["subtype"] != "success" {
             return Err(Error::Response);
         }
         let usage = &record["usage"];
@@ -205,5 +210,22 @@ mod tests {
         assert!(decode(&record).is_err());
         record["is_error"] = true.into();
         assert!(ClaudeDecoder::default().decode(&record).is_err());
+    }
+
+    #[test]
+    fn a_refused_request_differs_from_one_worth_repeating() {
+        for (status, is_error, refused) in [
+            (401, true, true),
+            (403, false, true),
+            (429, true, false),
+            (529, false, false),
+        ] {
+            let record = json!({"type":"result","subtype":"success","is_error":is_error,"api_error_status":status,"result":"API Error: private"});
+            let error = ClaudeDecoder::default().decode(&record).unwrap_err();
+            assert_eq!(matches!(error, Error::Refused), refused, "{status}");
+            assert!(!error.to_string().contains("private"));
+        }
+        let record = json!({"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":"ok"});
+        assert!(ClaudeDecoder::default().decode(&record).is_ok());
     }
 }

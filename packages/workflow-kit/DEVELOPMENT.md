@@ -9,11 +9,16 @@ pinned in `rust-toolchain.toml`, rustfmt, Clippy and cargo-nextest. Keep
 The virtual workspace keeps its lockfile and common settings at the root.
 Each member lives in `crates/` and inherits the version and lints.
 
-- `workflow-kit` owns the version 1 compiler, schema and execution engine.
-  Keep the [language](docs/format.md), [schema](crates/workflow-kit/src/workflow.schema.json)
+- `workflow-kit` re-exports the public API and forwards optional runner
+  features. Its examples and integration tests use the same imports as hosts.
+- `workflow-kit-engine` owns the version 1 compiler, schema and execution engine.
+  Keep the [language](docs/format.md), [schema](crates/workflow-kit-engine/src/workflow.schema.json)
   and examples aligned. The compiler and executor share a private plan.
 - `workflow-kit-core` defines the concrete host actions and checks JSON data
   budgets. The engine and script adapters share these types.
+- `workflow-kit-runner` drives the engine directly with Tokio. Its adapters
+  use Agent Kit, Connection Kit and Driver Kit after host admission.
+  Only the `programs` feature needs the script library.
 - `workflow-kit-scripts` prepares literal scripts and separate inputs and
   checks the return protocol. Hosts own interpreter selection and I/O.
 
@@ -22,9 +27,11 @@ Each member lives in `crates/` and inherits the version and lints.
 Choose commands for the behavior under development.
 
 ```sh
-cargo nextest run --locked -p canonic-workflow-kit --all-features --test integration preflight
+cargo nextest run --locked -p canonic-workflow-kit --test integration preflight
 cargo nextest run --locked -p canonic-workflow-kit --test integration only_known_transient
+cargo nextest run --locked -p canonic-workflow-kit-engine --lib
 cargo nextest run --locked -p canonic-workflow-kit-scripts --test returns
+cargo nextest run --locked -p canonic-workflow-kit-runner --all-features
 cargo test --locked -p canonic-workflow-kit --example host portable_scripts
 ```
 

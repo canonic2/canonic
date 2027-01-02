@@ -1,36 +1,57 @@
 //! Dispatch a single granted operation. Credentials and raw remote errors
 //! never become workflow outputs or failure messages.
-use crate::program::mcp::Client;
-use canonic_connection_kit::{Connections, Error, Operation};
-use canonic_workflow_kit::{Completion, FailureKind};
+use canonic_connection_kit::{Connections, Error, Method, Operation};
+use canonic_driver_kit_program::mcp::Client;
+use canonic_workflow_kit_engine::{Completion, FailureKind};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::{sync::watch, time::Instant};
+
+/// Parse a workflow method identically at admission and execution.
+#[must_use]
+pub fn method(name: &str) -> Option<Method> {
+    serde_json::from_value(Value::String(name.to_owned())).ok()
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, Error> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Error::Unavailable);
+    }
+    Ok(left)
+}
 
 fn denied() -> Completion {
     Completion::Failure(
         FailureKind::Denied,
-        "Test connection unavailable or operation denied".into(),
+        "Connection unavailable or operation denied".into(),
     )
 }
 
-pub(super) async fn http(
+/// Run as owned pending work. Cancellation before the send prevents it.
+/// Join an in-flight request before releasing the host resources.
+pub async fn http(
     accounts: Arc<Connections>,
     alias: String,
-    method: &str,
+    verb: &str,
     body: Option<Value>,
-    timeout: Duration,
+    deadline: Instant,
+    cancelled: watch::Receiver<bool>,
 ) -> Completion {
-    let Some(method) = crate::goal::workflow::verb(method) else {
+    let Some(method) = method(verb) else {
         return denied();
     };
-    let deadline = std::time::Instant::now() + timeout;
     let response = tokio::task::spawn_blocking(move || {
+        let check = || {
+            if *cancelled.borrow() || cancelled.has_changed().is_err() {
+                return Err(Error::Unavailable);
+            }
+            remaining(deadline)
+        };
+        check()?;
         let grant = accounts.authorize(&alias, Operation::Http(method))?;
-        grant.http(
-            body.as_ref(),
-            deadline.saturating_duration_since(std::time::Instant::now()),
-        )
+        grant.http(body.as_ref(), check()?)
     })
     .await;
     match response {
@@ -46,14 +67,14 @@ pub(super) async fn http(
     }
 }
 
-pub(super) async fn mcp(
+/// Connect and make one tool call using the account's scoped credential.
+pub async fn mcp(
     accounts: &Connections,
     alias: &str,
     tool: &str,
     arguments: Value,
-    timeout: Duration,
+    deadline: Instant,
 ) -> Completion {
-    // The suite binds only a private in-memory store in workflow::bindings.
     let Ok(grant) = accounts.authorize(alias, Operation::Mcp(tool)) else {
         return denied();
     };
@@ -65,7 +86,7 @@ pub(super) async fn mcp(
                 .collect();
             // Only the handshake is known to precede tools/call. A lost
             // reply afterwards must never trigger a second dispatch.
-            let client = Client::connect_account(endpoint, &headers, timeout)
+            let client = Client::connect_account(endpoint, &headers, remaining(deadline)?)
                 .await
                 .map_err(|error| {
                     match error.details.as_ref().and_then(|d| d["class"].as_str()) {
@@ -74,9 +95,15 @@ pub(super) async fn mcp(
                         _ => Error::Transport,
                     }
                 })?;
-            let result = client.call_tool(name, arguments, timeout).await;
+            let result = match remaining(deadline) {
+                Ok(timeout) => client
+                    .call_tool(name, arguments, timeout)
+                    .await
+                    .map_err(|_| Error::Transport),
+                Err(error) => Err(error),
+            };
             client.stop().await;
-            result.map_err(|_| Error::Transport)
+            result
         })
         .await;
     match result {
@@ -90,7 +117,9 @@ pub(super) async fn mcp(
     }
 }
 
-pub(super) fn exchange(mut response: Value) -> Completion {
+/// Convert a Driver Kit MCP exchange, retaining structured results.
+#[must_use]
+pub fn exchange(mut response: Value) -> Completion {
     if response["ok"] == true {
         let mut result = response["result"].take();
         if response["method"] == "tools/call"

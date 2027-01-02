@@ -99,6 +99,61 @@ impose process and output limits and apply the host's isolation policy.
 [The sample host](../crates/workflow-kit/examples/host.rs) runs only [the bundled packing
 example](../crates/workflow-kit/examples/portable.yml) with two fixed interpreter names.
 
+## Run agents
+
+Grant `Capability::Agent` only when the host can run an agent. The library
+defines the question and checks the answer. The host owns the harness, the
+model connection, the conversation and the enforcement of tools.
+
+Before starting, check every `Target::Agent`:
+
+- Load file definitions with `agent::parse_agent` and file prompts with
+  `agent::parse_prompt`, under the same authorized root as script files.
+- Choose a harness and model when the definition omits them. Refuse a harness
+  the host doesn't have.
+- Refuse the workflow when the host can't limit the agent to the listed
+  `tools`. An agent without tools must receive nothing beyond its definition,
+  prompt and input: no project instructions, personal settings, skills, MCP
+  servers, earlier conversations or workspace files. Generic facts a harness
+  adds, such as the date, are fine. Refuse a harness that can't guarantee that.
+
+For each `Action::Agent`, open a new conversation and let `agent::Exchange`
+drive it:
+
+```rust
+use canonic_workflow_kit::agent::{Exchange, Reply};
+use canonic_workflow_kit::{Agent, Completion, FailureKind, Value};
+
+fn answer(
+    agent: &Agent,
+    prompt: &str,
+    input: &Value,
+    output: Option<std::sync::Arc<canonic_workflow_kit::Contract>>,
+    mut ask: impl FnMut(&str) -> String,
+) -> Completion {
+    let mut exchange = Exchange::new(agent, prompt, input, output);
+    let mut answer = ask(exchange.prompt());
+    loop {
+        match exchange.receive(&answer) {
+            Reply::Accept(value) => return Completion::Success(value),
+            Reply::Correct(message) => answer = ask(&message),
+            Reply::Reject(message) => {
+                return Completion::Failure(FailureKind::Invalid, message);
+            }
+        }
+    }
+}
+```
+
+Use `exchange.instructions()` as the conversation's system prompt. Send a
+correction in the same conversation and within the dispatch's original
+`deadline_ms`. A correction asks for the answer again. It must not repeat tool
+calls the agent already made.
+
+Report `Transient` only when the agent had no tools, or when none of them
+could have taken effect. `retry` then runs the step again from a new
+conversation.
+
 ## Limits
 
 A run can start 10,000 steps, hold up to 64 concurrent lanes including the

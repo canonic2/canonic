@@ -65,14 +65,15 @@ defaults. Supply strings directly. Supply other types as JSON.
   `'Pack ${{ order.item }}'`. Write `$${{` for a literal opening delimiter.
 - `set` stores a value. Read an earlier result with `steps.name.result`.
   `returns` checks its type. Valid types are `string`, `integer`,
-  `number`, `boolean`, `object`, `array`, `'null'` and `any`.
+  `number`, `boolean`, `object`, `array`, `'null'` and `any`. Use `output`
+  instead to check the fields and values of a result with a JSON Schema.
 - Conditions accept `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!` and
   parentheses. Quote YAML starting with `!`. `assert` fails on false.
 - `if` chooses `then` or `else` and returns that branch's last result.
   `for_each` collects one result per item. `parallel` takes a list of
   step lists and returns results in branch order. Only independent
-  programs and scripts can execute concurrently in a single goal.
-  Testrun waits for pending programs before a stateful step such as a
+  programs, scripts and agents can execute concurrently in a single goal.
+  Testrun waits for pending ones before a stateful step such as a
   browser action. Start long-lived servers with a [service fixture](cli-targets.md#fixtures).
   Keep shared files and stateful sessions in ordered steps.
 - Define local workflows under `workflows` with `inputs`, `steps` and
@@ -194,6 +195,74 @@ to that launch. Both kinds of environment variable use uppercase names
 and replace hyphens with underscores. Testrun masks known secrets in text
 evidence. Keep sensitive values out of screenshots, files and transformed
 output.
+
+## Ask an agent
+
+Use an `agent` step when a test needs judgment, such as sorting free text or
+checking the tone of a message. Keep calculations and exact comparisons in
+scripts and assertions.
+
+```yaml
+version: 1
+permissions: [agent]
+steps:
+  - id: tone
+    agent:
+      instructions: You review customer messages for Acme.
+    prompt: Is this message polite?
+    with: {message: Thank you for waiting. Your order ships today.}
+    output:
+      type: object
+      required: [polite, reason]
+      properties:
+        polite: {type: boolean}
+        reason: {type: string, maxLength: 300}
+    timeout_ms: 120000
+  - id: check
+    assert: steps.tone.result.polite
+```
+
+Testrun never picks an agent account for you. Install
+[Claude Code](https://code.claude.com/docs/en/setup), then name the test agent
+in the `TESTRUN_AGENT` environment variable:
+
+```json
+{
+  "harness": "claude",
+  "executable": "/usr/local/bin/claude",
+  "connection": "claude",
+  "model": "sonnet"
+}
+```
+
+| Field | Value |
+| --- | --- |
+| `harness` | `claude` |
+| `executable` | Absolute path to the program |
+| `connection` | `claude` uses the login from `claude auth login`. `bedrock`, `vertex` and `foundry` use that provider's [environment settings](https://code.claude.com/docs/en/third-party-integrations) |
+| `model` | Optional default. An agent's own `model` comes first |
+
+Each question uses that account and can cost money. Use a test account where
+you can.
+
+- The agent sees only its instructions, the prompt and the `with` data. It gets
+  no tools, project instructions, personal settings, skills, MCP servers or
+  earlier conversations. Claude Code adds basic facts such as the date and
+  operating system. Testrun refuses a workflow that lists `tools` or another
+  harness.
+- `output` checks the answer. An invalid answer gets one correction in the same
+  conversation, within the step's `timeout_ms`. A second one fails the step
+  and the report says what didn't match, without the answer itself.
+- Agents in `parallel` branches can work at the same time, like programs. A
+  file, browser or other stateful step in another branch waits for them, and
+  that wait counts toward its `timeout_ms`.
+- Name an agent under a top-level `agents` field to share it between steps, or keep
+  instructions and prompts in project files with `agent: {file: agents/tone.md}`
+  and `prompt: {file: prompts/tone.md}`.
+
+An agent can answer differently each time. Limit answers with `enum` and check
+them in a later step. Set `retry` only to ask again after the agent's service
+fails.
 
 ## Drive a browser, device or terminal
 

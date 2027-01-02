@@ -40,6 +40,7 @@ outputs:
 | `inputs` | Named objects with `type` and optional `default` and `description` |
 | `permissions` | Optional upper bound on the capabilities the plan may use. The host still grants them |
 | `connections`, `secrets` | Lists of distinct names supplied by the host. Keep the actual credentials out of YAML |
+| `agents` | Named [agent definitions](#agents) that steps can share |
 | `use` | List of fixture names the host prepares before running steps |
 | `triggers` | List of objects with one string field each, `schedule`, `event` or `webhook`. The host decides whether and how to register them |
 | `workflows` | Named local definitions with `inputs`, `steps` and optional `outputs` |
@@ -51,7 +52,7 @@ digits, underscores and hyphens. `local` is reserved for a started MCP server.
 Use `string`, `integer`, `number`, `boolean`, `object`, `array`, `'null'` or
 `any` for types. Quote the name `'null'` so YAML keeps it a string.
 An input is required unless it has a default. Steps can include `description`
-and `returns`. The latter checks the type on success.
+and one [result check](#check-results), `returns` or `output`.
 
 ## Values and expressions
 
@@ -118,6 +119,7 @@ drivers, binary names, fixture names, connections and response fields.
 | `mcp_request` | A local server method with optional `with` parameters |
 | `http` | `GET`, `DELETE`, `POST`, `PUT` or `PATCH` with a declared `connection`. The last three also accept a JSON `body` |
 | `browser`, `device`, `terminal` | A literal operation name and optional `with` object |
+| `agent` | An agent's name or definition, a `prompt` and optional `with` object. See [Agents](#agents) |
 | `file` | A relative path and text `contents` |
 | `snapshot` | Literal snapshot name and `value` |
 | `review` | A question to record for later judgment |
@@ -152,9 +154,134 @@ timeout, cancellation or invalid result stops the run.
 and a host-supplied error message. It never bypasses an approval, a review
 or a snapshot mismatch. The default is `fail`.
 
+## Agents
+
+Use an `agent` step for work that needs judgment, such as sorting, summarizing
+or reviewing. Keep arithmetic, lookups and checks in scripts, which give the
+same answer every time.
+
+```yaml
+version: 1
+permissions: [agent]
+inputs:
+  messages: {type: array}
+agents:
+  support:
+    instructions: |
+      You sort customer messages for Acme.
+      Use "other" when you aren't sure.
+steps:
+  - id: sort
+    agent: support
+    prompt: Choose one topic for every message.
+    with:
+      messages: ${{ inputs.messages }}
+    output:
+      type: array
+      items:
+        type: object
+        required: [id, topic]
+        properties:
+          id: {type: string}
+          topic: {enum: [billing, delivery, other]}
+    timeout_ms: 300000
+```
+
+- `instructions` say who the agent is and how it works. `prompt` is the task
+  for this step. `with` holds the data. Instructions and prompts are literal
+  text, so a `${{ … }}` in them is an error. Pass values through `with`.
+- Every step starts a new conversation. Without tools, an agent works only from
+  its definition, the prompt and the step's `with` data.
+- Without `returns` or `output`, the result is the answer's text. With one,
+  the host tells the agent what to return and checks the answer. An invalid
+  answer gets one correction in the same conversation and within the same
+  `timeout_ms`. A second invalid answer fails the step.
+- A `retry` starts the whole step again in a new conversation, and only after
+  a failure the host reports as transient. An invalid answer is never retried.
+
+| Agent field | Meaning |
+| --- | --- |
+| `description` | Optional text for people |
+| `harness` | The agent program, such as `claude`. The host chooses one when omitted |
+| `model` | A model name that harness accepts. The host chooses one when omitted |
+| `tools` | Tools the agent may use. Omitted or empty means none |
+| `instructions` | Optional standing instructions |
+
+Leave out `harness` and `model` to let a workflow run on any machine with a
+suitable host. A host refuses a workflow before its first step when it can't
+supply the harness or enforce the tool list.
+
+For a single use, write the definition in the step:
+
+```yaml
+version: 1
+inputs:
+  findings: {type: array}
+steps:
+  - id: summarize
+    agent: {}
+    prompt: Summarize these findings in three sentences.
+    with: {findings: '${{ inputs.findings }}'}
+    returns: string
+```
+
+Long instructions and prompts can live in files. Paths are relative to the
+folder the host allows.
+
+```yaml
+version: 1
+agents:
+  reviewer: {file: agents/reviewer.md}
+steps:
+  - id: review
+    agent: reviewer
+    prompt: {file: prompts/review.md}
+```
+
+An agent file is Markdown. Optional frontmatter takes the same fields plus
+`name`, and the body holds the instructions:
+
+```markdown
+---
+name: reviewer
+description: Reviews release notes
+tools: []
+---
+
+You review release notes for clear, accurate wording.
+```
+
+An `output` schema checks the shape of an answer, not whether it is right.
+Check what matters in a later step. [Categorize
+spending](../crates/workflow-kit/examples/spending.yml) makes sure each
+transaction has exactly one category before adding up decimal amounts.
+
+## Check results
+
+`returns` names the type a step's result must have. Use `output` to describe
+the result in more detail. Both work on every step and fail it when the result
+doesn't match. A step takes one or the other.
+
+`output` is a [JSON Schema](https://json-schema.org/) that uses these keywords.
+Any other keyword is an error.
+
+| Applies to | Keywords |
+| --- | --- |
+| Any value | `type` (a name or a list of names), `enum`, `const`, `anyOf`, `title`, `description` |
+| Objects | `properties`, `required`, `additionalProperties` |
+| Arrays | `items`, `minItems`, `maxItems` |
+| Text | `minLength`, `maxLength` |
+| Numbers | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` |
+
+List every `required` name in `properties`. Extra properties are accepted
+unless `additionalProperties` is `false`. The schema is literal, so compare
+with a computed value in a later step. Quote `'null'` when it is a type. A
+schema holds up to 2,000 nested schemas and `enum` entries, and number limits
+go up to 9007199254740991.
+
 ## Validation
 
-The [schema](../crates/workflow-kit/src/workflow.schema.json) describes the document shape.
+The [schema](../crates/workflow-kit-engine/src/workflow.schema.json) describes the document shape.
 Run the [compiler](host.md) as well to check scopes, permissions, resource
 names, path traversal and call cycles. Keep the file within 1 MiB. Use a
 single document without duplicate keys, anchors or aliases. Each block

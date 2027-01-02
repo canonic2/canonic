@@ -1,12 +1,15 @@
 //! Adapt structured driver requests to the same sessions and evidence as Markdown.
 use super::super::{Failure, Kind, Launch, Runner, Showing, WaitCondition};
-use super::command::{Command, Surface};
 use crate::goal::page::{self, Address, Message, Opened, PageStep};
 use canonic_driver_kit::element::{Element, Selector};
+use canonic_workflow_kit::runner::drivers::{Command, Surface, Terminal, sample, supports};
 use canonic_workflow_kit::{Driver, DriverArguments};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
+
+fn terminal_command(operation: &str, args: Value) -> Result<Terminal, String> {
+    canonic_workflow_kit::runner::drivers::terminal_command(operation, args, page::screenshot_name)
+}
 
 /// Validate known fields before any fixture or command runs. Values from
 /// earlier steps still receive full validation at dispatch.
@@ -26,117 +29,6 @@ pub(in crate::goal) fn check_driver(
         Driver::Browser => decode(Surface::Browser, operation, args, Duration::ZERO).map(drop),
         Driver::Device => decode(Surface::Device, operation, args, Duration::ZERO).map(drop),
     }
-}
-
-// These stand-ins make partial objects decodable. Never dispatch this data.
-fn sample(key: &str, item: bool) -> Value {
-    if item {
-        return if key == "within" {
-            json!({"role":"row"})
-        } else {
-            json!("x")
-        };
-    }
-    match key {
-        "argv" | "keys" | "paths" => json!(["x"]),
-        "cols" | "rows" => json!(24),
-        "nth" => json!(1),
-        "code" => json!(0),
-        "target" => json!("simulator:sample"),
-        "engine" => json!("chrome"),
-        "element" => json!({"role":"button"}),
-        "role" => json!("button"),
-        "direction" => json!("down"),
-        "state" => json!("visible"),
-        "within" => json!([]),
-        "frame" => Value::Null,
-        "accept" | "output" => json!(true),
-        _ => json!("x"),
-    }
-}
-
-fn supports(driver: Driver, operation: &str) -> bool {
-    match driver {
-        Driver::Browser => Surface::Browser.supports(operation),
-        Driver::Device => Surface::Device.supports(operation),
-        Driver::Terminal => TERMINAL_OPERATIONS.contains(&operation),
-    }
-}
-
-const TERMINAL_OPERATIONS: &[&str] = &[
-    "open",
-    "type",
-    "paste",
-    "press",
-    "click",
-    "resize",
-    "expect",
-    "wait_exit",
-    "screenshot",
-    "read",
-    "close",
-];
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Terminal {
-    Open {
-        argv: Vec<String>,
-        cols: Option<u16>,
-        rows: Option<u16>,
-    },
-    Type {
-        text: String,
-    },
-    Paste {
-        text: String,
-    },
-    Press {
-        keys: Vec<String>,
-    },
-    Click {
-        text: String,
-        nth: Option<u32>,
-    },
-    Resize {
-        cols: u16,
-        rows: u16,
-    },
-    Expect {
-        text: String,
-    },
-    WaitExit {
-        code: i32,
-    },
-    Screenshot {
-        name: String,
-        #[serde(default)]
-        output: bool,
-    },
-    Read {},
-    Close {},
-}
-
-fn terminal_command(operation: &str, args: Value) -> Result<Terminal, String> {
-    let invalid = || "Invalid terminal operation or arguments".to_owned();
-    let command: Terminal =
-        serde_json::from_value(json!({(operation):args})).map_err(|_| invalid())?;
-    let valid = match &command {
-        Terminal::Open { argv, cols, rows } => {
-            matches!(
-                (cols, rows),
-                (None, None) | (Some(2..=1000), Some(2..=1000))
-            ) && argv.first().is_some_and(|s| !s.is_empty())
-                && !argv.iter().any(|arg| arg.contains('\0'))
-        }
-        Terminal::Resize { cols, rows } => (2..=1000).contains(cols) && (2..=1000).contains(rows),
-        Terminal::Click { text, nth } => !text.is_empty() && *nth != Some(0),
-        Terminal::Expect { text } => !text.is_empty(),
-        Terminal::Press { keys } => !keys.is_empty(),
-        Terminal::Screenshot { name, .. } => page::screenshot_name(name),
-        _ => true,
-    };
-    valid.then_some(command).ok_or_else(invalid)
 }
 
 enum PageAction {
@@ -432,19 +324,8 @@ mod tests {
     }
 
     #[test]
-    fn terminal_preflight_matches_the_wire_operations() {
-        for &op in TERMINAL_OPERATIONS {
-            let args = match op {
-                "open" => json!({"argv":["acme"]}),
-                "type" | "paste" | "click" | "expect" => json!({"text":"tea"}),
-                "press" => json!({"keys":["Enter"]}),
-                "resize" => json!({"cols":80,"rows":24}),
-                "wait_exit" => json!({"code":0}),
-                "screenshot" => json!({"name":"picked"}),
-                _ => json!({}),
-            };
-            assert!(terminal_command(op, args).is_ok(), "{op}");
-        }
-        assert!(!supports(Driver::Terminal, "reload"));
+    fn terminal_screenshot_uses_the_goal_naming_policy() {
+        assert!(terminal_command("screenshot", json!({"name":"picked"})).is_ok());
+        assert!(terminal_command("screenshot", json!({"name":"../outside"})).is_err());
     }
 }

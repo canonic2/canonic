@@ -142,6 +142,45 @@ output into Messages. Choose either `json(turn)` to collect a complete body
 or `encode(event)` once per event for streaming. The reply assigns fresh
 message and tool IDs. Inspect `usage()` after a terminal event.
 
+## Ask without tools or ambient context
+
+Use `ClaudeCode::open_isolated` when an agent should answer from supplied text
+alone. The process starts in an empty private directory and receives only your
+instructions and messages. It has no tools, settings files, project
+instructions, skills, hooks, MCP servers or saved transcript. `@path` text in a
+message stays text. Claude Code still adds basic facts: the date, operating
+system, model and the temporary directory's path.
+
+```rust,no_run
+use canonic_agent_kit::sessions::{ClaudeCode, Connection, Error};
+use std::{path::Path, time::Duration};
+
+async fn sort(binary: &Path) -> Result<String, Error> {
+    let cli = ClaudeCode::new(Connection::Claude, binary)?;
+    let mut chat = cli
+        .open_isolated("You sort customer messages.", Some("sonnet"))
+        .await?;
+    let limit = Duration::from_secs(60);
+    let answer = chat.ask("Name one topic: my parcel is late.", limit).await?;
+    chat.ask(&format!("Is \"{answer}\" one word? If not, shorten it."), limit)
+        .await
+}
+```
+
+Each `open_isolated` call starts a new conversation. Later questions to the
+same value see the earlier ones. Pass the time left each time when several
+questions share one deadline. An error, a timeout or a dropped `ask` stops the
+process, and that conversation accepts no more questions. Without
+instructions, a short neutral system prompt replaces Claude Code's own.
+`accepts_isolated_model` checks a model ID or alias before you launch.
+
+`Error::Refused` means the provider rejected the request and repeating it won't
+help. `Error::Response` can be temporary.
+
+The selected account and its service still apply their own policies, and so do
+settings an organization manages on the machine. The
+private directory and reduced environment are not an OS sandbox.
+
 ## Choose instructions and process lifetime
 
 `ClaudeRequest::from_messages` prepares the same turn for editing. Change

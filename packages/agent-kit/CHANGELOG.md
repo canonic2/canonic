@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added `ClaudeCode::open_isolated` and `IsolatedConversation` for tool-free conversations that receive only the instructions and messages the application supplies. Follow-up questions reuse the same process.
+- **Breaking:** Added `sessions::Error::Refused` for a request the provider rejected, such as a refused account or unknown model. Busy and overloaded providers still return `Error::Response`. Native turns no longer accept a result that carries an API error status.
+
 ## 0.20.0
 
 - **Breaking:** `ClaudeCode::start` now delivers client system text separately without adding built-in instructions. Use `ClaudeRequest::json_conversation` for the previous prompt and input format, or `ClaudeRequest::from_messages` with `ClaudeOptions`, `SystemPrompt`, `ClaudeDecoder` and `NativeProcess`.

@@ -20,7 +20,8 @@ media/capture/control and bundled native/helper/runner assets) live in
 ## Workflow hosts and goal fixtures
 
 [Workflow Kit](../workflow-kit/README.md) compiles [YAML goals](docs/workflows.md)
-and schedules actions. `crates/testrun/src/goal/workflow.rs` binds inputs,
+and schedules actions. The [shared runner](../workflow-kit/docs/runner.md)
+handles deadlines, parallel jobs and cancellation. `crates/testrun/src/goal/workflow.rs` binds inputs,
 scripts and accounts before execution. `goal/run/workflow.rs` coordinates the
 isolated host and evidence, and `goal/run/{browser_session,device_session}.rs`
 own named page/app goal-session dispatch. `drivers.rs` supplies browser and

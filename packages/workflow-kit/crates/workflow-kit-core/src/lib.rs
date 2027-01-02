@@ -1,6 +1,7 @@
 //! Concrete actions and resource limits shared by workflow hosts and script adapters.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 /// Capabilities describe what a document requests. Only the host grants them.
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq, Serialize, Deserialize)]
@@ -21,6 +22,7 @@ pub enum Capability {
     File,
     Fixture,
     Secrets,
+    Agent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,10 +50,29 @@ pub enum Driver {
     Terminal,
 }
 
-/// Script text and project-relative references are always literal.
+/// Script text, prompts and project-relative references are always literal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Inline(String),
+    File(String),
+}
+
+/// What an author asks for in an agent. The host chooses any omitted harness
+/// and model, and refuses a definition it cannot enforce.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Agent {
+    pub description: String,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    /// Every tool the agent may use. An empty list means no tools at all.
+    pub tools: Vec<String>,
+    pub instructions: String,
+}
+
+/// An agent written in the workflow, or a project-relative definition file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentSource {
+    Inline(Agent),
     File(String),
 }
 
@@ -100,6 +121,14 @@ pub enum Action {
     File {
         path: String,
         contents: String,
+    },
+    /// One question to a fresh agent conversation. The agent receives only
+    /// its definition, the prompt and this input.
+    Agent {
+        /// Shared, since many steps can ask the same agent.
+        agent: Arc<AgentSource>,
+        prompt: Source,
+        input: Value,
     },
 }
 

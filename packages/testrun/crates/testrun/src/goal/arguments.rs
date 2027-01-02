@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 /// The prefix of the environment variable that holds a secret.
 const SECRET_PREFIX: &str = "TESTRUN_SECRET_";
 const CONNECTION_PREFIX: &str = "TESTRUN_CONNECTION_";
+/// Holds the test agent for workflows that ask one.
+const AGENT: &str = "TESTRUN_AGENT";
 /// What reports and snapshots show in place of a secret.
 const MASKED: &str = "[SECRET]";
 
@@ -17,7 +19,7 @@ const MASKED: &str = "[SECRET]";
 #[derive(Clone, Default)]
 pub(crate) struct Inputs {
     pub(super) arguments: BTreeMap<String, String>,
-    /// Secret and test connection values by environment variable name.
+    /// Secret, test connection and test agent values by environment variable name.
     secrets: BTreeMap<String, String>,
 }
 
@@ -27,7 +29,9 @@ impl Inputs {
         let secrets = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
             .filter(|(name, _)| {
-                name.starts_with(SECRET_PREFIX) || name.starts_with(CONNECTION_PREFIX)
+                name.starts_with(SECRET_PREFIX)
+                    || name.starts_with(CONNECTION_PREFIX)
+                    || name == AGENT
             })
             .collect();
         Self { arguments, secrets }
@@ -37,6 +41,10 @@ impl Inputs {
         self.secrets
             .get(&format!("{CONNECTION_PREFIX}{name}"))
             .map(String::as_str)
+    }
+
+    pub(super) fn agent(&self) -> Option<&str> {
+        self.secrets.get(AGENT).map(String::as_str)
     }
 
     #[cfg(test)]

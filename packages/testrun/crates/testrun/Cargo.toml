@@ -38,10 +38,11 @@ canonic-driver-kit-ios = { path = "../../../driver-kit/crates/driver-kit-ios", v
 canonic-driver-kit-media = { path = "../../../driver-kit/crates/driver-kit-media", version = "0.4.0" }
 canonic-driver-kit-native = { path = "../../../driver-kit/crates/driver-kit-native", version = "0.4.0" }
 canonic-driver-kit-program = { path = "../../../driver-kit/crates/driver-kit-program", version = "0.4.0" }
-canonic-workflow-kit = { path = "../../../workflow-kit/crates/workflow-kit", version = "0.1.0" }
+canonic-workflow-kit = { path = "../../../workflow-kit/crates/workflow-kit", version = "0.1.0", features = ["agents", "connections", "drivers", "programs"] }
 canonic-connection-kit = { default-features = false, features = ["providers"], path = "../../../connection-kit/crates/connection-kit", version = "0.1.0" }
 canonic-testrun-diagnostics = { path = "../testrun-diagnostics" }
 canonic-agent-kit = { path = "../../../agent-kit/crates/agent-kit", version = "0.20.0" }
+canonic-agent-kit-sessions = { path = "../../../agent-kit/crates/agent-kit-sessions", version = "0.20.0" }
 canonic-supervisor-kit = { path = "../../../supervisor-kit", version = "0.14.0" }
 canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.39.0" }
 canonic-tui-kit = { path = "../../../tui-kit", version = "0.9.0" }

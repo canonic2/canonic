@@ -1,9 +1,13 @@
 //! Compile literal effect names separately from templated data arguments.
+use crate::agent;
 use crate::template::{Environment, Names, Template, identifier};
 use canonic_workflow_kit_core::MAX_DATA;
-pub use canonic_workflow_kit_core::{Action, Capability, Driver, Language, Source};
+pub use canonic_workflow_kit_core::{
+    Action, Agent, AgentSource, Capability, Driver, Language, Source,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Literal resources a host can check before starting any part of a plan.
 /// Includes both sides of conditions and every local workflow definition.
@@ -24,6 +28,11 @@ pub enum Target {
     },
     ScriptFile(String),
     Snapshot(String),
+    /// Check the harness, model and tools, and load any files, before starting.
+    Agent {
+        agent: Arc<AgentSource>,
+        prompt: Source,
+    },
 }
 
 /// The argument structure known before the first effect. Hosts can run
@@ -57,6 +66,7 @@ enum Kind {
     Review,
     Snapshot(String),
     File(String),
+    Agent(Arc<AgentSource>, Source),
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +80,7 @@ pub(crate) struct Effect {
 pub(crate) struct Resources<'a> {
     pub(crate) connections: &'a BTreeSet<String>,
     pub(crate) secrets: &'a BTreeSet<String>,
+    pub(crate) agents: &'a BTreeMap<String, Arc<AgentSource>>,
     pub(crate) required: &'a mut BTreeSet<Capability>,
     pub(crate) targets: &'a mut Vec<(usize, Target)>,
 }
@@ -100,17 +111,49 @@ fn relative(value: Value, key: &str) -> Result<String, String> {
     Ok(s)
 }
 
-fn script(key: &str, value: Value, fields: &mut Fields) -> Result<Basic, String> {
+/// The path of a `{file: path}` reference. Anything else is written in place.
+pub(crate) fn file(value: &mut Value) -> Result<Option<String>, String> {
+    match value {
+        Value::Object(fields) if fields.len() == 1 => fields
+            .remove("file")
+            .map(|path| relative(path, "file"))
+            .transpose(),
+        _ => Ok(None),
+    }
+}
+
+fn agent(value: Value, fields: &mut Fields, resources: &Resources<'_>) -> Result<Basic, String> {
+    let agent = match value {
+        Value::String(name) => resources
+            .agents
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("undeclared agent `{name}`"))?,
+        value => Arc::new(agent::definition(value)?),
+    };
+    let mut prompt = fields.remove("prompt").ok_or("an agent needs a prompt")?;
+    let prompt = match file(&mut prompt)? {
+        Some(path) => Source::File(path),
+        None => Source::Inline(agent::parse_prompt(
+            prompt.as_str().ok_or("`prompt` expects text or a file")?,
+        )?),
+    };
+    Ok((
+        Kind::Agent(agent, prompt),
+        Capability::Agent,
+        arguments(fields),
+    ))
+}
+
+fn script(key: &str, mut value: Value, fields: &mut Fields) -> Result<Basic, String> {
     let (language, capability) = match key {
         "node" => (Language::Node, Capability::Node),
         "python" => (Language::Python, Capability::Python),
         _ => (Language::Shell, Capability::Shell),
     };
-    let source = match value {
-        Value::Object(mut source) if source.len() == 1 && source.contains_key("file") => {
-            Source::File(relative(source.remove("file").unwrap_or_default(), "file")?)
-        }
-        value => Source::Inline(required_text(value, key)?),
+    let source = match file(&mut value)? {
+        Some(path) => Source::File(path),
+        None => Source::Inline(required_text(value, key)?),
     };
     let interpreter = fields
         .remove("interpreter")
@@ -269,6 +312,7 @@ impl Effect {
             ),
             "http" => http(value, fields, resources)?,
             "browser" | "device" | "terminal" => driver(key, value, fields)?,
+            "agent" => agent(value, fields, resources)?,
             "approve" => (
                 Kind::Approve,
                 Capability::Approve,
@@ -320,7 +364,11 @@ impl Effect {
         }
         let data = match kind {
             Kind::File(_) => Template::string(data, "contents", names)?,
-            Kind::Drive(..) | Kind::Script(..) | Kind::Mcp(..) | Kind::Request(..) => {
+            Kind::Drive(..)
+            | Kind::Script(..)
+            | Kind::Mcp(..)
+            | Kind::Request(..)
+            | Kind::Agent(..) => {
                 let template = Template::parse(data, names)?;
                 if !matches!(
                     template,
@@ -357,6 +405,10 @@ impl Effect {
             }),
             Kind::Script(_, Source::File(path), _) => Some(Target::ScriptFile(path.clone())),
             Kind::Snapshot(name) => Some(Target::Snapshot(name.clone())),
+            Kind::Agent(agent, prompt) => Some(Target::Agent {
+                agent: agent.clone(),
+                prompt: prompt.clone(),
+            }),
             _ => None,
         }
     }
@@ -404,6 +456,11 @@ impl Effect {
             Kind::File(path) => Action::File {
                 path: path.clone(),
                 contents: text(data)?,
+            },
+            Kind::Agent(agent, prompt) => Action::Agent {
+                agent: agent.clone(),
+                prompt: prompt.clone(),
+                input: object(data)?,
             },
         };
         let mut env = Vars::new();

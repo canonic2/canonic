@@ -1,6 +1,6 @@
 //! Mobile playback coordination over Driver Kit's Android, iOS and media playback drivers.
 use crate::error::{Error, Result};
-pub(crate) use canonic_driver_kit_media::playback::probe;
+pub(crate) use canonic_driver_kit_media::playback::{probe, stamp};
 pub(crate) mod schema;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -64,13 +64,6 @@ pub fn validate(name: &str, args: &Value) -> Result<()> {
         .ok_or_else(|| Error::invalid("Media operation is not registered"))?;
     crate::schema::validate(&definition["inputSchema"], args)?;
     canonic_driver_kit_device::capability::validate_playback(name, args)
-}
-
-pub fn stamp(value: &mut Value, target: &crate::targets::Target) {
-    value["targetId"] = json!(target.identity.target_id);
-    value["generation"] = json!(target.identity.generation);
-    value["observedAt"] = json!(probe::utc());
-    value["audibility"] = json!("unverified");
 }
 
 #[derive(Default)]
