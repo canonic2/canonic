@@ -7,6 +7,10 @@ typedef NS_ENUM(NSUInteger, XCUIElementType) {
     XCUIElementTypeTextField = 49, XCUIElementTypeSecureTextField = 50,
     XCUIElementTypeTextView = 52, XCUIElementTypeSearchField = 45
 };
+typedef NS_OPTIONS(NSUInteger, XCUIKeyModifierFlags) {
+    XCUIKeyModifierShift = 1 << 1, XCUIKeyModifierControl = 1 << 2,
+    XCUIKeyModifierOption = 1 << 3, XCUIKeyModifierCommand = 1 << 4
+};
 @class XCUIElementQuery;
 @interface XCUIElement : NSObject
 @property XCUIElementType elementType;

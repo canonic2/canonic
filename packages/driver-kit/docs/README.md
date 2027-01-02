@@ -20,12 +20,13 @@ Add only the crates your application needs, or enable a platform feature on
   On Linux, browser capture requires the GStreamer core and base development
   packages. HTTP clients can build without them.
 - **Android** (`canonic-driver-kit-android`): ADB transport, UI hierarchy,
-  gestures, screenshots, app management, network control and playback helper.
+  gestures, [mouse input](actions.md#use-a-mouse-on-android-and-ipad),
+  screenshots, app management, network control and playback helper.
   Requires JDK 17+ and Android SDK platform 36 / Build Tools 36.0.0 at build time.
 - **iOS** (`canonic-driver-kit-ios`): iOS Simulator (`simctl` and native Obj-C
   capture/input) and physical iOS devices (`usbmux`, HID keyboard/pointer,
   continuous media streaming, playback buttons and bundled XCTest runner sources
-  via `canonic_driver_kit_ios::runner`).
+  via `canonic_driver_kit_ios::runner`, which also give an iPad a mouse).
 - **Desktop** (`canonic-driver-kit-desktop`): macOS, Windows and Linux desktop
   sessions with bundled native accessibility helpers, and macOS pointer,
   keyboard, screenshot, recording and live streaming control.

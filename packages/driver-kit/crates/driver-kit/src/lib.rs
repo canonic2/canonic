@@ -25,7 +25,7 @@ pub use canonic_driver_kit_core::{
     element::{self, Element, Selector},
     error, grants, hex, input, keyboard,
     locator::{self, Locator},
-    motion, page, presentation, target, video,
+    motion, mouse, page, presentation, target, video,
 };
 
 #[cfg(feature = "android")]
@@ -44,7 +44,7 @@ pub use canonic_driver_kit_device::{
     capability::{self, Request as DeviceRequest},
     device,
     device::Session as DeviceSession,
-    lifecycle, ui,
+    lifecycle, pointer, ui,
 };
 #[cfg(feature = "host")]
 pub use canonic_driver_kit_host as host;

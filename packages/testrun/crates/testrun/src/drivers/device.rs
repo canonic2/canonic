@@ -208,8 +208,14 @@ impl Capabilities for Device {
     }
 }
 
-fn encode(target: &str, action: &Action) -> Value {
-    match action {
+fn encode(target: &str, action: &Action) -> Result<Value> {
+    Ok(match action {
+        Action::Mouse(_) | Action::Swipe { natural: true, .. } => {
+            return Err(Refusal::new(
+                "CAPABILITY_UNAVAILABLE",
+                "Testrun does not play mouse actions or natural swipes on devices",
+            ));
+        }
         Action::Tap(point) => json!({"action":"tap","point":point}),
         Action::LongPress { point, duration_ms } => {
             json!({"action":"long_press","point":point,"durationMs":duration_ms})
@@ -218,6 +224,7 @@ fn encode(target: &str, action: &Action) -> Value {
             from,
             to,
             duration_ms,
+            natural: false,
         } => json!({"action":"swipe","from":from,"to":to,"durationMs":duration_ms}),
         Action::Key { key, modifiers } => json!({"action":"key","key":key,"modifiers":modifiers}),
         Action::Text {
@@ -236,7 +243,7 @@ fn encode(target: &str, action: &Action) -> Value {
         Action::Terminate(app) => json!({"action":"app_terminate","appId":app}),
         Action::OpenUrl(url) => json!({"action":"open_url","url":url}),
         Action::Delay(duration) => json!({"action":"delay","durationMs":duration.as_millis()}),
-    }
+    })
 }
 
 impl Backend for Device {
@@ -349,7 +356,7 @@ impl canonic_driver_kit::device::Backend for Device {
     }
 
     fn validate(&self, target: &str, action: &Action) -> Result<()> {
-        let value = encode(target, action);
+        let value = encode(target, action)?;
         // The manager owns live capability checks such as Android key chords.
         let name = value["action"].as_str().unwrap_or_default();
         let kind = target
@@ -365,7 +372,13 @@ impl canonic_driver_kit::device::Backend for Device {
     }
 
     async fn perform(&self, target: &str, action: Action) -> Result<()> {
-        let result = self.call("act",json!({"targetId":target,"actions":[encode(target,&action)],"observeAfterEach":false})).await?;
+        let action = encode(target, &action)?;
+        let result = self
+            .call(
+                "act",
+                json!({"targetId":target,"actions":[action],"observeAfterEach":false}),
+            )
+            .await?;
         action_result(&result)
     }
 }
@@ -391,6 +404,21 @@ mod tests {
                 json!({"kind":"display"})
             );
         }
+    }
+
+    #[test]
+    fn a_natural_swipe_is_refused_instead_of_becoming_a_plain_one() {
+        let point = |y| canonic_driver_kit::ui::Point { x: 0.5, y };
+        let swipe = |natural| Action::Swipe {
+            from: point(0.8),
+            to: point(0.2),
+            duration_ms: 300,
+            natural,
+        };
+        assert!(encode("android:demo", &swipe(false)).is_ok());
+        let refused = encode("android:demo", &swipe(true)).unwrap_err();
+        assert_eq!(refused.code, "CAPABILITY_UNAVAILABLE");
+        assert!(!refused.uncertain);
     }
 
     #[test]
@@ -449,7 +477,7 @@ mod tests {
             replace: true,
             query: Some(query),
         };
-        let action = encode("android:demo", &edit);
+        let action = encode("android:demo", &edit).unwrap();
         let steps = crate::managed::action_steps(&json!({"actions":[action]})).unwrap();
         let args = &steps[0]["arguments"];
         assert_eq!(args["element"]["query"]["identifier"], "acme.email");

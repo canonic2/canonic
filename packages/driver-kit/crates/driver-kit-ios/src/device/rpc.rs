@@ -1,8 +1,10 @@
 //! Authenticated bounded runner RPC and transport timing; no runner installation policy.
-use crate::error::{Error, Result};
-use serde_json::Value;
-#[cfg(unix)]
-use serde_json::json;
+use crate::{
+    error::{Error, Result},
+    ui::Display,
+};
+use canonic_driver_kit_device::pointer::Plan;
+use serde_json::{Value, json};
 #[cfg(unix)]
 use std::path::Path;
 use std::time::Duration;
@@ -28,6 +30,30 @@ pub struct Runner {
     pub(super) host: Option<std::sync::Weak<super::host::Host>>,
 }
 impl Runner {
+    /// Play one complete plan in `scope`, which takes the same form as for the
+    /// runner's other input. An iPad plays mouse actions and natural swipes. An
+    /// iPhone has no mouse, so it refuses those and only swipes. In an app's scope,
+    /// the app has to be in front and the action inside it. Something that covers
+    /// the app there receives the input instead.
+    ///
+    /// Repeating a `command_id` reports the first outcome and sends nothing.
+    ///
+    /// # Errors
+    /// After `OUTCOME_UNKNOWN` or a reply that broke off, the device may have
+    /// received the input.
+    pub async fn play(
+        &self,
+        plan: &Plan,
+        scope: &Value,
+        display: Option<&Display>,
+        command_id: &str,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let arguments = pointer_request(plan, scope, display);
+        let reply = self.call("pointer", arguments, Some(command_id), timeout);
+        pointer_outcome(reply.await?.data)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn fixture() -> Self {
         Self {
@@ -215,6 +241,27 @@ impl Runner {
     }
 }
 
+fn pointer_request(plan: &Plan, scope: &Value, display: Option<&Display>) -> Value {
+    let mut arguments = json!({"plan":plan,"scope":scope});
+    if let Some(display) = display {
+        arguments["display"] = json!(display);
+    }
+    arguments
+}
+
+/// The runner answers a repeated command with what it recorded, also when that
+/// was a failure.
+fn pointer_outcome(data: Value) -> Result<Value> {
+    if data["state"] == "completed" {
+        return Ok(data);
+    }
+    let text = |name: &str| data["error"][name].as_str();
+    Err(Error::new(
+        text("code").unwrap_or("OUTCOME_UNKNOWN"),
+        text("message").unwrap_or("The device has not confirmed this input; do not replay it"),
+    ))
+}
+
 #[cfg(unix)]
 fn host_exited() -> Error {
     Error::new(
@@ -227,9 +274,8 @@ fn host_exited() -> Error {
 fn host_request_exited(action: &str) -> Error {
     let code = match action {
         "ui_snapshot" => "INSPECTION_FAILED",
-        "tap" | "long_press" | "swipe" | "type_text" | "app_launch" | "app_terminate" => {
-            "OUTCOME_UNKNOWN"
-        }
+        "tap" | "long_press" | "swipe" | "pointer" | "type_text" | "app_launch"
+        | "app_terminate" => "OUTCOME_UNKNOWN",
         _ => "RUNNER_EXITED",
     };
     Error::new(
@@ -253,6 +299,42 @@ mod tests {
         let mut bytes = vec![0; length as usize];
         socket.read_exact(&mut bytes).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn a_pointer_request_carries_the_plan_its_scope_and_the_expected_display() {
+        let swipe = |x, y| crate::ui::Point { x, y };
+        let plan = canonic_driver_kit_device::pointer::natural_swipe(
+            swipe(0.5, 0.8),
+            swipe(0.5, 0.2),
+            300,
+        )
+        .unwrap();
+        let scope = json!({"kind":"app","bundleId":"com.example.acme"});
+        let request = pointer_request(&plan, &scope, None);
+        assert_eq!(request["plan"]["tool"], "touch");
+        assert_eq!(request["plan"]["travel"], json!([[0.0, 0.5, 0.8]]));
+        assert_eq!(request["scope"], scope);
+        assert!(request.get("display").is_none());
+        let display = Display {
+            display_id: "main".into(),
+            geometry_version: "1032x1376".into(),
+        };
+        let request = pointer_request(&plan, &scope, Some(&display));
+        assert_eq!(
+            request["display"],
+            json!({"displayId":"main","geometryVersion":"1032x1376"})
+        );
+    }
+
+    #[test]
+    fn repeating_a_command_reports_its_recorded_outcome() {
+        assert!(pointer_outcome(json!({"state":"completed"})).is_ok());
+        let failed =
+            json!({"state":"failed","error":{"code":"OUT_OF_SCOPE","message":"Point is outside"}});
+        assert_eq!(pointer_outcome(failed).unwrap_err().code, "OUT_OF_SCOPE");
+        let running = pointer_outcome(json!({"state":"dispatched"}));
+        assert_eq!(running.unwrap_err().code, "OUTCOME_UNKNOWN");
     }
 
     #[tokio::test]

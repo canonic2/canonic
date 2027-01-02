@@ -86,6 +86,14 @@ fn android_configuration(javac: &Path, sdk_inputs: &[&Path]) -> Vec<String> {
     configuration
 }
 
+/// Each helper package, the DEX it becomes and the oldest Android it runs on.
+const HELPERS: [(&str, &str, &str); 4] = [
+    ("media", "classes.dex", "31"),
+    ("focus", "focus.dex", "24"),
+    ("capture", "capture.dex", "31"),
+    ("pointer", "pointer.dex", "24"),
+];
+
 fn android_helper() {
     use std::process::Command;
     for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME"] {
@@ -106,24 +114,23 @@ fn android_helper() {
     );
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
     let javac = java_tool("javac");
-    let mut files = inputs(Path::new("helper/android"), &["java"]);
+    let sources = inputs(Path::new("helper/android"), &["java"]);
     let mut sdk_inputs: Vec<&Path> = vec![&jar, &d8_jar];
     if d8 != d8_jar {
         sdk_inputs.push(&d8);
     }
     let configuration = android_configuration(&javac, &sdk_inputs);
+    let mut files = sources.clone();
     files.push("build.rs".into());
     let key = fingerprint(&files, &configuration);
-    let cache = ArtifactCache::new(&out, "classes.dex");
-    let focus_cache = ArtifactCache::new(&out, "focus.dex");
-    let capture_cache = ArtifactCache::new(&out, "capture.dex");
-    if cache.current(&key) && focus_cache.current(&key) && capture_cache.current(&key) {
+    let caches = HELPERS.map(|(_, dex, _)| ArtifactCache::new(&out, dex));
+    if caches.iter().all(|cache| cache.current(&key)) {
         return;
     }
-    cache.invalidate();
-    focus_cache.invalidate();
-    capture_cache.invalidate();
-    let classes = out.join("media-classes");
+    for cache in &caches {
+        cache.invalidate();
+    }
+    let classes = out.join("helper-classes");
     if classes.exists() {
         std::fs::remove_dir_all(&classes).expect("Clean helper classes");
     }
@@ -141,90 +148,43 @@ fn android_helper() {
             .arg(&jar)
             .arg("-d")
             .arg(&classes)
-            .args([
-                "helper/android/io/canonic/testrun/media/Shell.java",
-                "helper/android/io/canonic/testrun/media/Probe.java",
-                "helper/android/io/canonic/testrun/media/Main.java",
-                "helper/android/io/canonic/testrun/media/Apps.java",
-                "helper/android/io/canonic/testrun/focus/Main.java",
-                "helper/android/io/canonic/testrun/focus/Tree.java",
-                "helper/android/io/canonic/testrun/capture/Main.java",
-                "helper/android/io/canonic/testrun/capture/Renderer.java"
-            ])
+            .args(&sources)
             .status()
             .expect("Run javac (JDK 17+ required)")
             .success(),
         "Android helper compilation failed"
     );
-    let directory = classes.join("io/canonic/testrun/media");
-    let mut inputs: Vec<_> = std::fs::read_dir(directory)
+    for ((package, dex, min_api), cache) in HELPERS.into_iter().zip(&caches) {
+        let compiled = compile_dex(
+            &classes.join("io/canonic/testrun").join(package),
+            min_api,
+            &jar,
+            &d8,
+        );
+        std::fs::rename(compiled, out.join(dex)).expect("Publish helper DEX");
+        cache.commit(&key);
+    }
+}
+
+/// Compile one package's classes, and return the DEX beside them.
+fn compile_dex(package: &Path, min_api: &str, jar: &Path, d8: &Path) -> PathBuf {
+    let mut classes: Vec<_> = std::fs::read_dir(package)
         .expect("Read helper classes")
-        .map(|e| e.expect("Class entry").path())
+        .map(|entry| entry.expect("Helper class entry").path())
         .collect();
-    inputs.sort();
+    classes.sort();
     assert!(
-        d8_command(&d8)
-            .args(["--min-api", "31", "--lib"])
-            .arg(&jar)
+        d8_command(d8)
+            .args(["--min-api", min_api, "--lib"])
+            .arg(jar)
             .arg("--output")
-            .arg(&out)
-            .args(inputs)
+            .arg(package)
+            .args(classes)
             .status()
             .expect("Run Android D8")
             .success(),
-        "Android DEX compilation failed"
+        "Android DEX compilation failed for {}",
+        package.display()
     );
-    cache.commit(&key);
-    compile_focus_helper(&out, &classes, &jar, &d8);
-    focus_cache.commit(&key);
-    compile_capture_helper(&out, &classes, &jar, &d8);
-    capture_cache.commit(&key);
-}
-
-fn compile_capture_helper(out: &Path, classes: &Path, jar: &Path, d8: &Path) {
-    let output = out.join("capture-dex");
-    std::fs::create_dir_all(&output).expect("Create capture DEX output");
-    let mut files: Vec<_> = std::fs::read_dir(classes.join("io/canonic/testrun/capture"))
-        .expect("Read capture helper classes")
-        .map(|entry| entry.expect("Capture class entry").path())
-        .collect();
-    files.sort();
-    assert!(
-        d8_command(d8)
-            .args(["--min-api", "31", "--lib"])
-            .arg(jar)
-            .arg("--output")
-            .arg(&output)
-            .args(files)
-            .status()
-            .expect("Run capture D8")
-            .success(),
-        "Capture DEX compilation failed"
-    );
-    std::fs::rename(output.join("classes.dex"), out.join("capture.dex"))
-        .expect("Publish capture DEX");
-}
-
-fn compile_focus_helper(out: &Path, classes: &Path, jar: &Path, d8: &Path) {
-    let focus_out = out.join("focus-dex");
-    std::fs::create_dir_all(&focus_out).expect("Create focus DEX output");
-    let mut focus_inputs: Vec<_> = std::fs::read_dir(classes.join("io/canonic/testrun/focus"))
-        .expect("Read focus helper classes")
-        .map(|entry| entry.expect("Focus class entry").path())
-        .collect();
-    focus_inputs.sort();
-    assert!(
-        d8_command(d8)
-            .args(["--min-api", "24", "--lib"])
-            .arg(jar)
-            .arg("--output")
-            .arg(&focus_out)
-            .args(focus_inputs)
-            .status()
-            .expect("Run focus D8")
-            .success(),
-        "Focus DEX compilation failed"
-    );
-    std::fs::rename(focus_out.join("classes.dex"), out.join("focus.dex"))
-        .expect("Publish focus DEX");
+    package.join("classes.dex")
 }

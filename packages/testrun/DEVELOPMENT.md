@@ -797,7 +797,8 @@ and files local until readiness; error and cancellation roll them back.
 In `runner/ios`, `TestrunRunnerTests.swift` owns session state and routing.
 `RunnerTransport.swift`, `RunnerScope.swift`, `RunnerInput.swift` and
 `RunnerObservations.swift` separate framing/journals, scope resolution, gestures
-and snapshots. `RunnerRequests.swift` owns locked admission and inspection budgets
+and snapshots. `RunnerPointer.swift` and `PointerPath.m` play a planned mouse action
+or natural swipe as one event. `RunnerRequests.swift` owns locked admission and inspection budgets
 outside the UI executor. `crates/testrun/tests/runner-transport.sh` compiles production transport
 against a fake XCTest executor and uses real authenticated TCP requests to verify
 heartbeat/busy replies during blocked reads, expiry, caller cancellation, subsequent

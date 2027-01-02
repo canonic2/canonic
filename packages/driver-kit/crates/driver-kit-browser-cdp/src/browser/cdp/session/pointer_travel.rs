@@ -2,13 +2,13 @@
 //! its ten plain steps.
 use super::*;
 use crate::browser::page::{Action, Locator};
-use crate::motion::{self, Motion, Step};
+use crate::motion::{self, Journey, Motion};
 
 /// One movement across the document it started in.
-struct Journey {
+struct Travel {
     page: Reference,
     frame: Reference,
-    steps: Vec<Step>,
+    journey: Journey,
     began: Instant,
 }
 
@@ -60,11 +60,8 @@ impl Worker {
             .get(&page)
             .copied()
             .unwrap_or_default();
-        let journey = self.journey(page, at, to)?;
-        for index in 0..journey.steps.len() {
-            let Some(next) = self.due(id, &journey, index, deadline).await? else {
-                continue;
-            };
+        let mut travel = self.set_out(page, at, to)?;
+        while let Some(next) = self.step(id, &mut travel, deadline).await? {
             let moved = self
                 .mouse_event(id, page, "mouseMoved", next, None, 0, None, deadline)
                 .await;
@@ -75,45 +72,36 @@ impl Worker {
             }
             at = next;
         }
-        self.underway(id, &journey, deadline)
+        Ok(())
     }
 
-    fn journey(&self, page: Reference, from: (f64, f64), to: (f64, f64)) -> Result<Journey, Error> {
-        Ok(Journey {
+    fn set_out(&self, page: Reference, from: (f64, f64), to: (f64, f64)) -> Result<Travel, Error> {
+        Ok(Travel {
             page,
             frame: self.index.page_frame(page, None).map_err(resource_error)?,
-            steps: motion::natural([from.0, from.1], [to.0, to.1]),
+            journey: Journey::new(motion::natural([from.0, from.1], [to.0, to.1])),
             began: Instant::now(),
         })
     }
 
-    /// Whether the input may go on. The movement can make the page navigate, and
-    /// what follows was meant for the document it started in.
-    fn underway(&self, id: Uuid, journey: &Journey, deadline: Instant) -> Result<(), Error> {
-        self.observation_ready(id, deadline)?;
-        if self.index.page_frame(journey.page, None).ok() != Some(journey.frame) {
-            return Err("STALE_REFERENCE".into());
-        }
-        Ok(())
-    }
-
-    /// Wait until a step is due. A late one gives way to the step after it.
-    async fn due(
+    /// Wait for the next step of a movement. `None` once it has arrived. Before each
+    /// step and on arrival, check that the input may go on: the movement can make the
+    /// page navigate, and what follows was meant for the document it started in.
+    async fn step(
         &mut self,
         id: Uuid,
-        journey: &Journey,
-        index: usize,
+        travel: &mut Travel,
         deadline: Instant,
     ) -> Result<Option<(f64, f64)>, Error> {
-        let step = journey.steps[index];
-        self.input_pause(id, journey.began + step.after, deadline)
-            .await?;
-        self.underway(id, journey, deadline)?;
-        let late = |next: &Step| journey.began.elapsed() >= next.after;
-        if journey.steps.get(index + 1).is_some_and(late) {
-            return Ok(None);
+        if let Some(due) = travel.journey.due() {
+            self.input_pause(id, travel.began + due, deadline).await?;
         }
-        Ok(Some((step.at[0], step.at[1])))
+        self.observation_ready(id, deadline)?;
+        if self.index.page_frame(travel.page, None).ok() != Some(travel.frame) {
+            return Err("STALE_REFERENCE".into());
+        }
+        let step = travel.journey.next(travel.began.elapsed());
+        Ok(step.map(|step| (step.at[0], step.at[1])))
     }
 
     /// Move the pressed mouse from `at` to a drag's target, keeping in `at` how far
@@ -136,16 +124,14 @@ impl Worker {
             }
             return Ok(());
         }
-        let journey = self.journey(page, from, to)?;
+        let mut travel = self.set_out(page, from, to)?;
         self.condition_probes
             .insert(id, conditions::Probe::default());
         let result = async {
-            for index in 0..journey.steps.len() {
-                if let Some(next) = self.due(id, &journey, index, deadline).await? {
-                    self.drag_step(id, session, at, next, deadline).await?;
-                }
+            while let Some(next) = self.step(id, &mut travel, deadline).await? {
+                self.drag_step(id, session, at, next, deadline).await?;
             }
-            self.underway(id, &journey, deadline)
+            Ok(())
         }
         .await;
         self.condition_probes.remove(&id);

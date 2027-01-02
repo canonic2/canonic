@@ -20,7 +20,16 @@
   `Controller::set_pointer` adds natural movement between actions and a drawn
   cursor with your own color and label. See
   [Control a desktop](docs/desktop-control.md).
-- Plan natural pointer movement for any target with `motion::natural`.
+- Use a mouse on Android and iPad: hover, left, right and middle clicks, modifiers,
+  drags and scrolling. Plan an action with `pointer::Mouse`, then play it with
+  `android::Android::play` or `ios::Runner::play`. Natural movement and
+  `pointer::natural_swipe` are optional. See
+  [Actions and selectors](docs/actions.md#use-a-mouse-on-android-and-ipad).
+- **Breaking:** `device::Action` has a `Mouse` variant, and `Action::Swipe` a
+  `natural` field. Set it to `false` to keep a plain swipe. The simulator's
+  `input::protocol::Action` has a `Path` variant.
+- Plan natural pointer movement for any target with `motion::natural`, and
+  follow it with `motion::Journey`.
 - Move the mouse naturally between browser actions with the context option
   `pointerMotion: "natural"`. It is off by default and adds no wait then. See
   [Actions and selectors](docs/actions.md#move-the-mouse-naturally-in-a-browser).

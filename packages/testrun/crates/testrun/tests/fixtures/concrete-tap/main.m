@@ -118,15 +118,64 @@ static NSInteger idleCalls;
 - (void)waitForQuiescenceIncludingAnimationsIdle:(bool)animations { ++idleCalls; }
 - (BOOL)waitForQuiescenceIncludingAnimationsIdle:(bool)animations isPreEvent:(bool)preEvent { return YES; }
 @end
+static NSMutableArray<NSString *> *events;
+static void Record(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+static void Record(NSString *format, ...) {
+    va_list values;
+    va_start(values, format);
+    [events addObject:[[NSString alloc] initWithFormat:format arguments:values]];
+    va_end(values);
+}
+static BOOL noDrag;
 @interface XCPointerEventPath : NSObject
 @end
 @implementation XCPointerEventPath
++ (NSMethodSignature *)instanceMethodSignatureForSelector:(SEL)selector {
+    if (noDrag && selector == @selector(dragWithButton:toPoint:atOffset:duration:)) return nil;
+    return [super instanceMethodSignatureForSelector:selector];
+}
 - (id)initForTouchAtPoint:(CGPoint)point offset:(double)offset {
     Check(point.x == 12 && point.y == 24 && offset == 0, "logical touch point");
+    events = [NSMutableArray new];
     return [super init];
 }
-- (void)liftUpAtOffset:(double)offset { Check(offset == 0.05, "complete 50 ms contact"); }
+- (void)moveToPoint:(CGPoint)point atOffset:(double)offset {
+    Record(@"touch %g,%g at %.2f", point.x, point.y, offset);
+}
+- (void)liftUpAtOffset:(double)offset { Record(@"lift at %.2f", offset); }
+- (id)initForMouseEventsAtLocation:(CGPoint)point {
+    events = [NSMutableArray new];
+    return [super init];
+}
+- (void)moveMouseToPoint:(CGPoint)point atOffset:(double)offset duration:(double)duration {
+    Check(duration > 0.001, "XCTest refuses a movement that takes no time");
+    Record(@"move %g,%g at %.2f", point.x, point.y, offset);
+}
+- (void)dragWithButton:(unsigned long long)button toPoint:(CGPoint)point atOffset:(double)offset
+              duration:(double)duration {
+    Check(duration > 0.001, "XCTest refuses a drag step that takes no time");
+    Record(@"drag %llu %g,%g at %.2f", button, point.x, point.y, offset);
+}
+- (void)pressButton:(unsigned long long)button atOffset:(double)offset
+         clickCount:(unsigned long long)count {
+    Record(@"press %llu #%llu at %.2f", button, count, offset);
+}
+- (void)releaseButton:(unsigned long long)button atOffset:(double)offset
+           clickCount:(unsigned long long)count {
+    Record(@"release %llu #%llu at %.2f", button, count, offset);
+}
+- (void)scrollWithDeltaVector:(CGVector)delta atOffset:(double)offset duration:(double)duration {
+    Record(@"scroll %g,%g at %.2f", delta.dx, delta.dy, offset);
+}
+- (void)setModifiers:(unsigned long long)modifiers mergeWithCurrentModifierFlags:(BOOL)merge
+            atOffset:(double)offset {
+    Record(@"modifiers %llu at %.2f", modifiers, offset);
+}
 @end
+static void CheckPlan(NSDictionary *plan, NSArray<NSString *> *expected, const char *name) {
+    NSError *error = nil;
+    Check(SBPointerPath(plan, &error) != nil && error == nil && [events isEqual:expected], name);
+}
 @interface XCSynthesizedEventRecord : NSObject
 @end
 @implementation XCSynthesizedEventRecord
@@ -223,6 +272,44 @@ int main(void) { @autoreleasepool {
     BOOL (^allow)(NSError **) = ^BOOL(NSError **inner) { return YES; };
     NSDictionary *result = SBConcreteTap(CGPointMake(12, 24), application, 0.01, allow, &error);
     Check(result != nil && error == nil && calls == 1, "successful callback acknowledgement");
+    Check([events isEqual:@[ @"lift at 0.05" ]], "a tap is one complete 50 ms contact");
+    NSArray *here = @[ @[ @0, @12, @24 ] ];
+    CheckPlan(@{
+        @"tool" : @"mouse", @"travel" : here, @"drag" : @[], @"scroll" : NSNull.null,
+        @"press" : @{@"button" : @"right", @"count" : @2, @"modifiers" : @1}
+    }, @[ @"move 12,24 at 0.00", @"modifiers 2 at 0.04", @"press 2 #1 at 0.06",
+          @"release 2 #1 at 0.11", @"press 2 #2 at 0.16", @"release 2 #2 at 0.21",
+          @"modifiers 0 at 0.26" ], "a double right click holds and releases its modifier");
+    CheckPlan(@{
+        @"tool" : @"mouse", @"travel" : @[ here[0], @[ @0.5, @20, @24 ] ],
+        @"drag" : @[ @[ @0.1, @30, @30 ] ], @"scroll" : NSNull.null,
+        @"press" : @{@"button" : @"left", @"count" : @1, @"modifiers" : @0}
+    }, @[ @"move 12,24 at 0.00", @"move 20,24 at 0.01", @"press 1 #1 at 0.55",
+          @"drag 1 30,30 at 0.55", @"release 1 #1 at 0.67" ],
+       "a drag starts after the travel and lets go at its end");
+    CheckPlan(@{
+        @"tool" : @"mouse", @"travel" : here, @"drag" : @[], @"press" : NSNull.null,
+        @"scroll" : @[ @0, @120 ]
+    }, @[ @"move 12,24 at 0.00", @"scroll 0,120 at 0.06" ], "scrolling presses nothing");
+    CheckPlan(@{
+        @"tool" : @"touch", @"travel" : here, @"drag" : @[ @[ @0.1, @12, @10 ] ],
+        @"scroll" : NSNull.null,
+        @"press" : @{@"button" : @"left", @"count" : @1, @"modifiers" : @0}
+    }, @[ @"touch 12,10 at 0.10", @"lift at 0.10" ], "a natural swipe is touch");
+    CheckPlan(@{
+        @"tool" : @"touch", @"travel" : here, @"drag" : @[ @[ @0, @12, @10 ] ],
+        @"scroll" : NSNull.null,
+        @"press" : @{@"button" : @"left", @"count" : @1, @"modifiers" : @0}
+    }, @[ @"touch 12,10 at 0.00", @"lift at 0.05" ], "an instant swipe still lifts after it moved");
+    Check(SBPointerPath(@{@"tool" : @"mouse"}, &error) == nil || events.count == 0,
+          "an incomplete plan makes no input");
+    error = nil;
+    noDrag = YES;
+    Check(SBPointerPath(@{@"tool" : @"mouse", @"travel" : here, @"drag" : @[ here[0] ]}, &error) == nil &&
+          error.code == 1, "a plan that needs a missing method is refused");
+    CheckPlan(@{@"tool" : @"mouse", @"travel" : here, @"drag" : @[]}, @[ @"move 12,24 at 0.00" ],
+              "a missing drag method leaves the other mouse actions available");
+    noDrag = NO; error = nil;
     incompatible = YES;
     result = SBConcreteTap(CGPointMake(12, 24), application, 0.01, allow, &error);
     Check(result == nil && error.code == 1 && calls == 1, "signature mismatch never dispatches");
