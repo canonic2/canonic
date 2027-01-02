@@ -1,9 +1,9 @@
 //! Keep stable credential identity separate from per-run connection aliases.
 
-use crate::oauth::is_loopback;
 use crate::request::Grant;
-use crate::store::{CredentialStore, Secret, StoreError};
 use base64::Engine as _;
+use canonic_connection_kit_oauth::is_loopback;
+use canonic_connection_kit_store::{CredentialStore, Secret, StoreError};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,7 +94,7 @@ impl Account {
         Ok(())
     }
 
-    /// Remove local credentials. Use [`crate::oauth::revoke`] separately for
+    /// Remove local credentials. Use [`canonic_connection_kit_oauth::revoke`] separately for
     /// providers that support remote revocation.
     ///
     /// # Errors

@@ -41,6 +41,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-hub-proxy-protocol",
     "canonic-hub-skills",
     "canonic-connection-kit-oauth",
+    "canonic-connection-kit-providers",
     "canonic-connection-kit-store",
     "canonic-mcp-kit",
     "canonic-supervisor-kit",

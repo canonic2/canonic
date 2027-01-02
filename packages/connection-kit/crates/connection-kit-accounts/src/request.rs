@@ -1,6 +1,6 @@
 //! Use an exact destination and operation. Do not forward credentials across redirects.
 use crate::account::{Account, Authentication, Error, Method, Operation};
-use crate::store::Secret;
+use canonic_connection_kit_store::Secret;
 use serde_json::Value;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -120,7 +120,7 @@ impl<'a> Grant<'a> {
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(timeout))
-            .tls_config(crate::oauth::tls())
+            .tls_config(canonic_connection_kit_oauth::tls())
             .build()
             .new_agent();
         let bytes = body
@@ -151,7 +151,7 @@ impl<'a> Grant<'a> {
             .body(bytes.as_slice())
             .map_err(|_| Error::Endpoint)?;
         let mut response = agent.run(request).map_err(|error| {
-            if crate::oauth::unavailable(&error) {
+            if canonic_connection_kit_oauth::unavailable(&error) {
                 Error::Unavailable
             } else {
                 Error::Transport

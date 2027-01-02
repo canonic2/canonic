@@ -1,18 +1,18 @@
 //! Host policy and storage for shared secret providers.
 
 use crate::integrations::mcp_auth::{self, Home, Overrides};
-use canonic_connection_kit::providers::{Host, Result};
+use canonic_connection_kit_providers::{Host, Result};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-pub(crate) use canonic_connection_kit::providers::{ADAPTERS, Adapter, adapter};
-pub(super) use canonic_connection_kit::providers::{BIND_ERROR_PREFIX, Provider, VALUE_LIMIT};
+pub(crate) use canonic_connection_kit_providers::{ADAPTERS, Adapter, adapter};
+pub(super) use canonic_connection_kit_providers::{BIND_ERROR_PREFIX, Provider, VALUE_LIMIT};
 
 pub(super) struct Resources;
 
 impl Host for Resources {
     fn keychain(&self, entry: &str) -> Result<Zeroizing<String>> {
-        canonic_connection_kit::providers::system_password("canonic-hub-process-secrets", entry)
+        canonic_connection_kit_providers::system_password("canonic-hub-process-secrets", entry)
     }
 
     fn home(&self, provider: &str) -> Option<PathBuf> {

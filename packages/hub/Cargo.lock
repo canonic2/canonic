@@ -825,27 +825,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canonic-connection-kit"
-version = "0.1.0"
-dependencies = [
- "base64",
- "canonic-connection-kit-oauth",
- "canonic-connection-kit-store",
- "keyring",
- "rustix",
- "security-framework 3.7.0",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.24",
- "ureq",
- "url",
- "zeroize",
-]
-
-[[package]]
 name = "canonic-connection-kit-oauth"
 version = "0.1.0"
 dependencies = [
@@ -856,6 +835,25 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "thiserror 2.0.24",
+ "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-providers"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "canonic-connection-kit-oauth",
+ "keyring",
+ "rustix",
+ "security-framework 3.7.0",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "tempfile",
  "thiserror 2.0.24",
  "ureq",
  "url",
@@ -888,8 +886,8 @@ dependencies = [
  "base64",
  "canonic-agent-kit",
  "canonic-cli-update",
- "canonic-connection-kit",
  "canonic-connection-kit-oauth",
+ "canonic-connection-kit-providers",
  "canonic-connection-kit-store",
  "canonic-hub-checkout",
  "canonic-hub-configuration",

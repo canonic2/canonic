@@ -422,6 +422,15 @@ dependencies = [
 name = "canonic-connection-kit"
 version = "0.1.0"
 dependencies = [
+ "canonic-connection-kit-accounts",
+ "canonic-connection-kit-oauth",
+ "canonic-connection-kit-store",
+]
+
+[[package]]
+name = "canonic-connection-kit-accounts"
+version = "0.1.0"
+dependencies = [
  "base64 0.23.1",
  "canonic-connection-kit-oauth",
  "canonic-connection-kit-store",

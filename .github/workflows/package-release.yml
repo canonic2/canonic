@@ -84,7 +84,7 @@ jobs:
                 crates+=(canonic-driver-kit-browser-{devtools,network,preparation,runtime,cdp,playwright})
                 crates+=(canonic-driver-kit-{browser,android,ios,program})
                 ;;
-              connection-kit) crates+=(canonic-connection-kit-{oauth,store}) ;;
+              connection-kit) crates+=(canonic-connection-kit-{oauth,store,accounts,providers,credentials}) ;;
             esac
             cargo metadata --locked --format-version 1 --no-deps |
               jq -e --arg names "${crates[*]}" --arg version "$RELEASE_VERSION" '

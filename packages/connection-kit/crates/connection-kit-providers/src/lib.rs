@@ -1,5 +1,5 @@
 //! Typed secret references. Only a trusted host may bind a provider or resolve a value.
-//! Use the credentials module to delegate narrower operations.
+//! Delegate narrower operations with `canonic-connection-kit-credentials`.
 
 mod akeyless;
 mod aws;
@@ -386,7 +386,7 @@ fn agent(deadline: Instant) -> Result<ureq::Agent> {
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(remaining))
-        .tls_config(crate::oauth::tls())
+        .tls_config(canonic_connection_kit_oauth::tls())
         .build()
         .into())
 }

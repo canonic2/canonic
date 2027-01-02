@@ -1,9 +1,9 @@
-//! Exercise the public account boundary with in-memory credentials and
+//! Exercise the public facade with in-memory credentials and
 //! loopback-only destinations.
 #![allow(clippy::unwrap_used)]
 use canonic_connection_kit::store::{Failures, Memory, Secret, StoreError};
 use canonic_connection_kit::{
-    Access, Account, Authentication, Connections, Error, Method, Operation,
+    Access, Account, Authentication, Connections, Error, Grant, Method, Operation, Response,
 };
 use serde_json::json;
 use std::{
@@ -12,6 +12,34 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+
+#[cfg(feature = "providers")]
+#[test]
+fn credential_grants_accept_component_providers_through_the_facade() {
+    use canonic_connection_kit::credentials::{Broker, Credential, Error, Use};
+    use std::time::Instant;
+
+    struct NoKeychain;
+    impl canonic_connection_kit::providers::Host for NoKeychain {}
+
+    let source: canonic_connection_kit_providers::Provider =
+        serde_json::from_value(json!({"kind":"keychain","entry":"fixture"})).unwrap();
+    let mut broker = Broker::new(Arc::new(NoKeychain));
+    let target = Use::Inject {
+        recipient: "worker".into(),
+        input: "TOKEN".into(),
+    };
+    broker
+        .bind("api", Credential::Value { source }, target.clone())
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let grant: canonic_connection_kit_credentials::Grant =
+        broker.delegate("api", "qa", deadline).unwrap();
+    assert!(matches!(
+        grant.dispatch("qa", &target, deadline, |_| ()),
+        Err(Error::Provider("secret_sign_in_required"))
+    ));
+}
 
 fn secret(value: &str) -> Secret {
     Secret {
@@ -70,9 +98,8 @@ async fn binding_is_exact_and_checked_before_opening_the_store() {
         Err(Error::Store(StoreError::Locked))
     ));
     store.set_failures(Failures::default());
-    connections
-        .authorize("tasks", op)
-        .unwrap()
+    let grant: Grant<'_> = connections.authorize("tasks", op).unwrap();
+    grant
         .mcp(async |url, name, header| {
             assert_eq!(url, "https://example.com/mcp");
             assert_eq!(name, "list");
@@ -240,7 +267,7 @@ async fn http_uses_only_the_permitted_method_and_never_follows_redirects() {
             .await,
         Err(Error::Denied)
     ));
-    let response = connections
+    let response: Response = connections
         .authorize("billing", op)
         .unwrap()
         .http(Some(&json!({"n":3})), Duration::from_secs(5))
