@@ -34,7 +34,8 @@ Each member lives in `crates/` and inherits the version and release policy.
 - `driver-kit` re-exports the component APIs behind opt-in Cargo features
   (`desktop` and `device` by default; `browser`, `android`, `ios`, `program`,
   `host`, `native`, `media`, `control`, `browser-wire`, `http`, `mcp`, `full`).
-- `driver-kit-core` owns errors, keys, grants and target identities. Its
+- `driver-kit-core` owns errors, keys, grants, target identities and the shared
+  video frame. Its
   default `browser` feature re-exports the browser contracts. The optional
   `mcp` feature adds error conversion. Keep the
   [Playwright attribution](crates/driver-kit-selectors/third-party/playwright/)

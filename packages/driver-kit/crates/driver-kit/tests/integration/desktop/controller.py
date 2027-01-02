@@ -1,10 +1,21 @@
 """Synthetic controller helper. Logs each request and touches no desktop."""
 import json
 from pathlib import Path
+import struct
 import sys
 
 scenario = sys.argv[2]
+
+
+def send(kind, stream, payload=b"", keyframe=0, width=0, height=0, micros=0):
+    header = struct.pack(">4sBBHIIIQI", b"DKLM", kind, keyframe, 0, stream, width, height, micros, len(payload))
+    sys.stderr.buffer.write(header + payload)
+    sys.stderr.flush()
+
+
 window = dict(id=dict(kind="window", id=7), title="Acme", pid=42, x=10, y=20, width=300, height=200)
+# A system library can log before the first packet.
+print("Acme library: DKL loaded", file=sys.stderr, flush=True)
 with (Path(sys.argv[1]) / scenario).open("x") as log:
     for line in sys.stdin:
         request = json.loads(line)
@@ -33,6 +44,16 @@ with (Path(sys.argv[1]) / scenario).open("x") as log:
             reply = {"ok": "UE5H"}
         elif op == "finish_recording":
             reply = {"ok": dict(duration_ms=1500, bytes=9)}
+        elif op == "stream" and request["surface"]["id"] == 9:
+            reply = {"error": "TARGET_BUSY"}
+        elif op == "stream":
+            stream = request["stream"]
+            send(1, stream + 1, b"another stream", 1)
+            send(1, stream, b"key", 1, 640, 480, 1500)
+            send(3, stream, b"microphone", micros=1800)
+            send(2, stream, struct.pack("<4h", 1, -1, 2, -2), micros=2000)
+            if scenario == "ended":
+                send(0, stream)
         print(json.dumps(reply), flush=True)
         if op == "close":
             break

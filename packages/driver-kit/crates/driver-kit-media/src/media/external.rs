@@ -1,7 +1,7 @@
 //! Browser JPEG feeds using the existing private viewer/grant transport.
 
 use super::{Frame, Health, Media, Preview};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -67,18 +67,7 @@ impl Media {
             _source: None,
             delivery: None,
         };
-        let mut previews = self
-            .shared
-            .previews
-            .lock()
-            .map_err(|_| Error::new("INTERNAL", "Media registry unavailable"))?;
-        if previews.contains_key(id) {
-            return Err(Error::new(
-                "MEDIA_SOURCE_EXISTS",
-                "Browser preview already registered",
-            ));
-        }
-        previews.insert(id.into(), preview);
+        self.register(id, preview)?;
         Ok(
             json!({"streamId":id,"mediaUrl":format!("{}/v1/browser/streams/{id}/media",self.address),"grantBrokerPath":self.broker,"access":"read_only","codec":"jpeg","audio":false}),
         )

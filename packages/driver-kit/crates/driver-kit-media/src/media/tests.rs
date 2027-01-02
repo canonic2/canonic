@@ -236,3 +236,65 @@ fn h264_consumers_resume_only_at_decodable_keyframes() {
     );
     assert!(h264_configuration(&[0, 0, 0, 1, 0x65, 3]).is_err());
 }
+
+#[tokio::test]
+async fn video_viewers_start_at_a_keyframe_and_end_with_their_source() {
+    use canonic_driver_kit_core::video;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    const KEY: [u8; 20] = [
+        0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 3,
+    ];
+    let make = |sequence, keyframe| video::Frame {
+        sequence,
+        width: 640,
+        height: 480,
+        time: Duration::from_millis(sequence),
+        keyframe,
+        data: if keyframe {
+            KEY.to_vec()
+        } else {
+            vec![0, 0, 0, 1, 0x41, 4]
+        },
+    };
+    let mut media = Media::start().await.unwrap();
+    let (source, frames) = tokio::sync::mpsc::channel(8);
+    source.send(make(1, false)).await.unwrap();
+    source.send(make(2, true)).await.unwrap();
+    let target = json!({"app":"com.example.acme"});
+    let shown = media
+        .video_preview("Acme-desktop", &target, frames)
+        .await
+        .unwrap();
+    assert_eq!(shown["codecString"], "avc1.640028");
+    let (other, frames) = tokio::sync::mpsc::channel(1);
+    other.send(make(1, true)).await.unwrap();
+    let duplicate = media.video_preview("Acme-desktop", &target, frames).await;
+    assert_eq!(duplicate.unwrap_err().code, "MEDIA_SOURCE_EXISTS");
+
+    let token = issue_grant(&media.shared.previews.lock().unwrap()["Acme-desktop"].grants).unwrap();
+    let url = shown["mediaUrl"].as_str().unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(url.replacen("http://", "ws://", 1))
+        .await
+        .unwrap();
+    socket
+        .send(Message::Text(json!({"token":token}).to_string().into()))
+        .await
+        .unwrap();
+    let ready = socket.next().await.unwrap().unwrap();
+    let ready: Value = serde_json::from_str(ready.to_text().unwrap()).unwrap();
+    assert_eq!(ready["metadata"]["target"], target);
+    // A keyframe follows its configuration.
+    for kind in [2, 1] {
+        let packet = socket.next().await.unwrap().unwrap().into_data();
+        assert_eq!((packet[6], packet[7]), (kind, 1));
+    }
+    drop(source);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        // A closed socket fails here instead of looking like an unrelated event.
+        while !matches!(socket.next().await.unwrap().unwrap(), Message::Text(text) if text.contains("ended")) {}
+    })
+    .await
+    .unwrap();
+    media.close().unwrap();
+}

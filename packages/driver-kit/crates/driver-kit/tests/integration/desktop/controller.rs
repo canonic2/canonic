@@ -1,6 +1,6 @@
 use super::{Command, Duration, Native, Platform, json};
 use canonic_driver_kit::desktop::{
-    Access, Button, Capture, Controller, Delivery, Input, Scope, SurfaceId,
+    Access, Button, Capture, Controller, Delivery, Input, Scope, Sound, SurfaceId,
 };
 use std::num::NonZeroU32;
 
@@ -17,6 +17,7 @@ fn access(scope: Scope, input: Delivery, capture: Capture) -> Access {
         scope,
         input,
         capture,
+        sound: Sound::default(),
     }
 }
 
@@ -56,6 +57,12 @@ fn desktop_controller_refuses_unsupported_access_before_launch() {
     }
     let nothing = access(application(), Delivery::None, Capture::None);
     assert_eq!(refused(native(Platform::Mac), nothing), "INVALID_ARGUMENT");
+    let mut eavesdrop = access(application(), Delivery::None, Capture::Screenshot);
+    eavesdrop.sound.microphone = true;
+    assert_eq!(
+        refused(native(Platform::Mac), eavesdrop),
+        "INVALID_ARGUMENT"
+    );
     assert!(!lock.exists());
 }
 
@@ -77,6 +84,10 @@ mod helper {
     use super::{
         Access, Capture, Command, Controller, Delivery, Duration, Input, Native, Platform, Scope,
         SurfaceId, access, application, click, json, refused,
+    };
+    use canonic_driver_kit::{
+        desktop::{Packet, SoundSource},
+        video::Frame,
     };
     use serde_json::Value;
     use std::path::PathBuf;
@@ -151,6 +162,10 @@ mod helper {
                 .record(SurfaceId::Window(7), &file, Duration::from_secs(1))
                 .unwrap_err()
                 .code,
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            session.stream(SurfaceId::Window(7)).unwrap_err().code,
             "PERMISSION_DENIED"
         );
         assert_eq!(session.screenshot(SurfaceId::Window(7)).unwrap(), b"PNG");
@@ -340,5 +355,51 @@ mod helper {
         }
         session.close().unwrap();
         assert_eq!(helper.requests("record"), ["admit", "open", "close"]);
+    }
+
+    fn packets() -> [Packet; 2] {
+        [
+            Packet::Video(Frame {
+                sequence: 1,
+                width: 640,
+                height: 480,
+                time: Duration::from_micros(1500),
+                keyframe: true,
+                data: b"key".to_vec(),
+            }),
+            Packet::Sound {
+                source: SoundSource::System,
+                time: Duration::from_micros(2000),
+                samples: vec![1, -1, 2, -2],
+            },
+        ]
+    }
+
+    #[test]
+    fn desktop_streams_deliver_their_own_packets_until_stopped() {
+        let helper = Helper::new();
+        let mut full = access(Scope::Desktop, Delivery::Shared, Capture::Recording);
+        full.sound.system = true;
+        let mut session = helper.open("stream", full.clone());
+        let mut stream = session.stream(SurfaceId::Window(7)).unwrap();
+        // The helper also sends the microphone, which this grant leaves out.
+        assert_eq!(stream.by_ref().take(2).collect::<Vec<_>>(), packets());
+        // A refused second stream leaves the first one running.
+        assert_eq!(
+            session.stream(SurfaceId::Window(9)).unwrap_err().code,
+            "TARGET_BUSY"
+        );
+        session.stop_stream().unwrap();
+        assert_eq!(stream.next(), None);
+        session.stop_stream().unwrap();
+        let mut stream = session.stream(SurfaceId::Window(7)).unwrap();
+        assert_eq!(stream.by_ref().take(2).collect::<Vec<_>>(), packets());
+        session.close().unwrap();
+        assert_eq!(stream.next(), None);
+
+        let mut session = helper.open("ended", full);
+        let stream = session.stream(SurfaceId::Window(7)).unwrap();
+        assert_eq!(stream.collect::<Vec<_>>(), packets());
+        session.close().unwrap();
     }
 }

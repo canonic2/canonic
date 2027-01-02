@@ -3,7 +3,7 @@ use super::{
     selector,
 };
 use canonic_driver_kit::desktop::{
-    Access, Button, Capture, Controller, Delivery, Input, Scope,
+    Access, Button, Capture, Controller, Delivery, Input, Packet, Scope, Sound,
     native::{MACOS_AGENT, MACOS_CONTROLLER, MACOS_OWNER},
 };
 use std::{
@@ -175,6 +175,7 @@ fn running(path: PathBuf, pid: u32, input: Delivery, capture: Capture) -> Access
         },
         input,
         capture,
+        sound: Sound::default(),
     }
 }
 
@@ -246,6 +247,7 @@ fn desktop_live_controller_clicks_and_records_one_background_application() {
     controller
         .record(window, &file, Duration::from_secs(30))
         .unwrap();
+    let stream = controller.stream(window).unwrap();
     controller
         .input(&Input::Click {
             surface: window,
@@ -257,10 +259,31 @@ fn desktop_live_controller_clicks_and_records_one_background_application() {
         .unwrap();
     std::thread::sleep(Duration::from_secs(1));
     assert!(!controller.screenshot(window).unwrap().is_empty());
+    controller.stop_stream().unwrap();
+    let frames: Vec<_> = stream
+        .map(|packet| match packet {
+            Packet::Video(frame) => frame,
+            Packet::Sound { .. } => panic!("sound was not granted"),
+        })
+        .collect();
+    // The button changes, so at least one frame follows the opening keyframe.
+    assert!(frames[0].keyframe && frames.len() > 1);
+    assert!(frames.is_sorted_by(|a, b| a.sequence < b.sequence && a.time < b.time));
     let clip = controller.finish_recording().unwrap();
     assert!(clip.duration_ms >= 1000);
     assert_eq!(clip.bytes, fs::metadata(&file).unwrap().len());
     controller.close().unwrap();
+
+    // The system counts this child's sound together with this test's other children.
+    let heard = Access {
+        sound: Sound {
+            system: true,
+            microphone: false,
+        },
+        ..access
+    };
+    let refused = Controller::open(fixture.native(&helper), heard);
+    assert_eq!(refused.err().unwrap().code, "CAPABILITY_UNAVAILABLE");
 
     let mut request = plan();
     request.path = target;

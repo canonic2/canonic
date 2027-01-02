@@ -2,8 +2,8 @@
 //!
 //! [`Session`] drives one application through accessibility actions and never
 //! uses the operator's pointer or keyboard. [`Controller`] adds pointer, keyboard,
-//! screenshots and recordings for one application or the whole desktop. A host
-//! selects the adapter, target, policy and evidence destination.
+//! screenshots, recordings and live streams for one application or the whole
+//! desktop. A host selects the adapter, target, policy and evidence destination.
 mod controller;
 mod observation;
 mod session;
@@ -18,7 +18,8 @@ use std::{
 };
 
 pub use controller::{
-    Access, Button, Capture, Clip, Controller, Delivery, Input, Scope, Surface, SurfaceId, Surfaces,
+    Access, Button, Capture, Clip, Controller, Delivery, Input, Packet, Scope, Sound, SoundSource,
+    Stream, Surface, SurfaceId, Surfaces,
 };
 pub use observation::{Control, Snapshot};
 pub use session::Session;

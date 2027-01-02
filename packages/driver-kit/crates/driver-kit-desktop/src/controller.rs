@@ -1,8 +1,14 @@
-//! Pointer, keyboard, screenshots and recordings under one host-issued grant.
+//! Pointer, keyboard, screenshots, recordings and live streams under one
+//! host-issued grant.
 //! A grant covers the whole desktop or one running application.
 mod input;
+mod stream;
 
-use crate::{Backend, native::Native, session::terminal};
+use crate::{
+    Backend,
+    native::{Feed, Native},
+    session::terminal,
+};
 use canonic_driver_kit_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,6 +19,7 @@ use std::{
 };
 
 pub use input::{Button, Input};
+pub use stream::{Packet, SoundSource, Stream};
 
 /// What a controller can see and reach.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -47,8 +54,17 @@ pub enum Delivery {
 pub enum Capture {
     None,
     Screenshot,
-    /// Screenshots and video files.
+    /// Screenshots, video files and live streams.
     Recording,
+}
+
+/// Sound added to every recording and live stream. Needs [`Capture::Recording`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Sound {
+    /// What the captured applications play. With application scope, only that one.
+    pub system: bool,
+    /// The operator's default microphone, whatever the scope.
+    pub microphone: bool,
 }
 
 /// A host-issued grant. Never deserialize this from an input request.
@@ -57,12 +73,16 @@ pub struct Access {
     pub scope: Scope,
     pub input: Delivery,
     pub capture: Capture,
+    pub sound: Sound,
 }
 
 impl Access {
     fn validate(&self) -> Result<()> {
         if self.input == Delivery::None && self.capture == Capture::None {
             return Err(Error::invalid("desktop access grants nothing"));
+        }
+        if self.sound != Sound::default() && self.capture != Capture::Recording {
+            return Err(Error::invalid("desktop sound needs recording access"));
         }
         if let Scope::Application {
             path, application, ..
@@ -121,6 +141,8 @@ pub struct Controller {
     native: Native,
     access: Access,
     listed: Vec<Surface>,
+    feed: Feed,
+    streams: u32,
     failed: bool,
 }
 
@@ -132,7 +154,9 @@ impl Controller {
     pub fn open(mut native: Native, access: Access) -> Result<Self> {
         access.validate()?;
         native.admit_access(&access)?;
-        if let Err(mut cause) = native.acquire::<Value>("access", &json!(access)) {
+        let feed = Feed::new(access.sound);
+        let live = (access.capture == Capture::Recording).then(|| feed.clone());
+        if let Err(mut cause) = native.acquire::<Value>("access", &json!(access), live) {
             if let Err(cleanup) = native.close() {
                 cause = cause.details(json!({"cleanup": cleanup.code}));
             }
@@ -142,6 +166,8 @@ impl Controller {
             native,
             access,
             listed: Vec::new(),
+            feed,
+            streams: 0,
             failed: false,
         })
     }
@@ -253,12 +279,63 @@ impl Controller {
         self.native.call(&json!({"op":"finish_recording"}), false)
     }
 
-    /// Finalize any recording and release the desktop.
+    /// Start sending one surface live. Capture continues until
+    /// [`Self::stop_stream`] or until the controller closes, even when nothing
+    /// reads the stream. The system can also end it, for example when the window
+    /// closes.
+    ///
+    /// # Errors
+    /// Refuse ungranted streams and a second live stream.
+    pub fn stream(&mut self, surface: SurfaceId) -> Result<Stream> {
+        if self.access.capture != Capture::Recording {
+            return Err(denied());
+        }
+        self.streams += 1;
+        let id = self.streams;
+        // Route first. The opening keyframe can arrive before the reply.
+        let packets = self.feed.open(id).ok_or_else(|| {
+            Error::new(
+                "STREAM_FAILED",
+                "the desktop helper stopped sending media; close the controller",
+            )
+        })?;
+        let request = json!({"op":"stream","surface":surface,"stream":id});
+        if let Err(error) = self.call::<bool>(&request, false) {
+            self.feed.close(id);
+            return Err(error);
+        }
+        Ok(Stream(packets))
+    }
+
+    /// Stop the live stream. Succeeds when none is running, and works after a
+    /// failed action.
+    ///
+    /// # Errors
+    /// Reports a stream the system did not confirm as stopped. Close the controller.
+    pub fn stop_stream(&mut self) -> Result<()> {
+        if self.access.capture != Capture::Recording {
+            return Err(denied());
+        }
+        let result = self
+            .native
+            .call::<bool>(&json!({"op":"stop_stream"}), false);
+        self.feed.clear();
+        result.map(|_| ())
+    }
+
+    /// Finalize any recording, stop any stream and release the desktop.
     ///
     /// # Errors
     /// Reports release failure. Dropping instead only attempts cleanup.
     pub fn close(mut self) -> Result<()> {
-        self.native.close()
+        self.release()
+    }
+
+    fn release(&mut self) -> Result<()> {
+        let result = self.native.close();
+        // A process the helper left behind can still hold the media channel open.
+        self.feed.end();
+        result
     }
 
     fn call<T: serde::de::DeserializeOwned>(&mut self, request: &Value, input: bool) -> Result<T> {
@@ -279,7 +356,7 @@ impl Controller {
 impl Drop for Controller {
     fn drop(&mut self) {
         // Closing twice has no effect, so an explicit close is safe here.
-        let _ = self.native.close();
+        let _ = self.release();
     }
 }
 

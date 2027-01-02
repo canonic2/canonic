@@ -13,9 +13,11 @@
   and `gapThroughSequence`, reflect transport loss immediately in browser status,
   and report owned process exit/signal status in `processExit` on transport loss.
 - Control a macOS desktop with `desktop::Controller`: pointer, keyboard,
-  screenshots and MP4 recordings. Grant one application or the whole desktop.
+  screenshots, MP4 recordings and live H.264 streams, with system and microphone
+  sound when you grant them. Grant one application or the whole desktop.
   For one application, input can leave the operator's pointer and keyboard
   alone. See [Control a desktop](docs/desktop-control.md).
+- Show any live H.264 source in private viewers with `Media::video_preview`.
 - **Breaking**. Applications own their tool catalogs, CLI translation, playback
   schemas, batch policy, UI pages and diagnostic plans. Migrate callers of
   `canonic-driver-kit-device-tools` and the browser tool API to the host's

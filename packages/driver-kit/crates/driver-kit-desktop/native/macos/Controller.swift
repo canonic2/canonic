@@ -1,4 +1,4 @@
-// Pointer, keyboard, screenshot and recording helper for one host-issued grant.
+// Pointer, keyboard and capture helper for one host-issued grant.
 // The manager's private stdin is the lifetime lease.
 import AppKit
 import ApplicationServices
@@ -197,11 +197,14 @@ final class Controller {
     var lease: FileHandle?
     var delivery = "none"
     var capture = "none"
+    /// Granted sound, added to every recording and live stream.
+    var sound = (system: false, microphone: false)
     /// Set once for an application scope. Without it, the scope is the whole desktop.
     var binding: (app: NSRunningApplication, bundle: Bundle)?
     var budget = 0.0
     var listed: [Surface] = []
     var recorder: Recorder?
+    var streamer: Streamer?
     var source: CGEventSource?
     var observer: NSObjectProtocol?
     var activated = false
@@ -216,6 +219,8 @@ final class Controller {
               let input = access["input"] as? String, ["none", "isolated", "shared"].contains(input),
               let capture = access["capture"] as? String,
               ["none", "screenshot", "recording"].contains(capture),
+              let sound = access["sound"] as? Object, let system = sound["system"] as? Bool,
+              let microphone = sound["microphone"] as? Bool, capture == "recording" || !(system || microphone),
               kind == "desktop" ? input != "isolated" : kind == "application"
         else { throw Refusal("INVALID_ARGUMENT") }
         if kind == "application" {
@@ -225,16 +230,22 @@ final class Controller {
             guard let running = NSRunningApplication(processIdentifier: pid), matches(running, bundle) else {
                 throw Refusal("STALE_TARGET")
             }
+            // The system attributes sound to whatever launched a process. Without its own
+            // launch record, this application's sound includes that of its siblings.
+            guard !system || running.launchDate != nil else { throw Refusal("CAPABILITY_UNAVAILABLE") }
             binding = (running, bundle)
         }
         let fd = Darwin.open(leasePath, O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Refusal(errno == EWOULDBLOCK ? "TARGET_BUSY" : "LEASE_UNAVAILABLE") }
         lease = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         guard input == "none" || AXIsProcessTrusted(),
-              capture == "none" || CGPreflightScreenCaptureAccess() else { throw Refusal("PERMISSION_DENIED") }
+              capture == "none" || CGPreflightScreenCaptureAccess(),
+              !microphone || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        else { throw Refusal("PERMISSION_DENIED") }
         budget = timeout / 1000 * 0.85
         delivery = input
         self.capture = capture
+        self.sound = (system, microphone)
         source = CGEventSource(stateID: input == "shared" ? .hidSystemState : .privateState)
         if input == "isolated" { monitor() }
         return true
@@ -587,17 +598,28 @@ final class Controller {
         return png.base64EncodedString()
     }
 
-    func record(_ message: Object, _ pid: pid_t?) throws -> Bool {
-        guard capture == "recording" else { throw Refusal("PERMISSION_DENIED") }
-        guard recorder == nil else { throw Refusal("TARGET_BUSY") }
-        guard let path = message["file"] as? String, let limit = message["limit_ms"] as? Double,
-              !FileManager.default.fileExists(atPath: path) else { throw Refusal("INVALID_ARGUMENT") }
-        let surface = try self.surface(message["surface"], pid)
+    /// Continuous capture of one surface, with the granted sound. The system filters
+    /// system sound by application, so an application scope also limits what is heard.
+    func video(_ value: Any?, _ pid: pid_t?) throws -> (SCContentFilter, SCStreamConfiguration) {
+        let surface = try self.surface(value, pid)
         let content = try filter(surface, pid)
         // H.264 encoders stop at 4096 pixels. Scale larger surfaces down to fit.
         let scale = min(Double(content.pointPixelScale), 4096 / max(surface.rect.width, surface.rect.height))
         let config = configuration(surface, scale: scale)
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        config.capturesAudio = sound.system
+        config.sampleRate = Int(Streamer.format.sampleRate)
+        config.channelCount = Int(Streamer.format.channelCount)
+        config.captureMicrophone = sound.microphone
+        return (content, config)
+    }
+
+    func record(_ message: Object, _ pid: pid_t?) throws -> Bool {
+        guard capture == "recording" else { throw Refusal("PERMISSION_DENIED") }
+        guard recorder == nil else { throw Refusal("TARGET_BUSY") }
+        guard let path = message["file"] as? String, let limit = message["limit_ms"] as? Double,
+              !FileManager.default.fileExists(atPath: path) else { throw Refusal("INVALID_ARGUMENT") }
+        let (content, config) = try video(message["surface"], pid)
         let started = Recorder(file: URL(fileURLWithPath: path), limit: limit / 1000)
         // Keep a recording until the system confirms its end, so closing can stop it again.
         recorder = started
@@ -614,6 +636,29 @@ final class Controller {
         return try recorder.clip()
     }
 
+    func stream(_ message: Object, _ pid: pid_t?) throws -> Bool {
+        guard capture == "recording" else { throw Refusal("PERMISSION_DENIED") }
+        // Learn about a stream that ended while this process waited for a request.
+        tick()
+        guard streamer?.stopped ?? true else { throw Refusal("TARGET_BUSY") }
+        guard let id = message["stream"] as? UInt32 else { throw Refusal("INVALID_ARGUMENT") }
+        let (content, config) = try video(message["surface"], pid)
+        try stopStream()
+        let started = Streamer(id: id)
+        // Keep a stream until the system confirms its end, so closing can stop it again.
+        streamer = started
+        do { try started.start(content, config) } catch {
+            if started.stopped { streamer = nil }
+            throw Refusal("STREAM_FAILED")
+        }
+        return true
+    }
+
+    func stopStream() throws {
+        guard streamer?.stop() ?? true else { throw Refusal("STREAM_FAILED") }
+        streamer = nil
+    }
+
     // MARK: Requests
 
     func request(_ message: Object) throws -> Any {
@@ -621,6 +666,10 @@ final class Controller {
         if op == "open" { return try open(message) }
         guard lease != nil else { throw Refusal("INVALID_ARGUMENT") }
         if op == "finish_recording" { return try finishRecording() }
+        if op == "stop_stream" {
+            try stopStream()
+            return true
+        }
         let pid = try bound()
         switch op {
         case "surfaces":
@@ -629,12 +678,14 @@ final class Controller {
         case "input": return try input(message["action"], pid)
         case "screenshot": return try screenshot(message["surface"], pid)
         case "record": return try record(message, pid)
+        case "stream": return try stream(message, pid)
         default: throw Refusal("INVALID_ARGUMENT")
         }
     }
 
     func close() -> Bool {
-        recorder?.stop() ?? true
+        let recorded = recorder?.stop() ?? true
+        return (streamer?.stop() ?? true) && recorded
     }
 }
 
@@ -648,6 +699,7 @@ func reply(_ value: Object) -> Bool {
 
 signal(SIGPIPE, SIG_IGN)
 umask(0o077)
+Media.prepare()
 // Hit testing needs a window server connection, without a Dock item or activation.
 NSApplication.shared.setActivationPolicy(.prohibited)
 let controller = Controller()

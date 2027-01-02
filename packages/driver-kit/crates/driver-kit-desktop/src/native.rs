@@ -1,5 +1,6 @@
 //! Local, single-session helper transport. Hosts build and authorize helpers
 //! separately. No executable path or shell command comes from an element action.
+mod feed;
 mod pipe;
 
 use crate::{
@@ -7,6 +8,7 @@ use crate::{
     unavailable, uncertain,
 };
 use canonic_driver_kit_core::error::{Error, Result};
+pub(crate) use feed::Feed;
 use pipe::Pipe;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -16,7 +18,10 @@ use std::{fs::File, path::PathBuf, process::Command, time::Duration};
 pub const MACOS_OWNER: &str = include_str!("../native/macos/Owner.swift");
 pub const MACOS_AGENT: &str = include_str!("../native/macos/Agent.swift");
 /// Source for the host-built macOS helper behind [`crate::Controller`].
-pub const MACOS_CONTROLLER: &str = include_str!("../native/macos/Controller.swift");
+pub const MACOS_CONTROLLER: &str = concat!(
+    include_str!("../native/macos/Streamer.swift"),
+    include_str!("../native/macos/Controller.swift")
+);
 /// Source for adapters to deploy alongside an authorized host.
 pub const LINUX: &str = include_str!("../native/linux.py");
 pub const WINDOWS: &str = include_str!("../native/windows.ps1");
@@ -77,10 +82,12 @@ impl Native {
     }
 
     /// Take the lease, start the helper and open `request` under `name`.
+    /// Only a helper with a `feed` can send media.
     pub(crate) fn acquire<T: DeserializeOwned>(
         &mut self,
         name: &str,
         request: &Value,
+        feed: Option<Feed>,
     ) -> Result<T> {
         if self.active.is_some() {
             return Err(busy());
@@ -93,7 +100,7 @@ impl Native {
             .open(&self.lock)
             .map_err(|_| Error::new("LEASE_UNAVAILABLE", "cannot open desktop lease"))?;
         lease.try_lock().map_err(|_| busy())?;
-        self.active = Some((Pipe::start(&mut self.command, self.timeout)?, lease));
+        self.active = Some((Pipe::start(&mut self.command, self.timeout, feed)?, lease));
         if matches!(self.platform, Platform::IsolatedHost) {
             let admitted: Value = self.call(&json!({"op":"admit", (name):request}), false)?;
             if admitted != *request {
@@ -165,7 +172,7 @@ impl Backend for Native {
 
     fn open(&mut self, plan: &Plan) -> Result<State> {
         self.admit(plan)?;
-        self.acquire("plan", &json!(plan))
+        self.acquire("plan", &json!(plan), None)
     }
 
     fn observe(&mut self) -> Result<Snapshot> {

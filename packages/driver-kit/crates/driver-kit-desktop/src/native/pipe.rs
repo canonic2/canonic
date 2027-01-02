@@ -1,4 +1,4 @@
-use super::{Error, Result, disconnected, uncertain};
+use super::{Error, Feed, Result, disconnected, uncertain};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -28,20 +28,32 @@ pub(super) struct Pipe {
 }
 
 impl Pipe {
-    pub(super) fn start(command: &mut Command, timeout: Duration) -> Result<Self> {
+    /// With a `feed`, the helper sends live media through its standard error,
+    /// the one channel every platform's child already has.
+    pub(super) fn start(
+        command: &mut Command,
+        timeout: Duration,
+        feed: Option<Feed>,
+    ) -> Result<Self> {
         // Terminal interrupts should leave the owner alive to handle EOF.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(command, 0);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if feed.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .spawn()
             .map_err(|_| disconnected())?;
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
         let (out, replies) = mpsc::sync_channel(1);
         let mut input = child.stdin.take().ok_or_else(disconnected)?;
         let mut output = BufReader::new(child.stdout.take().ok_or_else(disconnected)?);
+        let media = child.stderr.take();
+        let streams = feed.clone();
         let pipe = Self {
             child,
             send: Some(tx),
@@ -74,8 +86,19 @@ impl Pipe {
                         break;
                     }
                 }
+                // The helper is gone, but a process it left behind can hold the
+                // media channel open. Don't keep a reader waiting for that.
+                if let Some(streams) = streams {
+                    streams.end();
+                }
             })
             .map_err(|_| disconnected())?;
+        if let Some((feed, media)) = feed.zip(media) {
+            thread::Builder::new()
+                .name("desktop-media".into())
+                .spawn(move || feed.run(BufReader::new(media)))
+                .map_err(|_| disconnected())?;
+        }
         Ok(pipe)
     }
 
@@ -110,6 +133,7 @@ impl Pipe {
                         | "TARGET_OBSCURED"
                         | "TARGET_NOT_FOCUSED"
                         | "RECORDING_FAILED"
+                        | "STREAM_FAILED"
                 ) =>
             {
                 Err(Error::new(&error, "desktop owner refused request"))
