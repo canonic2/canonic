@@ -372,10 +372,11 @@ JSON file, a folder or an archive. Name a folder without a `/` at its end:
 `covers/night-drive.design/` is that folder's `index.html`, as for any
 folder.
 
-Its artboard is the size of the file's `canvas`, or of the first artboard of
-a file with [pages](layered-images.md#keep-several-artboards-in-one-file),
-which is the one the page shows. So `sizes` and the size switcher don't
-apply to it, and scenarios don't change what it shows.
+Its artboard is the size of the file's `canvas`. A file with
+[pages](layered-images.md#show-a-file-with-several-artboards) shows every
+artboard of one page, each at its own size, and the sidebar lists the file's
+pages as the page's scenarios. So `sizes` and the size switcher don't apply
+to it, and `scenarios` you list for it don't change what it shows.
 
 ## Scenarios
 

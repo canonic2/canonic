@@ -173,9 +173,10 @@ A page's [`sizes`](pages-and-scenarios.md#sizes) decide which sizes are
 enabled.
 
 A [layered image page](layered-images.md#see-it-on-the-canvas) is the size of
-its file's canvas, or of the file's first artboard when it holds several. The
-size switcher is unavailable while one is showing, and its artboard has no
-edges to drag.
+its file's canvas. A file that holds
+[several artboards](layered-images.md#show-a-file-with-several-artboards)
+shows each at its own size. The size switcher is unavailable while one is
+showing, and its artboards have no edges to drag.
 
 ## Zoom and pan
 
@@ -322,8 +323,9 @@ after a restart; the hash part stays valid. Share a
 
 **Copy reference** identifies every artboard and the selection, with each page's
 label, design file, scenario or story, size, and lens, and on a layered image
-page the [layers selected](layered-images.md#select-layers-on-the-canvas) on
-it. Paste it into a conversation
+page the artboard of the file, when it has several, and the
+[layers selected](layered-images.md#select-layers-on-the-canvas) on it.
+Paste it into a conversation
 to point an agent or a colleague at the canvas. It doesn't take a screenshot or include annotations. For
 those, use a [handoff](annotations-and-handoff.md#hand-off-to-an-agent).
 
@@ -332,8 +334,8 @@ tells Workbench which artboards it shows, and the `workbench` command returns
 the reference from the canvas you changed most recently:
 
 - `workbench view show` prints it; add `--json` for each artboard's page,
-  scenario, lens and size, and a layered image page's file and selected
-  layers.
+  scenario, lens and size, and a layered image page's file, artboard and
+  selected layers.
 - Its MCP server, `workbench mcp serve`, gives it to MCP clients through the
   `view_show` tool.
 - Its prompt hook, `workbench hook user-prompt`, gives it to Claude Code,
