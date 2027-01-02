@@ -1,7 +1,7 @@
 # Workflow Kit documentation
 
 Start with [the file format](format.md) to write a goal or an automation.
-Use the same YAML and [editor schema](../crates/workflow-kit/src/workflow.schema.json) for either.
+Use the same YAML and [editor schema](../crates/workflow-kit-engine/src/workflow.schema.json) for either.
 The [host guide](host.md) explains how an application binds inputs and
 permissions, runs actions and handles approvals. Use the [async runner](runner.md)
 for shared deadlines, parallel jobs, cancellation and action adapters.

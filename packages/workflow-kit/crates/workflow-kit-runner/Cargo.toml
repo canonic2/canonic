@@ -6,7 +6,6 @@ rust-version.workspace = true
 publish.workspace = true
 license-file.workspace = true
 repository.workspace = true
-readme = "../../README.md"
 description = "Async workflow execution and host adapters for Canonic Workflow Kit"
 
 [features]
@@ -14,14 +13,15 @@ default = []
 agents = ["dep:canonic-agent-kit-sessions"]
 drivers = ["dep:canonic-driver-kit-selectors", "dep:serde"]
 connections = ["dep:canonic-connection-kit", "dep:canonic-driver-kit-program"]
-programs = ["dep:canonic-driver-kit-program", "dep:tempfile", "dep:uuid"]
+programs = ["dep:canonic-driver-kit-program", "dep:canonic-workflow-kit-scripts", "dep:tempfile", "dep:uuid"]
 
 [dependencies]
-canonic-workflow-kit.workspace = true
 canonic-agent-kit-sessions = { workspace = true, optional = true }
 canonic-connection-kit = { workspace = true, optional = true }
 canonic-driver-kit-program = { workspace = true, optional = true }
 canonic-driver-kit-selectors = { workspace = true, optional = true }
+canonic-workflow-kit-engine.workspace = true
+canonic-workflow-kit-scripts = { workspace = true, optional = true }
 futures-util.workspace = true
 serde = { workspace = true, optional = true }
 serde_json.workspace = true

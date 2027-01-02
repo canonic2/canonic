@@ -13,7 +13,7 @@ pub mod drivers;
 #[cfg(feature = "programs")]
 pub mod programs;
 
-use canonic_workflow_kit::{
+use canonic_workflow_kit_engine::{
     Action, Completion, Dispatch, Event, Failure, FailureKind, Run, RunError, Value,
 };
 use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};

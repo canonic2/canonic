@@ -2,7 +2,8 @@
 //! The host chooses the executable, environment, working directory and isolation.
 
 use canonic_driver_kit_program::{command, error, isolation::Prepared};
-use canonic_workflow_kit::{Action, Completion, FailureKind, Source, script};
+use canonic_workflow_kit_engine::{Action, Completion, FailureKind, Source};
+use canonic_workflow_kit_scripts as script;
 use serde_json::json;
 use std::{collections::BTreeMap, io::Write, path::Path};
 use tokio::{sync::watch, time::Instant};

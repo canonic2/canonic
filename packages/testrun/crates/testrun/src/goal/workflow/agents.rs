@@ -6,8 +6,8 @@
 use crate::goal::arguments::Inputs;
 use canonic_agent_kit_sessions::{ClaudeCode, Connection};
 use canonic_workflow_kit::agent::{self, Exchange};
+use canonic_workflow_kit::runner::agents::Question;
 use canonic_workflow_kit::{Agent, AgentSource, Contract, Source, Value};
-use canonic_workflow_kit_runner::agents::Question;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;

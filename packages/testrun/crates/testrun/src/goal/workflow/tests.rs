@@ -823,8 +823,8 @@ async fn snapshot_acceptance_keeps_same_stem_goals_independent() {
 
 #[test]
 fn ui_workflows_dispatch_structured_actions_to_the_selected_surface() {
+    use canonic_workflow_kit::runner::drivers::{Command, Surface};
     use canonic_workflow_kit::{Action, Completion, Driver, Event, Workflow};
-    use canonic_workflow_kit_runner::drivers::{Command, Surface};
     for (source, surface, expected) in [
         (
             include_str!("../../../../../fixtures/apps/web/goals/workflow.yml"),

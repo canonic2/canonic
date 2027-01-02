@@ -64,7 +64,7 @@ impl Prepared {
             };
             match target {
                 Target::Http { connection, method } => {
-                    let method = canonic_workflow_kit_runner::connections::method(method)
+                    let method = canonic_workflow_kit::runner::connections::method(method)
                         .ok_or_else(|| fail("Unsupported HTTP method"))?;
                     if !self.connections.allows(connection, Operation::Http(method)) {
                         return Err(fail("The test connection does not allow this HTTP method"));

@@ -2,13 +2,13 @@
 use super::super::{Failure, Kind, Launch, Runner, Showing, WaitCondition};
 use crate::goal::page::{self, Address, Message, Opened, PageStep};
 use canonic_driver_kit::element::{Element, Selector};
+use canonic_workflow_kit::runner::drivers::{Command, Surface, Terminal, sample, supports};
 use canonic_workflow_kit::{Driver, DriverArguments};
-use canonic_workflow_kit_runner::drivers::{Command, Surface, Terminal, sample, supports};
 use serde_json::{Value, json};
 use std::time::Duration;
 
 fn terminal_command(operation: &str, args: Value) -> Result<Terminal, String> {
-    canonic_workflow_kit_runner::drivers::terminal_command(operation, args, page::screenshot_name)
+    canonic_workflow_kit::runner::drivers::terminal_command(operation, args, page::screenshot_name)
 }
 
 /// Validate known fields before any fixture or command runs. Values from

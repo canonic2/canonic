@@ -1,7 +1,7 @@
 //! One tool-free Agent Kit conversation per workflow step.
 
 use canonic_agent_kit_sessions::{ClaudeCode, Error};
-use canonic_workflow_kit::{
+use canonic_workflow_kit_engine::{
     Completion, FailureKind,
     agent::{Exchange, Reply},
 };

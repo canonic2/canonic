@@ -2,7 +2,7 @@
 //! never become workflow outputs or failure messages.
 use canonic_connection_kit::{Connections, Error, Method, Operation};
 use canonic_driver_kit_program::mcp::Client;
-use canonic_workflow_kit::{Completion, FailureKind};
+use canonic_workflow_kit_engine::{Completion, FailureKind};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;

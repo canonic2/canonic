@@ -600,13 +600,11 @@ dependencies = [
 name = "canonic-workflow-kit"
 version = "0.1.0"
 dependencies = [
- "canonic-workflow-kit-core",
+ "canonic-workflow-kit-engine",
+ "canonic-workflow-kit-runner",
  "canonic-workflow-kit-scripts",
- "serde",
- "serde-saphyr",
  "serde_json",
  "tempfile",
- "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -618,6 +616,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-workflow-kit-engine"
+version = "0.1.0"
+dependencies = [
+ "canonic-workflow-kit-core",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "canonic-workflow-kit-runner"
 version = "0.1.0"
 dependencies = [
@@ -625,7 +634,8 @@ dependencies = [
  "canonic-connection-kit",
  "canonic-driver-kit-program",
  "canonic-driver-kit-selectors",
- "canonic-workflow-kit",
+ "canonic-workflow-kit-engine",
+ "canonic-workflow-kit-scripts",
  "futures-util",
  "serde",
  "serde_json",

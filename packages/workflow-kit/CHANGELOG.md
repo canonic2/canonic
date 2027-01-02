@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use `canonic-workflow-kit-engine` for host-driven execution without
+  script wrappers. Existing `canonic-workflow-kit` imports still work.
 - Ask an agent for judgment with an `agent` step. Define agents under
   `agents`, in the step or in Markdown files, and keep prompts in the
   workflow or in files. Agents have no tools unless the workflow lists them.
@@ -10,7 +12,8 @@
 - **Breaking:** Hosts receive the new `Capability::Agent`, `Action::Agent` and
   `Target::Agent`, and each `Dispatch` has an `output`. `agent::Exchange` builds the question, decodes the answer and allows one
   correction.
-- Run an admitted plan with `canonic-workflow-kit-runner`. Hosts can share
+- Run an admitted plan with `canonic-workflow-kit-runner` or enable the
+  `runner` feature for `canonic_workflow_kit::runner`. Hosts can share
   deadlines, cancellation, parallel work and optional adapters for agents,
   connections, drivers and programs.
 

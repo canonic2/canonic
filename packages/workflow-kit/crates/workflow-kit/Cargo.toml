@@ -7,17 +7,23 @@ publish.workspace = true
 license-file.workspace = true
 repository.workspace = true
 readme = "../../README.md"
-description = "Typed YAML workflows and host-driven execution"
+description = "Public API for typed YAML workflows, scripts and optional async execution"
+
+[features]
+default = []
+runner = ["dep:canonic-workflow-kit-runner"]
+agents = ["runner", "canonic-workflow-kit-runner/agents"]
+connections = ["runner", "canonic-workflow-kit-runner/connections"]
+drivers = ["runner", "canonic-workflow-kit-runner/drivers"]
+programs = ["runner", "canonic-workflow-kit-runner/programs"]
 
 [dependencies]
-canonic-workflow-kit-core.workspace = true
+canonic-workflow-kit-engine.workspace = true
+canonic-workflow-kit-runner = { workspace = true, optional = true }
 canonic-workflow-kit-scripts.workspace = true
-serde.workspace = true
-serde-saphyr.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 
 [[test]]
