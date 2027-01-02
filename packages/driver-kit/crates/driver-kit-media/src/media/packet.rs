@@ -36,6 +36,19 @@ pub fn h264_configuration(access_unit: &[u8]) -> Result<Vec<u8>> {
     }
     Ok(configuration)
 }
+/// The RFC 6381 name of the profile and level in a sequence parameter set.
+pub(super) fn h264_codec(configuration: &[u8]) -> Result<String> {
+    configuration
+        .windows(8)
+        .find(|bytes| bytes[..4] == [0, 0, 0, 1] && bytes[4] & 0x1f == 7)
+        .map(|sps| format!("avc1.{:02x}{:02x}{:02x}", sps[5], sps[6], sps[7]))
+        .ok_or_else(|| {
+            Error::new(
+                "PLATFORM_PROTOCOL",
+                "H.264 sequence parameter set is too short",
+            )
+        })
+}
 #[derive(Clone)]
 pub struct Frame {
     pub packet: Vec<u8>,

@@ -1,7 +1,7 @@
 # Control a desktop
 
-Use `desktop::Controller` to move the pointer, type, take screenshots and
-record video. You choose how much it can reach, from one background
+Use `desktop::Controller` to move the pointer, type, take screenshots, record
+video and watch it live, with or without sound. You choose how much it can reach, from one background
 application to the whole desktop.
 
 Controllers run on macOS 15 or later, or in an isolated environment your host
@@ -21,6 +21,10 @@ an input request.
 | Work in one app with the real pointer and keyboard | `Application` | `Shared` | Any |
 | Record everything on screen | `Desktop` | `None` | `Recording` |
 | Full control | `Desktop` | `Shared` | `Recording` |
+
+`Recording` covers screenshots, video files and live streams. `sound` adds
+what the captured apps play, the microphone, or both. It is off unless you set
+it. See [Add sound](#add-sound).
 
 `Isolated` posts events straight to the application. The pointer doesn't move
 and other apps receive nothing. Keystrokes work in most apps. Some apps,
@@ -43,13 +47,14 @@ shortcuts such as Command-Space need `Desktop` scope.
 
 Build `desktop::native::MACOS_CONTROLLER` with `swiftc`, sign it with your
 application and pass its path to `Native`. Grant your application
-Accessibility for input and Screen Recording for capture in System Settings.
+Accessibility for input, Screen Recording for capture and Microphone for
+microphone sound in System Settings.
 Window titles are empty without Screen Recording. The helper never asks for
 these permissions itself.
 
 ```rust
 use canonic_driver_kit::{desktop::{
-    Access, Button, Capture, Controller, Delivery, Input, Scope,
+    Access, Button, Capture, Controller, Delivery, Input, Scope, Sound,
     native::{Native, Platform},
 }, error::{Error, Result}};
 use std::{num::NonZeroU32, path::{Path, PathBuf}, process::Command, time::Duration};
@@ -65,6 +70,7 @@ fn run(pid: NonZeroU32, lease: PathBuf, video: &Path) -> Result<()> {
         },
         input: Delivery::Isolated,
         capture: Capture::Recording,
+        sound: Sound::default(),
     })?;
     let surfaces = desktop.surfaces(50, None)?;
     let window = surfaces.items.iter().find(|s| s.title == "Orders")
@@ -124,12 +130,68 @@ included.
 
 ## Capture and record
 
-`screenshot` returns a PNG. `record` writes a new H.264 MP4 file without sound,
-at up to 30 frames per second and for at most 10 minutes. A surface larger than
-4096 pixels on a side is scaled down to fit. The file must not exist yet. Recording stops at its
-limit, when you call `finish_recording`, or when the controller closes. Call
+`screenshot` returns a PNG. `record` writes a new H.264 MP4 file at up to
+30 frames per second, for at most 10 minutes. A surface larger than 4096 pixels
+on a side is scaled down to fit. The file must not exist yet. Recording stops at
+its limit, when you call `finish_recording`, or when the controller closes. Call
 `finish_recording` to learn the file's length and size. Treat captures as
 sensitive, because they show whatever is on screen.
+
+## Watch live
+
+`stream` sends one window or display to your application while you keep
+controlling it. The result is a blocking iterator, so read it on its own thread:
+
+```rust
+use canonic_driver_kit::{
+    desktop::{Controller, Packet, SurfaceId},
+    error::Result,
+    video::Frame,
+};
+use std::thread::{JoinHandle, spawn};
+use tokio::sync::mpsc::Sender;
+
+fn watch(desktop: &mut Controller, window: SurfaceId, viewer: Sender<Frame>) -> Result<JoinHandle<()>> {
+    let stream = desktop.stream(window)?;
+    Ok(spawn(move || {
+        for packet in stream {
+            match packet {
+                Packet::Video(frame) => if viewer.blocking_send(frame).is_err() { break },
+                Packet::Sound { source, samples, .. } => println!("{source:?}: {} samples", samples.len()),
+            }
+        }
+    }))
+}
+```
+
+Video is H.264 in Annex B form, with the same size and rate limits as a recording.
+A still picture repeats about once a second, and a keyframe comes at least every
+three seconds, so a new viewer can start at any time. Sound is 48 kHz stereo.
+Video and sound times count from the same start.
+
+To show the video in Driver Kit's private viewers, enable the `media` feature
+and pass the receiving half of that channel to `Media::video_preview`. Viewers
+get no sound.
+
+Capture goes on until you call `stop_stream` or close the controller, even when
+nothing reads the stream. Stop it when your last viewer leaves. The iterator also
+ends by itself when the window closes or the operator stops sharing. A reader
+that falls 256 packets behind loses what follows, and video resumes at a
+keyframe. That is about eight seconds of moving video without sound. One controller runs one stream at a time, alongside a recording if you
+want both.
+
+## Add sound
+
+`sound` in the grant adds sound to every recording and stream of that controller.
+It needs `capture: Capture::Recording`.
+
+- `system` captures what apps play. With `Application` scope you hear only that
+  app, even when you capture a display. macOS groups sound by whatever launched
+  an app, so open the app through Finder, `open` or `NSWorkspace`. For an app that
+  your program started directly as a child process, opening the controller
+  returns `CAPABILITY_UNAVAILABLE`.
+- `microphone` captures the default microphone, whatever the scope. Ask the
+  people in the room first.
 
 ## Recover from a refusal
 
@@ -142,4 +204,6 @@ sensitive, because they show whatever is on screen.
 | `INPUT_UNCERTAIN` | The input may have arrived. Close the controller and check the app before sending more |
 | `PRESENTATION_VIOLATION` | The app came to the front within a second of isolated input. That input or the next one returns this. Close the controller |
 | `RECORDING_FAILED` | No usable recording exists. If `record` then returns `TARGET_BUSY`, close the controller |
+| `TARGET_BUSY` | From `record` or `stream`, one is already running. Call `finish_recording` or `stop_stream` first |
+| `STREAM_FAILED` | The live stream didn't start, or the system didn't confirm that it stopped and may still be capturing. Close the controller, then open a new one |
 | `TARGET_EXITED` | The app quit. You can still call `finish_recording` |

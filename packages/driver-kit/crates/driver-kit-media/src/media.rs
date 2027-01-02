@@ -19,6 +19,7 @@ mod external;
 mod grants;
 mod packet;
 mod startup;
+mod video;
 mod viewer;
 use grants::Grants;
 #[cfg(unix)]
@@ -145,6 +146,7 @@ impl Media {
         let app = Router::new()
             .route("/v1/ios/streams/{id}/media", get(upgrade))
             .route("/v1/browser/streams/{id}/media", get(upgrade))
+            .route("/v1/desktop/streams/{id}/media", get(upgrade))
             .with_state(shared.clone());
         #[cfg(unix)]
         let (broker, grants, files) = {
@@ -249,6 +251,22 @@ impl Media {
             .lock()
             .map_err(|_| Error::new("INTERNAL", "Media registry unavailable"))?
             .insert(id, preview);
+        Ok(())
+    }
+    /// Add a preview under an unused ID. An ended preview keeps its ID until `stop`.
+    fn register(&self, id: &str, preview: Preview) -> Result<()> {
+        let mut previews = self
+            .shared
+            .previews
+            .lock()
+            .map_err(|_| Error::new("INTERNAL", "Media registry unavailable"))?;
+        if previews.contains_key(id) {
+            return Err(Error::new(
+                "MEDIA_SOURCE_EXISTS",
+                "Preview already registered",
+            ));
+        }
+        previews.insert(id.into(), preview);
         Ok(())
     }
 }

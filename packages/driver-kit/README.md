@@ -49,7 +49,7 @@ bundled. Depend on a component directly or select a platform feature on
 
 | Crate | Use |
 | --- | --- |
-| `canonic-driver-kit-core` | Errors, keys, grants, target identities and compatibility exports |
+| `canonic-driver-kit-core` | Errors, keys, grants, target identities, video frames and compatibility exports |
 | `canonic-driver-kit-build` | Build input fingerprinting and artifact caching for native helpers |
 | `canonic-driver-kit-host` | Bounded process execution, private artifacts, leases, TLS, local IPC and schemas |
 | `canonic-driver-kit-native` | Device media bridge and video track verification |
@@ -71,14 +71,14 @@ bundled. Depend on a component directly or select a platform feature on
 | `canonic-driver-kit-device` | Mobile actions, capability requests, lifecycle bounds and accessibility matching |
 | `canonic-driver-kit-android` | Android ADB transport, UI hierarchy, input, capture, network and playback drivers |
 | `canonic-driver-kit-ios` | iOS Simulator and physical iOS device automation, HID input, media and XCTest runner |
-| `canonic-driver-kit-desktop` | macOS, Windows and Linux desktop sessions and accessibility controls, and macOS pointer, keyboard and recording |
+| `canonic-driver-kit-desktop` | macOS, Windows and Linux desktop sessions and accessibility controls, and macOS pointer, keyboard, recording and live streaming |
 | `canonic-driver-kit-program` | Isolated CLI command, PTY/vt100 terminal and MCP client target drivers |
 
 ## Guides
 
 - [Host guide](docs/README.md) explains the driver crates and platform prerequisites.
 - [Desktop sessions](docs/desktop.md) covers supported launch modes, helpers and interaction limits.
-- [Control a desktop](docs/desktop-control.md) covers pointer, keyboard, screenshots and recordings for one app or the whole desktop.
+- [Control a desktop](docs/desktop-control.md) covers pointer, keyboard, screenshots, recordings, live video and sound for one app or the whole desktop.
 - [Actions and selectors](docs/actions.md) lists selector and request shapes.
 
 ## Development
