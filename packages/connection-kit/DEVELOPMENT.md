@@ -16,8 +16,9 @@ Each member lives in `crates/` and inherits the version and lints.
   `store`. Its integration tests exercise the public paths across components.
 - `connection-kit-accounts` owns account identity, alias binding and
   authorized HTTP and MCP requests. It uses OAuth and storage.
-- `connection-kit-credentials` owns bindings, delegation, expiry and
-  revocation. It uses provider references and OAuth's loopback check.
+- `connection-kit-credentials` owns bindings, delegation, expiry,
+  revocation, the one-operation mutual TLS channel and mediated browser
+  handoff. It uses provider references and OAuth's loopback check.
 - `connection-kit-providers` owns the catalog, host resource interface and
   vendor adapters. It uses the OAuth client's TLS configuration. Tests
   supply synthetic host resources and fixture executables.
@@ -40,6 +41,8 @@ Choose commands for the behavior under development.
 ```sh
 cargo nextest run --locked -p canonic-connection-kit --all-features --test integration binding_is_exact
 cargo nextest run --locked -p canonic-connection-kit-credentials --lib revocation_while_resolving
+cargo nextest run --locked -p canonic-connection-kit-credentials --lib remote::
+cargo nextest run --locked -p canonic-connection-kit-providers --all-features --lib directory::
 cargo nextest run --locked -p canonic-connection-kit-providers --lib vendor_tools_receive_only
 cargo nextest run --locked -p canonic-connection-kit-oauth --lib tests::exchange
 cargo nextest run --locked -p canonic-connection-kit-store --no-default-features --lib memory_store

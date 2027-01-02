@@ -53,7 +53,12 @@ impl Resolver for Aws {
     }
 }
 
-fn arn(value: &str, region: &str) -> Result<()> {
+#[cfg(feature = "aws-api")]
+mod api;
+#[cfg(feature = "aws-api")]
+pub(super) use api::Api;
+
+fn arn<'a>(value: &'a str, region: &str) -> Result<&'a str> {
     let parts: Vec<_> = value.split(':').collect();
     if let [
         "arn",
@@ -79,7 +84,7 @@ fn arn(value: &str, region: &str) -> Result<()> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"/_+=.@-".contains(&byte))
     {
-        return Ok(());
+        return Ok(partition);
     }
     Err(error(
         "secret_provider_config",

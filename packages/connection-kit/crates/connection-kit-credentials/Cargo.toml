@@ -11,12 +11,14 @@ description = "Scoped, revocable grants for host-managed credentials"
 [dependencies]
 canonic-connection-kit-oauth.workspace = true
 canonic-connection-kit-providers.workspace = true
+rustls.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 serde_json.workspace = true
 
 [lints]

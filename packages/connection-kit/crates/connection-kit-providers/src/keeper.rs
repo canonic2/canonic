@@ -22,20 +22,7 @@ impl Settings for Keeper {
 
 impl Resolver for Keeper {
     fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
-        if self.record_uid.len() != 22
-            || !self
-                .record_uid
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            || self.field.is_empty()
-            || self.field.len() > 128
-            || self.field.chars().any(char::is_control)
-        {
-            return Err(error(
-                "secret_provider_config",
-                "Keeper requires a record UID and a field type or label",
-            ));
-        }
+        validate(&self.record_uid, &self.field)?;
         let config = keychain::token(host, &self.config_entry)?;
         let data = cli::json(
             &self.executable,
@@ -56,6 +43,41 @@ impl Resolver for Keeper {
     }
 }
 
+fn validate(uid: &str, selected: &str) -> Result<()> {
+    if uid.len() != 22
+        || !uid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        || selected.is_empty()
+        || selected.len() > 128
+        || selected.chars().any(char::is_control)
+    {
+        return Err(error(
+            "secret_provider_config",
+            "Keeper requires a record UID and a field type or label",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "keeper-sdk")]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Sdk {
+    record_uid: String,
+    field: String,
+    config_entry: String,
+}
+
+#[cfg(feature = "keeper-sdk")]
+impl Settings for Sdk {
+    const ID: &'static str = "keeper-secrets-manager-sdk";
+    const AUTHENTICATION: &'static [&'static str] = Keeper::AUTHENTICATION;
+}
+
+#[cfg(feature = "keeper-sdk")]
+mod sdk;
+
 fn field(data: &Value, uid: &str, selected: &str) -> Result<String> {
     if data["uid"].as_str() != Some(uid) {
         return Err(error(
@@ -63,6 +85,10 @@ fn field(data: &Value, uid: &str, selected: &str) -> Result<String> {
             "Keeper returned a different record UID",
         ));
     }
+    selected_field(data, selected)
+}
+
+fn selected_field(data: &Value, selected: &str) -> Result<String> {
     let mut fields = ["fields", "custom"]
         .into_iter()
         .flat_map(|section| data[section].as_array().into_iter().flatten())

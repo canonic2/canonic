@@ -11,6 +11,9 @@ description = "Named connections, OAuth clients and native credential stores"
 
 [features]
 default = ["native"]
+aws-api = ["providers", "canonic-connection-kit-providers/aws-api"]
+keepass-db = ["providers", "canonic-connection-kit-providers/keepass-db"]
+keeper-sdk = ["providers", "canonic-connection-kit-providers/keeper-sdk"]
 providers = ["dep:canonic-connection-kit-providers", "dep:canonic-connection-kit-credentials"]
 native = ["canonic-connection-kit-store/native", "canonic-connection-kit-providers?/native"]
 test-support = ["native", "canonic-connection-kit-store/test-support"]

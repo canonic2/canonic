@@ -42,6 +42,81 @@ impl Resolver for Bitwarden {
     }
 }
 
+/// The host must place the Vault Management API behind authenticated HTTPS.
+/// Never reach an unauthenticated localhost listener from an agent's network.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VaultApi {
+    endpoint: String,
+    token_entry: String,
+    item: String,
+    field: LoginField,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum LoginField {
+    Username,
+    Password,
+}
+
+impl Settings for VaultApi {
+    const ID: &'static str = "bitwarden-vault-api";
+    const AUTHENTICATION: &'static [&'static str] = &["keychain_gateway_token"];
+}
+
+impl Resolver for VaultApi {
+    fn resolve(&self, host: &dyn super::Host, deadline: Instant) -> Result<String> {
+        let mut url = origin(&self.endpoint, "Bitwarden Vault Management API")?;
+        super::append_path(&mut url, &["object", "item", id(&self.item)?])?;
+        let token = keychain::token(host, &self.token_entry)?;
+        let envelope = super::bearer(&super::agent(deadline)?, &url, &token)?;
+        self.value(&envelope)
+    }
+}
+
+impl VaultApi {
+    fn value(&self, envelope: &Value) -> Result<String> {
+        let item = &envelope["data"];
+        if envelope["success"] != true || item["id"] != self.item || !item["deletedDate"].is_null()
+        {
+            return Err(error(
+                "secret_reference",
+                "expected the selected active Bitwarden login",
+            ));
+        }
+        let field = match self.field {
+            LoginField::Username => "username",
+            LoginField::Password => "password",
+        };
+        string(&item["login"][field], "secret_reference")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn vault_api_rejects_mismatches_and_never_returns_an_error_payload() {
+    let request = VaultApi {
+        endpoint: "https://example.com".into(),
+        token_entry: "gateway".into(),
+        item: "acme".into(),
+        field: LoginField::Password,
+    };
+    let mut response = serde_json::json!({"success":true,"data":{"id":"acme","login":{"password":"fixture","totp":"hidden"}}});
+    assert_eq!(request.value(&response).expect("secret"), "fixture");
+    response["data"]["id"] = serde_json::json!("other");
+    assert!(request.value(&response).is_err());
+    response["data"]["id"] = serde_json::json!("acme");
+    response["success"] = serde_json::json!(false);
+    assert!(
+        !request
+            .value(&response)
+            .expect_err("failure")
+            .message
+            .contains("fixture")
+    );
+}
+
 fn exact_value(data: &Value, secret_id: &str) -> Result<String> {
     let data = match data.as_array().map(Vec::as_slice) {
         None => data,
