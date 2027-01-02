@@ -7,7 +7,9 @@ editable, so changing a title or swapping a photo means changing one layer
 and drawing it again.
 
 Use it for covers, banners, social cards and other pictures you revise often.
-When it has to travel with its photos and fonts, keep it as
+One file can also hold
+[several artboards](#keep-several-artboards-in-one-file), such as a cover in
+each of its sizes. When it has to travel with its photos and fonts, keep it as
 [a folder or one archive file](#keep-it-in-a-folder-or-send-it-as-one-file).
 
 ## Draw your first cover
@@ -88,7 +90,8 @@ zoom in. A page like this is called a layered image page.
 
 The artboard appears at the size of the file's `canvas`, 1200 × 1200 here.
 On the canvas, one unit of the file is one CSS pixel at 100% zoom, the same
-measure as an HTML page's artboard.
+measure as an HTML page's artboard. A file with
+[several artboards](#keep-several-artboards-in-one-file) shows its first one.
 
 What to expect:
 
@@ -103,7 +106,11 @@ What to expect:
   image comes back.
 - **Size.** A layered image is its own size, so the size switcher is
   unavailable while its page shows, and the page's `sizes` are not used. To
-  change the artboard, change `canvas.width` and `canvas.height`.
+  change the artboard, change `canvas.width` and `canvas.height`, or the
+  first artboard's `width` and `height` in a file with pages.
+- **Colour.** The canvas shows sRGB. A file in
+  [Display P3](#work-in-display-p3) is shown with its colours brought to
+  sRGB; the pictures you save from it keep Display P3.
 - **Files.** On the canvas, the photos and fonts the file names must be
   inside the project folder: a name that leads out of it, such as
   `../photo.png` from the project's top folder, is refused. Workbench goes by
@@ -137,7 +144,7 @@ layers below:
 | --- | --- | --- |
 | `x`, `y` | Where the layer goes, in canvas pixels from the top left | `0` |
 | `anchor` | The point of the layer placed at `x`, `y`: `top-left`, `top`, `top-right`, `left`, `center`, `right`, `bottom-left`, `bottom`, `bottom-right` | `top-left` |
-| `scale` | Size multiplier | `1` |
+| `scale` | Size multiplier, from the anchor | `1` |
 | `rotate` | Degrees clockwise about the layer's centre, any angle | `0` |
 | `opacity` | From 0 to 1 | `1` |
 | `blend` | How colours mix with the layers below | `normal` |
@@ -149,6 +156,37 @@ layers below:
 `difference`, `exclusion`, `hue`, `saturation`, `color` and `luminosity`.
 
 Colours are `#rrggbb`, `#rrggbbaa` or `transparent`.
+
+A file that says `"version": 2` at its top can also use these:
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `scale` | Two numbers, `[across, down]`, scale each side by its own amount | both sides alike |
+| `skew` | `[x, y]` in degrees, each from -89 to 89. The first leans the layer sideways, the second up or down, as CSS `skew()` does. Two angles that together flatten the layer to a line, such as `[45, 45]` or `[30, 60]`, are an error | none |
+| `flip` | `horizontal`, `vertical` or `both` mirrors the layer | none |
+| `origin` | The point the layer rotates, skews and flips about: one of the `anchor` names, or `[across, down]` as shares of its box, so `[0, 0]` is its top left corner and `[1, 1]` its bottom right. It changes nothing on a layer that does none of the three | `center` |
+| `name` | What you call the layer, up to 200 characters. The `id` stays its address | none |
+| `locked` | `true` marks a layer that should stay as it is. It draws like any layer | `false` |
+
+A layer is scaled first, from its anchor, then flipped, skewed and rotated
+about its origin. This layer is a parallelogram that leans to the right, twice
+as wide as it is tall:
+
+```json
+{
+  "id": "ribbon",
+  "name": "Sale ribbon",
+  "x": 600,
+  "y": 200,
+  "anchor": "center",
+  "scale": [2, 1],
+  "skew": [-20, 0],
+  "shape": { "rectangle": { "width": 200, "height": 200 }, "colour": "#ffcc00" }
+}
+```
+
+To swing a layer round one of its corners, as a clock hand turns, name that
+corner: `"origin": "bottom-left"` with `"rotate": 30`.
 
 ### Images
 
@@ -191,8 +229,8 @@ changes its ratio. The original file never changes.
 { "id": "tint", "blend": "color", "opacity": 0.6, "colour": "#1b3a6b" }
 ```
 
-A colour layer fills the whole canvas. To place a block of colour, use a
-rectangle.
+A colour layer fills the whole canvas, or its artboard. To place a block of
+colour, use a rectangle.
 
 ### Text
 
@@ -261,8 +299,9 @@ A group moves, scales, rotates, fades or hides its layers together:
 }
 ```
 
-Layers inside count `x` and `y` from the group's, and the group scales and
-rotates about that point.
+Layers inside count `x` and `y` from the group's, and the group scales,
+rotates, skews and flips about that point. A group has no box of its own, so
+it takes no `anchor` and no `origin`.
 
 ## Clip a photo to a shape or to text
 
@@ -286,12 +325,116 @@ The photo shows where the clip is opaque and fades where it is partly
 transparent. A clip can be a shape, text, an image with transparency or a
 group, and needs no `id`. Set its `hidden` to `true` to see the whole layer.
 
+## Keep several artboards in one file
+
+A campaign is rarely one picture: the same cover goes out square, wide and
+tall. A file that says `"version": 2` can hold them all as `pages` of
+artboards, in place of one `canvas` and its `layers`:
+
+```json
+{
+  "version": 2,
+  "fonts": ["fonts/AcmeSans-Bold.ttf"],
+  "pages": [
+    {
+      "id": "launch",
+      "name": "Launch campaign",
+      "artboards": [
+        {
+          "id": "square",
+          "name": "Square post",
+          "width": 1200,
+          "height": 1200,
+          "colour": "#101820",
+          "layers": [
+            { "id": "square-photo", "image": { "file": "road.jpg", "width": 1200, "height": 1200 } }
+          ]
+        },
+        {
+          "id": "wide",
+          "name": "Link preview",
+          "width": 1200,
+          "height": 630,
+          "colour": "#101820",
+          "layers": [
+            { "id": "wide-photo", "image": { "file": "road.jpg", "width": 1200, "height": 630 } }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- A **page** groups artboards that belong together. It has an `id`, an
+  optional `name` and its `artboards`.
+- An **artboard** is a canvas of its own: an `id`, an optional `name`, a
+  `width`, a `height`, an optional `colour` and its `layers`, bottom to top.
+  Its layers count `x` and `y` from its top left corner.
+- Every page, artboard and layer in the file has an `id` no other has, so
+  one id always means one thing. A page's and an artboard's `id` and `name`
+  are at most 200 characters each.
+- `fonts` belongs to the whole file, as before.
+
+A file has either a `canvas` with `layers` or `pages`, never both.
+
+`image compose` draws one artboard at a time: the first, or the one you name.
+
+```sh
+workbench image compose covers/launch.design.json --artboard wide --out public/covers/
+```
+
+Workbench writes `public/covers/launch-wide.png`. Saved into a folder, each
+artboard's files carry its id after the file's name, so drawing `square` into
+the same folder adds `launch-square.png` beside it. Agents pass `artboard` to
+`image_compose` the same way.
+
+The result names the artboard it drew and the page it is on. It also lists
+the file's first 16 artboards with their pages and sizes, and says how many
+the file has, so you can see what else there is to draw. The ids of any
+later ones are in the file.
+An id the file does not have is refused with the ids it does have.
+
+[On the canvas](#see-it-on-the-canvas), a file with pages shows its first
+artboard.
+
+## Work in Display P3
+
+Colours in a layered image are sRGB unless the file says otherwise. A file
+that says `"version": 2` can name a wider space:
+
+```json
+{
+  "version": 2,
+  "colour_space": "display-p3",
+  "canvas": { "width": 1200, "height": 630, "colour": "#ff3b30" },
+  "layers": []
+}
+```
+
+`colour_space` is `srgb` or `display-p3`. With `display-p3`:
+
+- every colour of a canvas, an artboard, a shape and a text, such as
+  `#ff3b30`, is a Display P3 colour, which can be more vivid than any sRGB
+  colour;
+- photos are converted to Display P3 as they are placed, whatever profile
+  they carry. A photo's own `steps` run before that, so a colour a step
+  takes, such as a `pad` colour, is a colour of the photo's profile;
+- the pictures you save keep those colours and carry the Display P3 profile,
+  as PNG, JPEG, TIFF and lossless WebP. Lossy WebP, AVIF, GIF, ICO, BMP and a
+  PNG with a palette hold no profile, so Workbench saves those in sRGB and
+  the output's notes say so. A colour outside sRGB becomes the nearest sRGB
+  colour there.
+
+The result of `image compose` names the colour space when it is not sRGB.
+
 ## Save the picture
 
 `--out` (`out` for MCP) names the file to write; without it nothing is saved
 in your project. Existing files are kept unless you add `--replace`. The
-picture is a PNG at the canvas's size; use `--outputs` for other formats and
-sizes, as with [`image edit`](agent-tools.md#inspect-and-edit-images):
+picture is a PNG at the canvas's size, or the artboard's; use `--outputs` for
+other formats and sizes, as with
+[`image edit`](agent-tools.md#inspect-and-edit-images):
 
 ```sh
 workbench image compose covers/night-drive.json \
@@ -302,10 +445,18 @@ workbench image compose covers/night-drive.json \
 In a folder, the files are named after the layered image: `night-drive.webp`
 and `night-drive@2x.webp` here. The name is the same whether the layered
 image is kept as `night-drive.json`, `night-drive.design.json`, a folder or
-an archive.
+an archive. An artboard of a file with pages adds its id:
+`launch-wide.webp`. `--name` gives the files another name in every case.
 
-The result lists the boxes of the first 16 layers. Name others with
-`--layers title,badge-text`.
+An artboard's id goes into the name as it is when it has only letters,
+digits, `-`, `_` and `.`. Any other character is written as `~` and its code
+in hexadecimal, so the artboard `wide/2:1` is saved as
+`launch-wide~2f2~3a1.webp` and two artboards never share a file. Give a
+`--name` when you want a plainer one, or when two ids differ only by capital
+letters, which macOS and Windows take for one file name.
+
+The result lists the boxes of the first 16 layers, each with its `name` when
+it has one. Name others with `--layers title,badge-text`.
 
 ## Keep it in a folder or send it as one file
 
@@ -476,20 +627,53 @@ folder.
 
 ## Limits
 
-A canvas is at most 16,384 pixels an edge and 32 megapixels; shown
-[on the canvas](#see-it-on-the-canvas), at most 8,192 an edge. A file has at
-most 200 layers, with groups and clips nested up to four deep. Its fonts are
-at most 64 MiB together, and its images follow the
-[limits for editing](agent-tools.md#inspect-and-edit-images). Pictures are
-drawn in sRGB with 8 bits per channel.
+A canvas or an artboard is at most 16,384 pixels an edge and 32 megapixels;
+shown [on the canvas](#see-it-on-the-canvas), at most 8,192 an edge. How
+much a file holds depends on its version:
+
+| | Version 1 | Version 2 |
+| --- | --- | --- |
+| Layers in the file | 200 | 10,000 |
+| Groups and clips nested | 4 deep | 16 deep |
+| Artboards | 1 | 1,000, on at most 100 pages |
+| The file's JSON | 4 MiB | 16 MiB |
+
+A file past a version 1 limit is refused with a message that names the
+version 2 limit. Its fonts are at most 64 MiB together, and its
+images follow the [limits for editing](agent-tools.md#inspect-and-edit-images).
+Pictures are drawn with 8 bits per channel, in sRGB unless the file names
+[Display P3](#work-in-display-p3).
+
+Faded, blended and clipped groups are each drawn on a surface of their own
+before they join the picture. A file that nests very many of them over the
+same large area is refused with a message that says so; nest fewer, or draw
+a smaller artboard.
 
 An archive holds at most 4,096 files, each at most 64 MiB, and 1 GiB
 together. Workbench reads ZIP archives whose files are stored or deflated,
 and says what it found for one it does not read, such as an encrypted
 archive.
 
-`"version": 1` is optional and names the file format. When you write it,
-write a whole number: `"1"`, `1.5` and `null` are errors. Workbench reads every
-version up to its own, so a layered image you write today keeps opening. A
-file with a newer version needs a newer Workbench, and a field Workbench does
-not know is an error: it never draws a file it understands only in part.
+## Format versions
+
+`version` at the top of the file names the format it is written in. It is
+optional: a file without one is version 1. When you write it, write a whole
+number: `"1"`, `1.5` and `null` are errors.
+
+| Version | What it adds |
+| --- | --- |
+| 1 | One `canvas` with its `layers`: images, colours, text, shapes, groups and clips |
+| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, and room for more layers |
+
+Write the lowest version that covers what the file uses. A version 2 field
+in a file that says version 1, or says none, is an error that names the field
+and asks for `"version": 2`; add that line and the file draws. That holds
+whatever the field is set to, `"locked": false` included, and a version 2
+field you do not need is left out, not set to `null`. Nothing else about a
+file changes when its version does: a version 1 file draws the same under
+`"version": 2`.
+
+Workbench reads every version up to its own, so a layered image you write
+today keeps opening. A file with a newer version needs a newer Workbench, and
+a field Workbench does not know is an error: it never draws a file it
+understands only in part.

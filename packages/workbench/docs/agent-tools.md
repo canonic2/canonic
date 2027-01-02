@@ -420,7 +420,11 @@ recipe can live beside its images.
 
 To build a picture from several photos, colours, text and shapes, write a
 [layered image](layered-images.md) and draw it with `image_compose` or
-`workbench image compose`. A revision changes one layer of the file.
+`workbench image compose`. A revision changes one layer of the file. A file
+that holds
+[several artboards](layered-images.md#keep-several-artboards-in-one-file) is
+drawn one artboard a call: `artboard` (`--artboard`) names it by its id, and
+without it the first is drawn.
 
 To send a layered image with every photo and font it names, pack it into one
 file with `image_pack` or `workbench image pack`; `image_unpack` writes such
