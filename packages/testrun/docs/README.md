@@ -22,6 +22,7 @@ behavior, capture evidence, and investigate app failures.
   and MCP servers, YAML workflows, browser checks, snapshots and CI suites.
 - [Test with YAML workflows](workflows.md) combines typed inputs, scripts,
   commands, accounts and interactive steps in the same suite.
+- [Save website logins](credentials.md) connects a password manager or your system's credential store.
 - [Build, install and launch an app](builds.md) explains how to run a configured build.
 - [Prepare an Expo project for device testing](projects.md) covers simulator and device preparation.
 - [Playback state, controls and volume](playback.md) covers inspecting and controlling playback.

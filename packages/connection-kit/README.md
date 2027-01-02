@@ -6,7 +6,9 @@ destination, stores the credentials and decides who may use the account.
 `canonic-connection-kit` supplies scoped HTTP and MCP requests, OAuth
 exchanges and adapters for native credential stores. Enable `providers`
 to [bind named credentials](docs/credentials.md) from password managers,
-cloud services and encrypted files and grant time-limited access.
+cloud services and encrypted files and grant time-limited access. Enable
+`setup` to [let people save website logins](docs/setup.md) from your
+command-line application.
 Use [private sign-in](docs/private-sign-in.md) to authorize one operation
 on an isolated controller. The [provider guide](docs/credentials.md#direct-readers)
 lists optional SDKs, discovery and authentication support.
@@ -46,7 +48,8 @@ fn orders() -> Result<Connections, Error> {
 
 The main library re-exports account types at the crate root and exposes
 `oauth` and `store`. The `providers` feature adds both `providers` and
-`credentials`. For a smaller dependency, choose a component directly.
+`credentials`, and `setup` adds `setup` as well. For a smaller dependency,
+choose a component directly.
 
 | Crate | Use |
 | --- | --- |
@@ -54,6 +57,7 @@ The main library re-exports account types at the crate root and exposes
 | `canonic-connection-kit-credentials` | Delegate scoped access to a credential and revoke it |
 | `canonic-connection-kit-oauth` | Discover providers and handle OAuth exchanges without native storage |
 | `canonic-connection-kit-providers` | Resolve a typed secret reference with host-approved resources |
+| `canonic-connection-kit-setup` | Add a `credential` command and use the website logins people save with it |
 | `canonic-connection-kit-store` | Use memory or native credential storage without an HTTP client |
 
 ## Guides

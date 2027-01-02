@@ -12,6 +12,8 @@ on:
       - '.github/scripts/*release_notes.py'
       - 'LICENSE'
       - 'packages/connection-kit/**'
+      - 'packages/storage-kit/**'
+      - 'packages/tui-kit/**'
   workflow_dispatch:
 
 permissions:

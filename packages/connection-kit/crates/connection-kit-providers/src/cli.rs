@@ -35,6 +35,25 @@ pub(super) fn output(
     environment: &[(&str, &str)],
     deadline: Instant,
 ) -> Result<Zeroizing<Vec<u8>>> {
+    bounded(
+        executable,
+        arguments,
+        home,
+        environment,
+        RESPONSE_LIMIT,
+        deadline,
+    )
+}
+
+/// Run a vendor tool whose reply may be larger than one item.
+pub(super) fn bounded(
+    executable: &Path,
+    arguments: &[&str],
+    home: Option<&Path>,
+    environment: &[(&str, &str)],
+    limit: usize,
+    deadline: Instant,
+) -> Result<Zeroizing<Vec<u8>>> {
     super::check_deadline(deadline)?;
     let executable = executable
         .is_absolute()
@@ -76,9 +95,7 @@ pub(super) fn output(
     let stdout = running.stdout.take().expect("vendor CLI stdout");
     let reader = thread::spawn(move || {
         let mut bytes = Zeroizing::new(Vec::new());
-        stdout
-            .take((RESPONSE_LIMIT + 1) as u64)
-            .read_to_end(&mut bytes)?;
+        stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
         Ok::<_, std::io::Error>(bytes)
     });
     while !reader.is_finished() {
@@ -88,7 +105,7 @@ pub(super) fn output(
         .join()
         .map_err(|_| unavailable())?
         .map_err(|_| unavailable())?;
-    if bytes.len() > RESPONSE_LIMIT {
+    if bytes.len() > limit {
         return Err(error(
             "secret_provider_unavailable",
             "vendor CLI output exceeded its size limit",

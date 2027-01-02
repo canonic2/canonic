@@ -20,6 +20,7 @@ on:
       - 'packages/testrun/**'
       - 'packages/agent-kit/**'
       - 'packages/connection-kit/**'
+      - 'packages/storage-kit/**'
       - 'packages/driver-kit/**'
       - 'packages/workflow-kit/**'
       - 'packages/mcp-kit/**'

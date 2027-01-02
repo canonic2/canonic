@@ -38,7 +38,7 @@ fn error(operation: &str, name: Option<&str>, cause: Error) -> StoreError {
     let entry = match name {
         None => "",
         Some(name) if is_part(name) => " for a session fragment",
-        Some(_) => " for the session header",
+        Some(_) => " for the stored entry",
     };
     let detail = |text: String| {
         format!(
@@ -61,9 +61,9 @@ fn is_part(name: &str) -> bool {
 }
 
 impl Keychain {
-    fn default_user(service: &'static str) -> Result<Chunked<Self>, StoreError> {
+    fn default_user(service: &'static str) -> Result<Self, StoreError> {
         SecKeychain::default_for_domain(SecPreferencesDomain::User)
-            .map(|chain| Chunked(Self(chain, service)))
+            .map(|chain| Self(chain, service))
             .map_err(|cause| error("default keychain lookup", None, cause))
     }
 
@@ -154,17 +154,35 @@ impl Entries for Keychain {
     }
 }
 
+impl Entries for System {
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+        Keychain::default_user(self.0)?.get(name)
+    }
+
+    fn contains(&self, name: &str) -> Result<bool, StoreError> {
+        Keychain::default_user(self.0)?.contains(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), StoreError> {
+        Keychain::default_user(self.0)?.set(name, value)
+    }
+
+    fn remove(&self, name: &str) -> Result<(), StoreError> {
+        Keychain::default_user(self.0)?.remove(name)
+    }
+}
+
 impl CredentialStore for System {
     fn read(&self, id: &str) -> Result<Option<Secret>, StoreError> {
-        Keychain::default_user(self.0)?.read(id)
+        Chunked(Keychain::default_user(self.0)?).read(id)
     }
 
     fn write(&self, id: &str, secret: &Secret) -> Result<(), StoreError> {
-        Keychain::default_user(self.0)?.write(id, secret)
+        Chunked(Keychain::default_user(self.0)?).write(id, secret)
     }
 
     fn delete(&self, id: &str) -> Result<(), StoreError> {
-        Keychain::default_user(self.0)?.delete(id)
+        Chunked(Keychain::default_user(self.0)?).delete(id)
     }
 }
 
@@ -186,10 +204,10 @@ mod tests {
             assert!(!text.contains(id), "{text}");
             text
         };
-        let header = failed("secret read", Some(part_name(id, 0).as_str()));
+        let entry = failed("secret read", Some(part_name(id, 0).as_str()));
         assert!(
-            header.contains("secret read failed for the session header"),
-            "{header}"
+            entry.contains("secret read failed for the stored entry"),
+            "{entry}"
         );
         let part = failed("item update", Some(part_name(id, 12).as_str()));
         assert!(

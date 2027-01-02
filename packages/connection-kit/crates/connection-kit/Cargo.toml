@@ -15,6 +15,7 @@ aws-api = ["providers", "canonic-connection-kit-providers/aws-api"]
 keepass-db = ["providers", "canonic-connection-kit-providers/keepass-db"]
 keeper-sdk = ["providers", "canonic-connection-kit-providers/keeper-sdk"]
 providers = ["dep:canonic-connection-kit-providers", "dep:canonic-connection-kit-credentials"]
+setup = ["providers", "dep:canonic-connection-kit-setup"]
 native = ["canonic-connection-kit-store/native", "canonic-connection-kit-providers?/native"]
 test-support = ["native", "canonic-connection-kit-store/test-support"]
 
@@ -23,6 +24,7 @@ canonic-connection-kit-accounts.workspace = true
 canonic-connection-kit-credentials = { workspace = true, optional = true }
 canonic-connection-kit-oauth.workspace = true
 canonic-connection-kit-providers = { workspace = true, optional = true }
+canonic-connection-kit-setup = { workspace = true, optional = true }
 canonic-connection-kit-store.workspace = true
 
 [dev-dependencies]

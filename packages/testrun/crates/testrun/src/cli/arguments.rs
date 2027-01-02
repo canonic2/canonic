@@ -1004,6 +1004,9 @@ pub(super) enum Command {
     /// Run Testrun's MCP server or register it with agents.
     #[command(subcommand)]
     Mcp(McpCommand),
+    /// Save website logins by name. Passwords stay in your password manager or system store.
+    #[command(subcommand)]
+    Credential(canonic_connection_kit::setup::Command),
     /// Check local development signing and choose the default XCTest signing team.
     #[command(subcommand)]
     Signing(SigningCommand),

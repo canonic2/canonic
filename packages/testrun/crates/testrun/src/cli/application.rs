@@ -145,6 +145,14 @@ pub async fn run(input: CommandLine) -> Result<()> {
             single_target(targets)?;
             super::init::run(options, machine)
         }
+        Command::Credential(command) => {
+            if !targets.is_empty() {
+                return Err(Error::invalid(
+                    "credential runs on this host and takes no --target",
+                ));
+            }
+            super::credential::run(command, machine)
+        }
         Command::Config {
             project,
             config,

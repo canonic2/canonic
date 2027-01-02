@@ -20,6 +20,7 @@ mod local;
 pub use keychain::system_password;
 mod one_password;
 mod pulumi;
+pub mod search;
 mod vault;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
