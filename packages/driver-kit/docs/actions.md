@@ -67,6 +67,53 @@ everything a person does through the viewer. In Firefox and WebKit:
   own point on it.
 - With `force`, an element that isn't on the page yet is reached at once.
 
+## Use a mouse on Android and iPad
+
+Plan an action with `pointer::Mouse`, then play the plan on the device:
+
+```rust
+use canonic_driver_kit::{mouse::Button, pointer::{Mouse, MouseAction}, ui::Point};
+
+let click = Mouse {
+    action: MouseAction::Click {
+        at: Point { x: 0.5, y: 0.4 },
+        button: Button::Right,
+        count: 1,
+        modifiers: vec![],
+    },
+    travel_from: None,
+};
+android.play(serial, &click.plan()?, None, timeout).await?;
+```
+
+Points are fractions of the display. `MouseAction` has `Move`, `Click`, `Drag` and
+`Scroll`. A click takes the left, right or middle button, one to three presses,
+and the modifiers `shift`, `control`, `alt` and `meta`. Each action is complete:
+no button stays down afterwards. Apps receive real mouse events, so hover
+effects, right-click menus and drag selection react as they do to a mouse.
+
+| Target | How to play the plan |
+| --- | --- |
+| Android | `android::Android::play`. Android may not draw its mouse cursor. |
+| iPad | `ios::Runner::play`, through the bundled XCTest runner. XCTest confirms a move or a scroll about five seconds later. |
+| iPhone | Mouse actions return `CAPABILITY_UNAVAILABLE`, because an iPhone has no mouse pointer. |
+| iOS Simulator | `simulator::input::protocol::Action::play` takes natural swipes only and refuses mouse actions. |
+
+The mouse appears at its target at once. To let it travel there as a person's
+hand would, set `travel_from` to where it was, which is `MouseAction::end` of the
+action before. A drag then bends and changes speed too, in the same
+`duration_ms`. The way there takes up to 1.2 seconds. Allow for it in the timeout,
+along with the drag and a few seconds to start the helper on the device. When an
+Android timeout ends first, the device still finishes the action.
+
+`pointer::natural_swipe` plans a finger's swipe that bends slightly and speeds
+up. It takes the same time as a plain swipe and plays on Android, on iPhone and
+iPad through the XCTest runner, and in the iOS Simulator. Other swipes stay
+straight.
+
+After `OUTCOME_UNKNOWN`, the device may have received part of the input. Look at
+the screen before you act again.
+
 ## Native requests
 
 - **Browser:** `canonic_driver_kit::browser_core::Request` models navigation,

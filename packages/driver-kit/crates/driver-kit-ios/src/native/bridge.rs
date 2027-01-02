@@ -19,14 +19,7 @@ unsafe extern "C" {
     ) -> i32;
     fn sb_simulator_peer_alive(pid: i32, seconds: u64, micros: u64) -> i32;
     fn sb_simulator_input_open(developer: *const c_char, uuid: *const c_char) -> *mut c_void;
-    fn sb_simulator_input_gesture(
-        handle: *mut c_void,
-        x: f64,
-        y: f64,
-        end_x: f64,
-        end_y: f64,
-        duration: u32,
-    ) -> i32;
+    fn sb_simulator_input_touch(handle: *mut c_void, steps: *const [f64; 3], count: usize) -> i32;
     fn sb_simulator_input_keys(
         handle: *mut c_void,
         strokes: *const crate::keyboard::Stroke,
@@ -101,18 +94,10 @@ impl Input {
         // outlive synchronous native calls. Native sends retain their completion state.
         let status = unsafe {
             match action {
-                Action::Gesture {
-                    start,
-                    end,
-                    duration,
-                } => sb_simulator_input_gesture(
-                    self.handle,
-                    start[0],
-                    start[1],
-                    end[0],
-                    end[1],
-                    *duration,
-                ),
+                Action::Gesture { .. } | Action::Path { .. } => {
+                    let steps = action.touch_steps();
+                    sb_simulator_input_touch(self.handle, steps.as_ptr(), steps.len())
+                }
                 Action::Keys { strokes } => {
                     sb_simulator_input_keys(self.handle, strokes.as_ptr(), strokes.len())
                 }

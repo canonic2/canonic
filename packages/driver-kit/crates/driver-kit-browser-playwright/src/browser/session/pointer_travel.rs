@@ -7,7 +7,7 @@ use crate::browser::{
     objects::ObjectRef,
     page::{Action, Locator},
 };
-use canonic_driver_kit_core::motion::{self, Motion, Step};
+use canonic_driver_kit_core::motion::{self, Journey, Motion};
 
 impl Host {
     /// Whether the page's context asks for natural movement. A person who controls
@@ -40,16 +40,14 @@ impl Host {
             let inputs = self.inputs.lock().expect("Browser input");
             inputs.pointers.get(&page).copied().unwrap_or_default()
         };
-        let steps = motion::natural(from, to);
+        let mut journey = Journey::new(motion::natural(from, to));
         let began = Instant::now();
-        for (index, step) in steps.iter().enumerate() {
-            tokio::time::sleep_until((began + step.after).min(deadline)).await;
-            // When late, go on from where the mouse should be by now.
-            let late = |next: &Step| began.elapsed() >= next.after;
-            if steps.get(index + 1).is_some_and(late) {
-                continue;
-            }
+        while let Some(due) = journey.due() {
+            tokio::time::sleep_until((began + due).min(deadline)).await;
             allowed()?;
+            let Some(step) = journey.next(began.elapsed()) else {
+                break;
+            };
             let movement = move_to(step.at[0], step.at[1], 1);
             self.native_input(page, &wire, &movement, deadline).await?;
             self.pointer_at(page, step.at);

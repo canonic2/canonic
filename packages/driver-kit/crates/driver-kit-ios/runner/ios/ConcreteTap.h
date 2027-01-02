@@ -7,6 +7,16 @@ FOUNDATION_EXPORT NSDictionary *_Nullable SBConcreteTap(CGPoint point, NSObject 
                                                         NSTimeInterval timeout,
                                                         BOOL (^admit)(NSError **error),
                                                         NSError **error);
+// Send one complete event path once, and wait for XCTest to confirm it.
+FOUNDATION_EXPORT NSDictionary *_Nullable SBSynthesize(id path, NSObject *application,
+                                                       NSTimeInterval timeout,
+                                                       BOOL (^admit)(NSError **error),
+                                                       NSError **error);
+// Whether instances of a private class have this method with these exact types.
+FOUNDATION_EXPORT BOOL SBHasMethod(Class type, SEL selector, const char *result,
+                                   NSArray<NSString *> *arguments);
+// A plan with its points in screen units, as one event path. Nothing is sent.
+FOUNDATION_EXPORT id _Nullable SBPointerPath(NSDictionary *plan, NSError **error);
 // One app hierarchy and a global accessibility hit test; no labels are read.
 FOUNDATION_EXPORT BOOL SBCheckTapVisibility(NSObject *application, CGRect appFrame, CGPoint point,
                                             NSError **error);

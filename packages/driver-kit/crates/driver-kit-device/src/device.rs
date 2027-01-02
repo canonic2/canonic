@@ -1,6 +1,9 @@
 //! Mobile device actions, observations, key mapping and semantic accessibility matching.
 
-use crate::ui::{Point, Query};
+use crate::{
+    pointer::Mouse,
+    ui::{Point, Query},
+};
 use canonic_driver_kit_core::element::Direction;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -34,7 +37,12 @@ pub enum Action {
         from: Point,
         to: Point,
         duration_ms: u64,
+        /// Bend and speed up as a person's finger does, in the same time. See
+        /// [`crate::pointer::natural_swipe`].
+        natural: bool,
     },
+    /// Not every device takes a mouse. An iPhone doesn't.
+    Mouse(Mouse),
     Key {
         key: String,
         modifiers: Vec<String>,
@@ -68,10 +76,14 @@ impl Action {
                 from,
                 to,
                 duration_ms,
+                ..
             } => {
                 from.validate().map_err(invalid)?;
                 to.validate().map_err(invalid)?;
                 crate::ui::validate_gesture_duration(*duration_ms).map_err(invalid)?;
+            }
+            Self::Mouse(mouse) => {
+                mouse.validate().map_err(invalid)?;
             }
             Self::Text { text, query, .. } => {
                 if text.len() > 65_536 || text.contains('\0') {

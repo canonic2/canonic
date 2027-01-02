@@ -12,7 +12,7 @@ use crate::{
 };
 use canonic_driver_kit_core::{
     error::{Error, Result},
-    motion,
+    motion::{self, Step},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,7 +22,8 @@ use std::{
     time::Duration,
 };
 
-pub use input::{Button, Input};
+pub use canonic_driver_kit_core::mouse::Button;
+pub use input::Input;
 pub use pointer::{Cursor, Motion, Pointer};
 pub use stream::{Packet, SoundSource, Stream};
 
@@ -272,11 +273,7 @@ impl Controller {
         // Isolated input has no position before its first action.
         let from: Vec<[f64; 2]> = self.call(&json!({"op":"locate"}), false)?;
         let steps = from.first().map(|from| motion::natural(*from, to));
-        Ok(steps
-            .iter()
-            .flatten()
-            .map(|step| [step.after.as_secs_f64(), step.at[0], step.at[1]])
-            .collect())
+        Ok(steps.iter().flatten().map(Step::timed).collect())
     }
 
     /// Capture one surface as PNG. With application scope, a display shows

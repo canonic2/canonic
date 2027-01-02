@@ -3,24 +3,15 @@ use super::SurfaceId;
 use canonic_driver_kit_core::{
     error::{Error, Result},
     keyboard::{self, Stroke},
+    mouse::{Button, SCROLL_MAX},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-const SCROLL_MAX: u32 = 10_000;
 const DRAG_MAX_MS: u64 = 10_000;
 /// Typing takes time. Callers split longer text so each request fits its deadline.
 const TEXT_MAX: usize = 8192;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Button {
-    #[default]
-    Left,
-    Right,
-    Middle,
-}
 
 /// One complete action. Points are fractions of the surface, from its top left.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
