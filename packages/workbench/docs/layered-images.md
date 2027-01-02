@@ -347,6 +347,7 @@ A file that says `"version": 2` at its top can also use these:
 | `flip` | `horizontal`, `vertical` or `both` mirrors the layer | none |
 | `origin` | The point the layer rotates, skews and flips about: one of the `anchor` names, or `[across, down]` as shares of its box, so `[0, 0]` is its top left corner and `[1, 1]` its bottom right. It changes nothing on a layer that does none of the three | `center` |
 | `name` | What you call the layer, up to 200 characters. The `id` stays its address | none |
+| `shadow`, `inner_shadow`, `blur` | [Shadows under and inside the layer, and a blur](#add-shadows-and-blur) | none |
 | `locked` | `true` marks a layer that should stay as it is. It draws like any layer, and [`image layer edit`](#locked-layers) refuses to change it until it is unlocked | `false` |
 | `export` | The files [`image export`](#export-the-files-a-layered-image-ships) writes of this layer alone. It changes nothing about how the layer draws | none |
 
@@ -826,6 +827,112 @@ Only a clip takes `mask` and `inverted`. To change them later, use
 [`set`](#the-operations) on the layer with `clip` among the properties:
 `{"clip": {"inverted": true}}`.
 
+## Add shadows and blur
+
+A layer can cast shadows, take shadows inside its edge and be blurred. The
+three fields need `"version": 2` at the top of the file:
+
+| Field | Meaning |
+| --- | --- |
+| `shadow` | A shadow under the layer, in the shape of what the layer draws. One shadow, or a list of up to 8, bottom to top |
+| `inner_shadow` | A shadow on the layer, from its edges in. One shadow, or a list of up to 8, bottom to top |
+| `blur` | `{ "radius": 6 }` softens the layer and its shadows. The radius is from 0 to 500 and counts as in CSS `blur()` |
+
+```json
+{
+  "version": 2,
+  "canvas": { "width": 1200, "height": 630, "colour": "#f4f1ea" },
+  "layers": [
+    { "id": "card", "x": 340, "y": 175,
+      "shadow": [
+        { "y": 24, "blur": 48, "spread": -8, "colour": "#10182040" },
+        { "y": 2, "blur": 4, "colour": "#10182030" }
+      ],
+      "shape": { "rectangle": { "width": 520, "height": 280, "radius": 24 }, "colour": "#ffffff" } },
+    { "id": "well", "x": 380, "y": 215,
+      "inner_shadow": { "y": 3, "blur": 8, "colour": "#10182050" },
+      "shape": { "rectangle": { "width": 440, "height": 72, "radius": 12 }, "colour": "#ebe7dd" } },
+    { "id": "glow", "x": 1040, "y": 120, "anchor": "center", "blur": { "radius": 40 },
+      "shape": { "ellipse": { "width": 240, "height": 240 }, "colour": "#ffcc00" } }
+  ]
+}
+```
+
+The card floats: a wide soft shadow lies below it and a tight one along its
+edge. The well looks pressed into the card, since its shadow lies inside its
+top edge. The glow is a yellow disc blurred into a soft spot.
+
+### What a shadow says
+
+Every field of a shadow is optional, so `"shadow": {}` is a shadow:
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `x`, `y` | How far right and down the shadow lies from what casts it | `0` |
+| `blur` | How wide the shadow's soft edge is, from 0 to 1,000, as in CSS `box-shadow` | `0`, a hard edge |
+| `spread` | Grows the shadow by that much on every side before it is softened. Below zero shrinks it | `0` |
+| `colour` | The shadow's colour | `#00000040`, black at a quarter |
+
+A shadow under a layer is cast by everything the layer draws: text casts
+its letters, a photo with a [cut-out subject](agent-tools.md#cut-out-a-subject)
+casts the subject, and a group casts one shadow of all its layers together.
+A shadow inside a layer is cast by what the layer leaves clear, so it
+darkens the layer from its edges in. A layer that is partly clear all over,
+such as a fill of `#ffffff80`, takes some of the shadow all over. To keep the
+shadow at the edges of a see-through layer, give the layer a solid colour and
+fade it with `opacity`.
+
+### How shadows and blur follow a layer
+
+- **They are in the layer's own units.** A shadow and a blur scale, turn,
+  lean and flip with the layer and with the groups it is in. A layer at
+  `"scale": 2` casts its shadow twice as far and twice as soft. A layer with
+  `"rotate": 90` casts a shadow with `"y": 24` to its left. To turn a layer
+  and still have its shadow fall straight down, put the layer in a group and
+  give the shadow to the group. A shadow's softness and its `spread` are the
+  same in every direction, so a layer stretched more one way than the other
+  has them in between the two.
+- **The layer is drawn first, then its shadows, then the blur, then its
+  clip.** A blur softens the shadows with the layer. A `clip` cuts the
+  shadow along with the layer; for a shadow in the shape of a clipped layer,
+  put the layer in a group and give the shadow to the group. `opacity` and
+  `blend` apply to the layer and its shadows as one.
+- **A shadow shows through a layer that is partly clear**, as it does under
+  CSS `drop-shadow()`.
+- **A clip with a `blur` has a soft edge.** That is how you feather a
+  layer's edges:
+  `"clip": { "blur": { "radius": 12 }, "shape": { "ellipse": { "width": 400, "height": 400 } } }`.
+- **A layer's `blur` is not the image's `blur` step.** The
+  [step](agent-tools.md#blur-sharpen-and-add-grain) softens a photo inside
+  its box and leaves the box's edge sharp. The layer's softens all the layer
+  draws, its edge included, at the size it has on the artboard.
+- **What lies off the artboard still casts its shadow onto it.**
+- **A colour layer takes none of the three.** It fills the whole artboard
+  and has no edge; use a rectangle of the artboard's size.
+- **`spread` keeps corners as they are.** It moves every edge out by the
+  same amount without rounding corners further, so a square grown by its
+  spread stays a square. Under a layer that is turned, the edges of its box
+  move by the same amount and the shadow's corners are cut a little, which
+  shows on a hard shadow with a large spread. A circle in a turned layer
+  grows by a little less than `spread`.
+
+A layer's box stays the same with a shadow or a blur:
+[`image layer list` and `show`](#find-and-look-at-layers) report the box
+without them, and `--at` finds a layer by that box, not in its shadow. A
+layer [drawn alone](#draw-one-layer-or-one-part-larger) or
+[exported](#what-each-file-shows) has its shadows and its blur in the
+picture.
+
+### Change a shadow with an edit
+
+[`set`](#the-operations) changes fields by name and replaces a list whole:
+
+- A single shadow written as an object takes one field at a time:
+  `{"set": {"layer": "card", "properties": {"shadow": {"blur": 32}}}}` keeps
+  its offset and colour.
+- To change one of several shadows, give the whole list again.
+- `{"shadow": null}` takes the shadows away, and `{"blur": null}` the blur.
+
 ## Keep several artboards in one file
 
 A campaign is rarely one picture: the same cover goes out square, wide and
@@ -1049,8 +1156,12 @@ Windows. The format gives the extension.
   wherever it sits on its artboard. A `stroke` counts for what lies outside
   the shape: the same logo with a line 4 wide around it gives a 36 × 36
   file, since half of a centred line is outside, a 40 × 40 file when the
-  line is `outside`, and a 32 × 32 file when it is `inside`. The layer
-  keeps its own clip, opacity and transforms and those of its groups. A
+  line is `outside`, and a 32 × 32 file when it is `inside`. A
+  [shadow or a blur](#add-shadows-and-blur) counts too: the file is as
+  large as the layer with its shadows, as far as their soft edges can
+  reach, so it can have a clear margin. The layer
+  keeps its own clip, opacity, transforms, shadows and blur and those of
+  its groups. A
   clip cuts the file to its own edges too, with two exceptions: under an
   [`inverted`](#fade-a-layer-or-cut-a-hole-in-it) clip the file keeps the
   layer's whole box, and under a `luminance` clip it keeps the clip's box,
@@ -1253,7 +1364,9 @@ finds the layers that leave a property out. A default is not filled in:
 clip's outline included. It lists a layer wherever its box is, even at a spot
 the layer leaves clear, such as outside a circle's edge or inside the hole
 an [`inverted`](#fade-a-layer-or-cut-a-hole-in-it) clip cuts, which does
-not narrow its layer's box. A group is listed
+not narrow its layer's box. A [shadow](#add-shadows-and-blur) is not part
+of a layer's box, so a spot in a shadow past the box lists no layer. A
+group is listed
 anywhere in the box around the layers it shows, between them too, after
 those layers. Clips are not listed: a clip shapes another layer and shows
 nothing itself.
@@ -1318,9 +1431,12 @@ workbench image compose covers/night-drive.json --layer title --scale 2 --out re
 
 - `--layer` draws one layer alone, over nothing, where it lies on the
   artboard. A group is drawn with its layers, and a hidden layer is shown.
-  The layer keeps its own clip and opacity and those of the groups it is in.
+  The layer keeps its own clip, opacity, shadows and blur and those of the
+  groups it is in.
   The picture is the part of the artboard the layer covers, to the edge of
-  its shapes and of any line around them, within its clip. Under an
+  its shapes and of any line around them and as far as its
+  [shadows and blur](#add-shadows-and-blur) can reach, within its clip.
+  Under an
   [`inverted`](#fade-a-layer-or-cut-a-hole-in-it) clip that is the layer's
   whole box. A layer that
   covers nothing there, such as an empty group or a layer that lies wholly
@@ -2195,10 +2311,18 @@ A shape or a text takes up to 16 [fills and 16 strokes](#fills-and-strokes),
 a gradient up to 256 stops and a dash up to 32 lengths. A
 [polygon or a star](#polygons-and-stars) has up to 100 sides or points.
 
-Faded, blended and clipped groups are each drawn on a surface of their own
-before they join the picture. A file that nests very many of them over the
-same large area is refused with a message that says so; nest fewer, or draw
-a smaller artboard.
+A layer takes up to 8 [shadows and 8 inner shadows](#add-shadows-and-blur).
+Each shadow draws its layer once more, and a group's shadow draws every
+layer in the group once more. A file whose shadows, nested in each other,
+would draw one layer more than 1,000 times is refused with a message that
+names the layer; use fewer shadows, or fewer groups with shadows inside each
+other. A shadow or a blur that a layer's `scale`, or its groups', carries
+further than about a million pixels is refused as well.
+
+Faded, blended, clipped, shadowed and blurred layers are each drawn on a
+surface of their own before they join the picture. A file that nests very
+many of them over the same large area is refused with a message that says
+so; nest fewer, or draw a smaller artboard.
 
 One edit, of [layers](#change-layers) or of
 [artboards and pages](#change-artboards-and-pages), takes up to 100
@@ -2226,7 +2350,7 @@ number: `"1"`, `1.5` and `null` are errors.
 | Version | What it adds |
 | --- | --- |
 | 1 | One `canvas` with its `layers`: images, colours, text, shapes, groups and clips |
-| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, [`fill`, several strokes](#fills-and-strokes) and a stroke's gradient, `opacity`, `align`, `cap`, `join`, `miter_limit`, `dash` and `dash_offset`, a shape's [`line`](#lines), [`polygon` and `star`](#polygons-and-stars), an ellipse's [`start`, `sweep` and `inner`](#slices-and-rings), a rectangle's [radius for each corner](#round-each-corner), a clip's [`mask` and `inverted`](#fade-a-layer-or-cut-a-hole-in-it), and room for more layers |
+| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, [`fill`, several strokes](#fills-and-strokes) and a stroke's gradient, `opacity`, `align`, `cap`, `join`, `miter_limit`, `dash` and `dash_offset`, a shape's [`line`](#lines), [`polygon` and `star`](#polygons-and-stars), an ellipse's [`start`, `sweep` and `inner`](#slices-and-rings), a rectangle's [radius for each corner](#round-each-corner), a clip's [`mask` and `inverted`](#fade-a-layer-or-cut-a-hole-in-it), a layer's [`shadow`, `inner_shadow` and `blur`](#add-shadows-and-blur), and room for more layers |
 
 Write the lowest version that covers what the file uses. A version 2 field
 in a file that says version 1, or says none, is an error that names the field
