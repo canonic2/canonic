@@ -33,7 +33,7 @@ fn structured_arguments_are_surface_specific_and_literal() {
 #[cfg(feature = "drivers")]
 #[test]
 fn terminal_preflight_matches_the_wire_operations() {
-    use canonic_workflow_kit::Driver;
+    use canonic_workflow_kit_engine::Driver;
     use canonic_workflow_kit_runner::drivers::{supports, terminal_command};
     use serde_json::json;
     for &op in canonic_workflow_kit_runner::drivers::TERMINAL_OPERATIONS {
@@ -62,7 +62,7 @@ fn terminal_arguments_obey_size_and_host_naming_limits() {
 #[cfg(feature = "connections")]
 #[test]
 fn remote_exchanges_keep_structured_outputs_and_hide_diagnostics() {
-    use canonic_workflow_kit::{Completion, FailureKind};
+    use canonic_workflow_kit_engine::{Completion, FailureKind};
     use canonic_workflow_kit_runner::connections::exchange;
     use serde_json::json;
     let result = exchange(
@@ -79,7 +79,7 @@ fn remote_exchanges_keep_structured_outputs_and_hide_diagnostics() {
 #[tokio::test]
 async fn expired_and_unbound_requests_do_not_contact_a_service() {
     use canonic_connection_kit::{Connections, store::Memory};
-    use canonic_workflow_kit::{Completion, FailureKind};
+    use canonic_workflow_kit_engine::{Completion, FailureKind};
     use canonic_workflow_kit_runner::connections::{http, mcp};
     use std::{sync::Arc, time::Duration};
     use tokio::time::Instant;
@@ -123,7 +123,7 @@ async fn cancellation_during_authorization_prevents_a_post() {
         Access, Account, Authentication, Connections, Method,
         store::{CredentialStore, Secret, StoreError},
     };
-    use canonic_workflow_kit::{Completion, FailureKind};
+    use canonic_workflow_kit_engine::{Completion, FailureKind};
     use canonic_workflow_kit_runner::connections::http;
     use std::{net::TcpListener, sync::Arc, time::Duration};
     use tokio::{sync::watch, time::Instant};
@@ -179,7 +179,7 @@ async fn cancellation_during_authorization_prevents_a_post() {
 #[tokio::test]
 async fn restricted_agent_receives_only_the_prompt_and_uses_a_fresh_session() {
     use canonic_agent_kit_sessions::{ClaudeCode, Connection};
-    use canonic_workflow_kit::{Completion, FailureKind};
+    use canonic_workflow_kit_engine::{Completion, FailureKind};
     use canonic_workflow_kit_runner::agents::Question;
     use std::{fs, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
     use tokio::{sync::watch, time::Instant};
@@ -210,12 +210,12 @@ cat >/dev/null
     let cli = ClaudeCode::new(Connection::Bedrock, &binary).expect("test binding");
     let (stop, cancelled) = watch::channel(false);
     let cli = Arc::new(cli);
-    let agent = canonic_workflow_kit::agent::parse_agent("Only answer").expect("agent");
+    let agent = canonic_workflow_kit_engine::agent::parse_agent("Only answer").expect("agent");
     let question = || {
         Question::new(
             cli.clone(),
             None,
-            canonic_workflow_kit::agent::Exchange::new(
+            canonic_workflow_kit_engine::agent::Exchange::new(
                 &agent,
                 "A question",
                 &serde_json::json!({}),

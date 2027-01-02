@@ -1,4 +1,4 @@
-use canonic_workflow_kit::{Action, Completion, Dispatch, FailureKind, Map, Workflow};
+use canonic_workflow_kit_engine::{Action, Completion, Dispatch, FailureKind, Map, Workflow};
 use canonic_workflow_kit_runner::{Error, Host, Outcome, Runner, Work};
 use serde_json::json;
 use std::time::Duration;

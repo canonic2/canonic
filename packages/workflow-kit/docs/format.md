@@ -281,7 +281,7 @@ go up to 9007199254740991.
 
 ## Validation
 
-The [schema](../crates/workflow-kit/src/workflow.schema.json) describes the document shape.
+The [schema](../crates/workflow-kit-engine/src/workflow.schema.json) describes the document shape.
 Run the [compiler](host.md) as well to check scopes, permissions, resource
 names, path traversal and call cycles. Keep the file within 1 MiB. Use a
 single document without duplicate keys, anchors or aliases. Each block

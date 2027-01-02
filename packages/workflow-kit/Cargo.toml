@@ -2,6 +2,7 @@
 members = [
     "crates/workflow-kit",
     "crates/workflow-kit-core",
+    "crates/workflow-kit-engine",
     "crates/workflow-kit-runner",
     "crates/workflow-kit-scripts",
 ]
@@ -16,12 +17,13 @@ license-file = "LICENSE"
 repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
-canonic-workflow-kit = { path = "crates/workflow-kit", version = "=0.1.0" }
 canonic-agent-kit-sessions = { path = "../agent-kit/crates/agent-kit-sessions", version = "0.20.0" }
 canonic-connection-kit = { path = "../connection-kit/crates/connection-kit", version = "0.1.0", default-features = false }
 canonic-driver-kit-program = { path = "../driver-kit/crates/driver-kit-program", version = "0.4.0" }
 canonic-driver-kit-selectors = { path = "../driver-kit/crates/driver-kit-selectors", version = "0.4.0" }
 canonic-workflow-kit-core = { path = "crates/workflow-kit-core", version = "=0.1.0" }
+canonic-workflow-kit-engine = { path = "crates/workflow-kit-engine", version = "=0.1.0" }
+canonic-workflow-kit-runner = { path = "crates/workflow-kit-runner", version = "=0.1.0" }
 canonic-workflow-kit-scripts = { path = "crates/workflow-kit-scripts", version = "=0.1.0" }
 
 futures-util = "0.3"

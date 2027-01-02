@@ -4,11 +4,11 @@ pub(super) mod files;
 
 use super::{Failure, Kind, Launch, Review, Runner};
 use crate::goal::workflow::Prepared;
-use canonic_workflow_kit::{Action, Completion, Dispatch};
-use canonic_workflow_kit_runner::{
+use canonic_workflow_kit::runner::{
     Error, Host, Outcome, Work, connections,
     programs::{Program, Report},
 };
+use canonic_workflow_kit::{Action, Completion, Dispatch};
 use serde_json::{Value, json};
 use std::io::Write;
 use tokio::{sync::watch, time::Instant};
@@ -24,7 +24,7 @@ pub(in crate::goal) fn engine(
     ))
 }
 
-pub(super) type Programs = canonic_workflow_kit_runner::Runner<Job>;
+pub(super) type Programs = canonic_workflow_kit::runner::Runner<Job>;
 
 pub(super) enum Job {
     Program(Box<crate::error::Result<Report>>),

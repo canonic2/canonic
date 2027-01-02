@@ -32,12 +32,15 @@ canonic-workflow-kit = "0.1.0"
 
 ## Choose a component
 
-The main library includes core types and script preparation. Add the
-[async runner](docs/runner.md) to share execution across hosts.
+The main library re-exports the engine and core types at the crate root
+and script preparation under `script`. Enable the `runner` feature to use
+the [async runner](docs/runner.md) under `runner`. You can also depend on
+an individual component.
 
 | Crate | Use |
 | --- | --- |
 | `canonic-workflow-kit-core` | Action, agent, capability, language and source types and JSON data limits |
+| `canonic-workflow-kit-engine` | Parse, validate and run workflows on host time without Tokio or script wrappers |
 | `canonic-workflow-kit-scripts` | Prepare Node, Python and shell scripts and decode results without a YAML parser |
 | `canonic-workflow-kit-runner` | Run an admitted workflow with Tokio and optional Agent Kit, Connection Kit and Driver Kit adapters |
 
@@ -45,7 +48,7 @@ The main library includes core types and script preparation. Add the
 
 - [Write a workflow](docs/format.md) covers inputs, variables, calls, loops and effects.
 - [Embed the engine](docs/host.md) covers permissions, deadlines and results.
-- [Use the editor schema](crates/workflow-kit/src/workflow.schema.json) for completion and shape checks.
+- [Use the editor schema](crates/workflow-kit-engine/src/workflow.schema.json) for completion and shape checks.
 - [Packing list](crates/workflow-kit/examples/portable.yml) and [its host](crates/workflow-kit/examples/host.rs) show
   Python passing a typed result to Node.
 - [Categorize spending](crates/workflow-kit/examples/spending.yml) asks an agent for

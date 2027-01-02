@@ -53,6 +53,7 @@ const FIRST_PARTY: &[&str] = &[
     "canonic-supervisor-kit",
     "canonic-workflow-kit",
     "canonic-workflow-kit-core",
+    "canonic-workflow-kit-engine",
     "canonic-workflow-kit-runner",
     "canonic-workflow-kit-scripts",
     "canonic-testrun",

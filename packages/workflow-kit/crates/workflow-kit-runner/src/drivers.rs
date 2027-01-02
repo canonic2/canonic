@@ -1,6 +1,6 @@
 //! Structured goal/workflow action decoding for browser and device steps.
 use canonic_driver_kit_selectors::element::{Direction, Selector, State};
-use canonic_workflow_kit::Driver;
+use canonic_workflow_kit_engine::Driver;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

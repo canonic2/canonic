@@ -4,7 +4,7 @@ use canonic_driver_kit_program::{
     error,
     isolation::{Applied, Findings, Prepared, Violation},
 };
-use canonic_workflow_kit::{
+use canonic_workflow_kit_engine::{
     Action, Capability, Completion, Dispatch, Language, Map, Source, Workflow,
 };
 use canonic_workflow_kit_runner::{

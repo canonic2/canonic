@@ -1,8 +1,8 @@
 # Run a workflow with Tokio
 
-Use `canonic-workflow-kit-runner` when your application can supply the
-resources for a run but wants to share the execution loop. The
-[engine](host.md) also works on its own, without Tokio or platform drivers.
+Enable the `runner` feature of `canonic-workflow-kit` for a Tokio execution
+loop, or use `canonic-workflow-kit-runner` directly. The [engine](host.md)
+also works on its own, without Tokio or platform drivers.
 
 ## Admit the workflow
 
@@ -17,13 +17,13 @@ Implement `Host` for a single execution. The caller retains the host and
 the runner until all resources have settled.
 
 ```rust
-use canonic_workflow_kit::{Map, Workflow, Capability};
-use canonic_workflow_kit_runner::{Host, Outcome, Runner};
+use canonic_workflow_kit::{Capability, Map, Value, Workflow};
+use canonic_workflow_kit::runner::{Host, Outcome, Runner};
 use std::collections::BTreeSet;
 
 async fn execute<H: Host>(
     plan: &Workflow,
-    inputs: Map<String, serde_json::Value>,
+    inputs: Map<String, Value>,
     grants: &BTreeSet<Capability>,
     host: &mut H,
 ) -> Result<Outcome, Box<dyn std::error::Error>>
@@ -56,7 +56,8 @@ where
 
 ## Choose adapters
 
-The runner enables no adapters by default. Select Cargo features as needed.
+The runner enables no adapters by default. Each feature below works on
+either crate. On `canonic-workflow-kit` it also enables `runner`.
 
 | Feature | What it handles | What your host supplies |
 | --- | --- | --- |

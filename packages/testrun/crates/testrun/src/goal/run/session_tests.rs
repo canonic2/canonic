@@ -8,7 +8,7 @@ use canonic_driver_kit::{
     device,
     error::{Error, Result},
 };
-use canonic_workflow_kit_runner::drivers::{Command, Surface};
+use canonic_workflow_kit::runner::drivers::{Command, Surface};
 use serde_json::{Value, json};
 use std::{
     future::ready,
