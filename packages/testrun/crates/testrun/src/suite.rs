@@ -148,13 +148,13 @@ fn find(project: &CliProject, request: &Request) -> Result<Vec<PathBuf>> {
 /// likely a typo that would leave a default in place. A goal that cannot say
 /// what it declares may declare it: the suite runs and that goal fails with
 /// the real problem.
-fn require_declared(goals: &[PathBuf], args: &BTreeMap<String, String>) -> Result<()> {
+fn require_declared(root: &Path, goals: &[PathBuf], args: &BTreeMap<String, String>) -> Result<()> {
     if args.is_empty() {
         return Ok(());
     }
     let mut declared = BTreeSet::new();
     for path in goals {
-        match crate::goal::declared_arguments(path) {
+        match crate::goal::declared_arguments(root, path) {
             Some(names) => declared.extend(names),
             None => return Ok(()),
         }
@@ -178,7 +178,7 @@ fn narrow(project: &CliProject, request: &Request, mut goals: Vec<PathBuf>) -> V
     if !request.tags.is_empty() {
         goals.retain(|path| {
             // A goal whose tags cannot be read runs, and fails saying why.
-            crate::goal::tags(path)
+            crate::goal::tags(&project.root, path)
                 .is_none_or(|tags| tags.iter().any(|tag| request.tags.contains(tag)))
         });
     }
@@ -284,7 +284,7 @@ pub(crate) async fn run(request: Request) -> Result<Value> {
         ));
     }
     let goals = find(&project, &request)?;
-    require_declared(&goals, &request.args)?;
+    require_declared(&project.root, &goals, &request.args)?;
     let goals = narrow(&project, &request, goals);
     let known = baseline(&project)?;
     let suite = project.config.suite.clone();
@@ -326,7 +326,7 @@ pub(crate) async fn run(request: Request) -> Result<Value> {
         });
         indexes.insert(task.id(), index);
     }
-    let mut results = gather(tasks, &indexes, &goals).await;
+    let mut results = gather(&project.root, tasks, &indexes, &goals).await;
     // The pool's last holder: shared services stop once every goal ended.
     drop(options);
     results.sort_by_key(|(index, ..)| *index);
@@ -369,6 +369,7 @@ type Joined = (usize, GoalResult, bool);
 /// a failed goal: dropping it would shrink the report, and a suite missing
 /// a failed goal could report `passed`.
 async fn gather(
+    root: &Path,
     mut tasks: tokio::task::JoinSet<Joined>,
     indexes: &HashMap<tokio::task::Id, usize>,
     goals: &[PathBuf],
@@ -392,7 +393,7 @@ async fn gather(
                 } else {
                     "The goal was cancelled before it finished".to_owned()
                 };
-                results.push((index, stopped(&goals[index], reason), false));
+                results.push((index, stopped(root, &goals[index], reason), false));
             }
         }
     }
@@ -400,13 +401,13 @@ async fn gather(
 }
 
 /// The result of a goal whose run ended without producing one.
-fn stopped(path: &Path, message: String) -> GoalResult {
+fn stopped(root: &Path, path: &Path, message: String) -> GoalResult {
     let failure = crate::goal::run::Failure {
         message,
         ..Default::default()
     };
     let mut result = GoalResult::new(path, Status::Failed, Some(failure));
-    result.tags = crate::goal::tags(path).unwrap_or_default();
+    result.tags = crate::goal::tags(root, path).unwrap_or_default();
     result
 }
 
@@ -911,12 +912,14 @@ steps:
         let ok = goals[0].clone();
         indexes.insert(
             tasks
-                .spawn(async move { (0, stopped(&ok, "placeholder".into()), false) })
+                .spawn(
+                    async move { (0, stopped(Path::new("."), &ok, "placeholder".into()), false) },
+                )
                 .id(),
             0,
         );
         indexes.insert(tasks.spawn(async { panic!("acme invariant") }).id(), 1);
-        let mut results = gather(tasks, &indexes, &goals).await;
+        let mut results = gather(Path::new("."), tasks, &indexes, &goals).await;
         results.sort_by_key(|(index, ..)| *index);
         assert_eq!(results.len(), 2, "every goal is reported");
         let (index, result, _) = &results[1];

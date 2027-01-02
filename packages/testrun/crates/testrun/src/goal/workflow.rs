@@ -74,6 +74,17 @@ impl Prepared {
                 message: message.into(),
             };
             match target {
+                Target::Api {
+                    protocol,
+                    connection,
+                    operation,
+                } => {
+                    if !self.connections.allows_api(connection, protocol, operation) {
+                        return Err(fail(
+                            "The test connection does not allow this API operation",
+                        ));
+                    }
+                }
                 Target::Http { connection, method } => {
                     let method = canonic_workflow_kit::runner::connections::method(method)
                         .ok_or_else(|| fail("Unsupported HTTP method"))?;
@@ -117,20 +128,17 @@ impl Prepared {
 }
 
 fn project_file(root: &Path, relative: &str) -> Option<String> {
-    use std::io::Read;
-    const LIMIT: u64 = 1024 * 1024;
     let root = root.canonicalize().ok()?;
     let path = root.join(relative).canonicalize().ok()?;
-    if !path.starts_with(root) || !path.is_file() {
-        return None;
-    }
-    let mut source = String::new();
-    std::fs::File::open(path)
+    let relative = path
+        .strip_prefix(&root)
         .ok()?
-        .take(LIMIT + 1)
-        .read_to_string(&mut source)
-        .ok()?;
-    (source.len() <= LIMIT as usize).then_some(source)
+        .to_str()?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let mut limit = 1024 * 1024;
+    let data =
+        canonic_workflow_kit::runner::artifacts::capture(&root, &relative, &mut limit).ok()?;
+    String::from_utf8(data).ok()
 }
 
 fn declaration(message: impl Into<String>) -> SyntaxError {
@@ -203,8 +211,15 @@ fn bindings(
     Ok((connections, tokens, pending))
 }
 
+pub(super) fn parse(root: &Path, source: &str) -> Result<Workflow, SyntaxError> {
+    Workflow::parse_with(source, |path| {
+        project_file(root, path)
+            .ok_or_else(|| "Expected an imported definition inside the project".into())
+    })
+}
+
 pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Prepared, SyntaxError> {
-    let plan = Workflow::parse(&source)?;
+    let plan = parse(root, &source)?;
     let arguments = plan
         .inputs()
         .keys()

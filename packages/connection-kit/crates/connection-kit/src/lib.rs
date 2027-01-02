@@ -5,7 +5,8 @@
 //! the trusted transport receives the credential.
 
 pub use canonic_connection_kit_accounts::{
-    Access, Account, Authentication, Connections, Error, Grant, Method, Operation, Response,
+    Access, Account, Api, ApiRequest, Authentication, Connections, Error, Grant, Method, Operation,
+    Response,
 };
 #[cfg(feature = "providers")]
 pub use canonic_connection_kit_credentials as credentials;

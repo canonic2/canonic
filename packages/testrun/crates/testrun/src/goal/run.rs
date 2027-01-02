@@ -274,7 +274,7 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
         Ok(goal) => goal,
         Err(error) => {
             let mut result = GoalResult::new(path, Status::Failed, Some(*error));
-            result.tags = super::tags(path).unwrap_or_default();
+            result.tags = super::tags(&project.root, path).unwrap_or_default();
             return result;
         }
     };

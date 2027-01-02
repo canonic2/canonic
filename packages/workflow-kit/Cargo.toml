@@ -17,6 +17,9 @@ license-file = "LICENSE"
 repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
+canonic-agent-kit-files = { path = "../agent-kit/crates/agent-kit-files", version = "0.21.0" }
+canonic-agent-kit-dispatch = { path = "../agent-kit/crates/agent-kit-dispatch", version = "0.21.0" }
+canonic-driver-kit-desktop = { path = "../driver-kit/crates/driver-kit-desktop", version = "0.4.0" }
 canonic-agent-kit-sessions = { path = "../agent-kit/crates/agent-kit-sessions", version = "0.21.0" }
 canonic-connection-kit = { path = "../connection-kit/crates/connection-kit", version = "0.3.0", default-features = false }
 canonic-driver-kit-program = { path = "../driver-kit/crates/driver-kit-program", version = "0.4.0" }

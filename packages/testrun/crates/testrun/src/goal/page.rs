@@ -3,126 +3,12 @@
 
 use crate::browser::contract::Engine;
 use crate::browser::keyboard;
-use canonic_driver_kit::element::Element;
 
 pub(super) const NARROW: &str = "Narrow the selector with `within` or `nth`";
-/// The name of a page opened without `name`.
-const DEFAULT_NAME: &str = "browser";
-/// The name of an app opened without `name`.
-const DEFAULT_DEVICE_NAME: &str = "app";
-/// Target ID prefixes of phones, tablets, simulators and emulators.
-pub(crate) const DEVICE_PREFIXES: &[&str] = &["simulator:", "device:", "android:"];
-/// The screenshot a failing step leaves.
-pub(crate) const FAILURE_SCREENSHOT: &str = "failure";
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum PageStep {
-    Close,
-    Press(Vec<String>),
-    Click(Element),
-    Read(Element),
-    Url,
-    Open {
-        opened: Opened,
-        name: String,
-    },
-    /// Makes a page or app the one later steps act on.
-    On(String),
-    Goto(String),
-    Reload,
-    /// Quits the app and starts it again.
-    Relaunch,
-    /// Moves a finger across a phone's screen.
-    Swipe(Direction),
-    /// Swipes a phone's screen until one match is shown.
-    ScrollTo {
-        direction: Direction,
-        element: Element,
-    },
-    Fill {
-        element: Element,
-        value: String,
-    },
-    Expect {
-        element: Element,
-        state: State,
-    },
-    ExpectUrl {
-        url: String,
-    },
-    Screenshot(String),
-    /// Follows the page the current page opened.
-    Popup {
-        name: String,
-    },
-    /// Answers the current page's JavaScript dialog.
-    Dialog {
-        message: Option<String>,
-        accept: bool,
-        prompt: Option<String>,
-    },
-    /// Attaches files from the working directory to a file input.
-    Upload {
-        element: Element,
-        paths: Vec<String>,
-    },
-    /// Clicks an element and keeps the file it downloads.
-    Download {
-        element: Element,
-        path: String,
-    },
-}
-
-/// What `open` starts.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Opened {
-    Browser {
-        engine: Engine,
-        url: String,
-    },
-    /// An app on a phone, tablet, simulator or emulator, by its target ID.
-    Device {
-        target: String,
-        app: String,
-        /// An app file installed first, with no saved data.
-        install: Option<String>,
-    },
-}
-
 pub(crate) use canonic_driver_kit::element::{Direction, State};
-
-pub(super) fn open(opened: Opened, name: Option<&str>) -> Result<PageStep, String> {
-    let fallback = if matches!(opened, Opened::Device { .. }) {
-        DEFAULT_DEVICE_NAME
-    } else {
-        DEFAULT_NAME
-    };
-    Ok(PageStep::Open {
-        opened,
-        name: page_name(name.unwrap_or(fallback))?.to_owned(),
-    })
-}
-
-pub(super) fn page_name(name: &str) -> Result<&str, String> {
-    if !simple_name(name) {
-        return Err(format!(
-            "a page cannot be named `{name}`; use letters, digits, `-` and `_`"
-        ));
-    }
-    Ok(name)
-}
-
-pub(super) fn simple_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
-pub(super) fn screenshot_name(name: &str) -> bool {
-    simple_name(name) && !name.eq_ignore_ascii_case(FAILURE_SCREENSHOT)
-}
+pub(crate) use canonic_workflow_kit::runner::drivers::page::FAILURE_SCREENSHOT;
+pub(crate) type PageStep = canonic_workflow_kit::runner::drivers::page::PageStep<Engine>;
+pub(crate) type Opened = canonic_workflow_kit::runner::drivers::page::Opened<Engine>;
 
 /// A `press` key as a browser spells it. The names and `Ctrl-` prefixes a
 /// terminal takes work for both; a browser also takes its own spelling, such

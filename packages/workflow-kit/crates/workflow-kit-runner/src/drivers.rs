@@ -1,4 +1,5 @@
 //! Structured goal/workflow action decoding for browser and device steps.
+pub mod page;
 use canonic_driver_kit_selectors::element::{Direction, Selector, State};
 use canonic_workflow_kit_engine::Driver;
 use serde::Deserialize;
@@ -151,6 +152,17 @@ pub fn supports(driver: Driver, operation: &str) -> bool {
     match driver {
         Driver::Browser => Surface::Browser.supports(operation),
         Driver::Device => Surface::Device.supports(operation),
+        Driver::Desktop => matches!(
+            operation,
+            "read"
+                | "press"
+                | "set_value"
+                | "select"
+                | "increment"
+                | "decrement"
+                | "show_menu"
+                | "screenshot"
+        ),
         Driver::Terminal => TERMINAL_OPERATIONS.contains(&operation),
     }
 }
@@ -239,4 +251,21 @@ pub fn terminal_command(
         _ => true,
     };
     valid.then_some(command).ok_or_else(invalid)
+}
+
+impl Terminal {
+    /// Driver Kit session input. Hosts own session lifecycle, evidence and waits.
+    #[must_use]
+    pub fn input(self) -> Option<Value> {
+        Some(match self {
+            Self::Type { text } => json!({"action":"type","text":text}),
+            Self::Paste { text } => json!({"action":"paste","text":text}),
+            Self::Press { keys } => json!({"action":"press","keys":keys}),
+            Self::Click { text, nth } => {
+                json!({"action":"click","text":text,"nth":nth})
+            }
+            Self::Resize { cols, rows } => json!({"action":"resize","cols":cols,"rows":rows}),
+            _ => return None,
+        })
+    }
 }

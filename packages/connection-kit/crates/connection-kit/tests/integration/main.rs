@@ -279,3 +279,69 @@ async fn http_uses_only_the_permitted_method_and_never_follows_redirects() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn approved_operation_cannot_move_a_credential_or_widen_access() {
+    use canonic_connection_kit::Api;
+    let doc = json!({
+        "openapi":"3.1.0","servers":[{"url":"https://ignored.invalid"}],
+        "paths":{"/pulls/{id}":{"get":{"operationId":"review","parameters":[
+            {"in":"path","name":"id","required":true},{"in":"query","name":"page"}]}}}
+    });
+    let recipe = Api::from_openapi(&doc, "review").unwrap();
+    assert!(Api::from_openapi(&doc, "other").is_err());
+    let store = Arc::new(Memory::default());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/repo", listener.local_addr().unwrap());
+    let account = Account::new("code", "test", &endpoint, Authentication::Bearer).unwrap();
+    let mut connections = Connections::new(store.clone());
+    connections
+        .bind(
+            "code",
+            account.clone(),
+            Access::Api([("review".into(), recipe)].into()),
+        )
+        .unwrap();
+    assert!(!connections.allows("code", Operation::Http(Method::Get)));
+    assert!(!connections.allows_api("code", "graphql", "review"));
+    for args in [
+        json!({}),
+        json!({"id":".."}),
+        json!({"id":"a/b"}),
+        json!({"id":"%2e%2e"}),
+        json!({"id":"1","host":"x"}),
+    ] {
+        assert!(matches!(
+            connections.api("code", "openapi", "review", args),
+            Err(Error::Body | Error::Endpoint | Error::Denied)
+        ));
+    }
+    account
+        .connect(store.as_ref(), &secret("test-token"))
+        .unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let headers: Vec<_> = BufReader::new(&stream)
+            .lines()
+            .map(|l| l.unwrap().to_ascii_lowercase())
+            .take_while(|s| !s.is_empty())
+            .collect();
+        assert_eq!(headers[0], "get /repo/pulls/2?page=a%26b http/1.1");
+        assert!(headers.contains(&"authorization: bearer test-token".to_owned()));
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        )
+        .unwrap();
+    });
+    let reply = connections
+        .api("code", "openapi", "review", json!({"id":2,"page":"a&b"}))
+        .unwrap()
+        .send(Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(reply.status, 200);
+    server.join().unwrap();
+}

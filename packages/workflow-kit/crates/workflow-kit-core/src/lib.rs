@@ -15,6 +15,7 @@ pub enum Capability {
     Http,
     Browser,
     Device,
+    Desktop,
     Terminal,
     Approve,
     Review,
@@ -47,6 +48,7 @@ impl Language {
 pub enum Driver {
     Browser,
     Device,
+    Desktop,
     Terminal,
 }
 
@@ -59,18 +61,20 @@ pub enum Source {
 
 /// What an author asks for in an agent. The host chooses any omitted harness
 /// and model, and refuses a definition it cannot enforce.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Agent {
     pub description: String,
     pub harness: Option<String>,
     pub model: Option<String>,
     /// Every tool the agent may use. An empty list means no tools at all.
     pub tools: Vec<String>,
+    /// Host-approved instruction bundles. These convey no tool permission.
+    pub skills: Vec<String>,
     pub instructions: String,
 }
 
 /// An agent written in the workflow, or a project-relative definition file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentSource {
     Inline(Agent),
     File(String),
@@ -101,6 +105,12 @@ pub enum Action {
     McpRequest {
         method: String,
         params: Value,
+    },
+    Api {
+        protocol: String,
+        connection: String,
+        operation: String,
+        arguments: Value,
     },
     Http {
         connection: String,

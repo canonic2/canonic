@@ -44,11 +44,31 @@ pub(crate) enum Kind {
     Set(Template),
     Assert(Expr),
     If(Expr, Arc<Block>, Option<Arc<Block>>),
-    Each(Template, String, Arc<Block>),
+    Each(Template, Box<Iteration>),
+    Repeat(Box<Repeat>),
     Parallel(Vec<Arc<Block>>),
     Call(String, Template),
     Wait(u64),
     Action(Box<ActionStep>),
+}
+
+#[derive(Debug)]
+pub(crate) struct Iteration {
+    pub(crate) name: String,
+    pub(crate) body: Arc<Block>,
+    pub(crate) concurrency: usize,
+    pub(crate) skip: Option<Expr>,
+    pub(crate) stop: Option<Expr>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Repeat {
+    pub(crate) name: String,
+    pub(crate) body: Arc<Block>,
+    pub(crate) limit: u64,
+    pub(crate) initial: Template,
+    pub(crate) before: Option<Expr>,
+    pub(crate) after: Option<Expr>,
 }
 
 #[derive(Debug)]
@@ -162,6 +182,7 @@ const ACTIONS: &[&str] = &[
     "assert",
     "if",
     "for_each",
+    "repeat",
     "call",
     "wait_ms",
     "run",
@@ -172,6 +193,10 @@ const ACTIONS: &[&str] = &[
     "mcp",
     "mcp_request",
     "http",
+    "openapi",
+    "graphql",
+    "json_rpc",
+    "desktop",
     "browser",
     "device",
     "terminal",
@@ -319,6 +344,76 @@ impl Compiler<'_, '_> {
             .map_err(Issue::Child)
     }
 
+    fn iteration(
+        &mut self,
+        key: &str,
+        value: Value,
+        raw: &mut Raw,
+        names: &Names,
+        depth: u8,
+    ) -> Result<Kind, Issue> {
+        let fields = &mut raw.fields;
+        let var = take(fields, "as")?;
+        if !identifier(&var)
+            || matches!(var.as_str(), "inputs" | "steps" | "true" | "false" | "null")
+            || names.locals.contains(&var)
+        {
+            return Err("invalid or shadowed loop variable".into());
+        }
+        let mut inner = names.clone();
+        inner.locals.insert(var.clone());
+        let body = self.child(
+            raw.body.take().ok_or("loop needs do")?,
+            inner.clone(),
+            depth,
+        )?;
+        let mut test = |k: &str| fields.remove(k).map(|v| condition(v, &inner)).transpose();
+        if key == "repeat" {
+            let before = test("while")?;
+            let after = test("until")?;
+            let limit = value
+                .as_u64()
+                .filter(|n| (1..=10_000).contains(n))
+                .ok_or("repeat expects 1..10000")?;
+            let initial = Template::parse(fields.remove("initial").unwrap_or_default(), names)?;
+            return Ok(Kind::Repeat(Box::new(Repeat {
+                name: var,
+                body,
+                limit,
+                initial,
+                before,
+                after,
+            })));
+        }
+        let skip = test("continue_if")?;
+        let stop = test("break_if")?;
+        let concurrency = match fields.remove("concurrency") {
+            None => 1,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| (1..=32).contains(n))
+                .ok_or("concurrency expects 1..32")?,
+        };
+        let items = Template::parse(value, names)?;
+        if !matches!(
+            items,
+            Template::Array(_) | Template::Expr(Expr::Path(_) | Expr::Function(..))
+        ) {
+            return Err("for_each needs an array or a reference to one".into());
+        }
+        Ok(Kind::Each(
+            items,
+            Box::new(Iteration {
+                name: var,
+                body,
+                concurrency,
+                skip,
+                stop,
+            }),
+        ))
+    }
+
     fn kind(
         &mut self,
         key: &str,
@@ -342,23 +437,7 @@ impl Compiler<'_, '_> {
                     .transpose()?;
                 Ok(Kind::If(test, yes, no))
             }
-            "for_each" => {
-                let var = take(fields, "as")?;
-                if !identifier(&var)
-                    || matches!(var.as_str(), "inputs" | "steps" | "true" | "false" | "null")
-                    || names.locals.contains(&var)
-                {
-                    return Err("invalid or shadowed loop variable".into());
-                }
-                let mut inner = names.clone();
-                inner.locals.insert(var.clone());
-                let body = self.child(raw.body.take().ok_or("for_each needs do")?, inner, depth)?;
-                let items = Template::parse(value, names)?;
-                if !matches!(items, Template::Array(_) | Template::Expr(Expr::Path(_))) {
-                    return Err("for_each needs an array or a reference to one".into());
-                }
-                Ok(Kind::Each(items, var, body))
-            }
+            "for_each" | "repeat" => self.iteration(key, value, raw, names, depth),
             "wait_ms" => Ok(Kind::Wait(
                 value
                     .as_u64()

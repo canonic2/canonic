@@ -53,17 +53,17 @@ fn load(
     })
 }
 
-fn metadata(path: &Path) -> Option<Workflow> {
+fn metadata(root: &Path, path: &Path) -> Option<Workflow> {
     require_yaml(path).ok()?;
-    Workflow::parse(&read(path).ok()?).ok()
+    workflow::parse(root, &read(path).ok()?).ok()
 }
 
-pub(crate) fn tags(path: &Path) -> Option<Vec<String>> {
-    Some(metadata(path)?.tags().to_vec())
+pub(crate) fn tags(root: &Path, path: &Path) -> Option<Vec<String>> {
+    Some(metadata(root, path)?.tags().to_vec())
 }
 
-pub(crate) fn declared_arguments(path: &Path) -> Option<Vec<String>> {
-    Some(metadata(path)?.inputs().keys().cloned().collect())
+pub(crate) fn declared_arguments(root: &Path, path: &Path) -> Option<Vec<String>> {
+    Some(metadata(root, path)?.inputs().keys().cloned().collect())
 }
 
 fn yaml(path: &Path) -> bool {
@@ -74,15 +74,7 @@ fn yaml(path: &Path) -> bool {
 }
 
 /// Reports whether a slash-separated path is relative and has no `..` part.
-pub(crate) fn safe_relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains('\\')
-        && !path.contains(':')
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-}
+pub(crate) use canonic_workflow_kit::runner::artifacts::safe_relative_path;
 
 /// Validates a snapshot name: a relative path of safe segments.
 pub(crate) fn snapshot_name(name: &str) -> std::result::Result<String, String> {
@@ -202,7 +194,7 @@ mod tests {
         for file in ["readme.md", "old.goal", "no-extension"] {
             std::fs::write(root.join(file), "version: 1\nsteps: [{id: x, set: 1}]\n").unwrap();
             assert!(discover(root, &[file.into()]).is_err());
-            assert!(declared_arguments(&root.join(file)).is_none());
+            assert!(declared_arguments(root, &root.join(file)).is_none());
         }
         let found = discover(root, &[".".into(), ".".into()]).unwrap();
         assert_eq!(found, [root.join("nested/run.yaml"), root.join("test.yml")]);

@@ -130,6 +130,8 @@ struct Document {
     permissions: Option<Vec<Capability>>,
     #[serde(default)]
     workflows: BTreeMap<String, Definition>,
+    #[serde(default)]
+    imports: BTreeMap<String, String>,
     steps: Steps,
     #[serde(default, deserialize_with = "present")]
     outputs: Option<Value>,
@@ -267,7 +269,34 @@ impl Workflow {
     /// # Errors
     /// Rejects malformed, excessive, ambiguous or unsupported documents.
     pub fn parse(source: &str) -> Result<Self, Error> {
-        Self::compile(yaml::read(source, "workflow")?)
+        Self::parse_with(source, |_| Err("imports require a source resolver".into()))
+    }
+
+    /// Compile named external definitions in the same namespace and permission scope.
+    /// The resolver must return approved snapshots from the workflow's own root.
+    ///
+    /// # Errors
+    /// Rejects duplicate names, path traversal, oversized sources and invalid definitions.
+    pub fn parse_with(
+        source: &str,
+        mut read: impl FnMut(&str) -> Result<String, String>,
+    ) -> Result<Self, Error> {
+        let mut doc: Document = yaml::read(source, "workflow")?;
+        let mut budget = 16 * 1024 * 1024usize;
+        for (name, path) in std::mem::take(&mut doc.imports) {
+            if !identifier(&name) || doc.workflows.contains_key(&name) {
+                return Err(Error::document("invalid or duplicate workflow import"));
+            }
+            let path =
+                crate::action::relative(Value::String(path), "imports").map_err(Error::document)?;
+            let text = read(&path).map_err(Error::document)?;
+            budget = budget
+                .checked_sub(text.len())
+                .ok_or_else(|| Error::document("imports exceed 16 MiB"))?;
+            let def = yaml::read(&text, "workflow definition")?;
+            doc.workflows.insert(name, def);
+        }
+        Self::compile(doc)
     }
 
     fn compile(doc: Document) -> Result<Self, Error> {

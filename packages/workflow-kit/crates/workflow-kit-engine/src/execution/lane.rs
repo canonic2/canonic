@@ -34,35 +34,117 @@ enum State {
         approval: bool,
     },
     Child(Box<Lane>),
-    Loop {
-        remaining: std::vec::IntoIter<Value>,
+    Repeat {
+        value: Arc<Value>,
+        count: u64,
         child: Option<Box<Lane>>,
-        results: Vec<Value>,
     },
-    Parallel(Vec<Branch>),
+    Group(Group),
 }
 
-enum Branch {
-    Running(Box<Lane>),
-    Done(Value),
+// Keep only runnable children, with a stable output slot per admitted item.
+struct Group {
+    reserved: usize,
+    active: Vec<(usize, Box<Lane>)>,
+    remaining: std::vec::IntoIter<Value>,
+    results: Vec<Value>,
+}
+
+impl Context<'_> {
+    fn reserve(&mut self, step: &Step, count: usize) -> Result<(), Failure> {
+        if self.lanes + count > 64 {
+            return Err(step.invalid("parallel branch limit exceeded"));
+        }
+        self.lanes += count;
+        Ok(())
+    }
+}
+
+impl Group {
+    fn fill(&mut self, step: &Step, outer: &Environment) -> Result<(), Failure> {
+        let Kind::Each(_, spec) = &step.kind else {
+            return Ok(());
+        };
+        while self.active.len() < spec.concurrency {
+            let Some(item) = self.remaining.next() else {
+                break;
+            };
+            let mut env = outer.clone();
+            env.locals.insert(spec.name.clone(), Arc::new(item));
+            let test =
+                |expr: &crate::expression::Expr| expr.test(&env).map_err(|e| step.invalid(e));
+            if spec.stop.as_ref().map(test).transpose()?.unwrap_or(false) {
+                self.remaining = Vec::new().into_iter();
+                break;
+            }
+            if spec.skip.as_ref().map(test).transpose()?.unwrap_or(false) {
+                continue;
+            }
+            self.active.push((
+                self.results.len(),
+                Box::new(Lane::new(spec.body.clone(), env)),
+            ));
+            self.results.push(Value::Null);
+        }
+        Ok(())
+    }
+
+    fn poll(
+        &mut self,
+        ctx: &mut Context,
+        step: &Step,
+        outer: &Environment,
+        depth: u8,
+    ) -> Result<Progress, Failure> {
+        loop {
+            self.fill(step, outer)?;
+            let mut wake = None;
+            let mut index = 0;
+            let mut advanced = false;
+            while index < self.active.len() {
+                let (slot, child) = &mut self.active[index];
+                match child.poll(ctx, depth + 1)? {
+                    Progress::Done(value) => {
+                        self.results[*slot] = value;
+                        self.active.remove(index);
+
+                        advanced = true;
+                        continue;
+                    }
+                    Progress::Waiting(Some(t)) => wake = Some(wake.unwrap_or(u64::MAX).min(t)),
+                    Progress::Waiting(None) => {}
+                    progress => return Ok(progress),
+                }
+                index += 1;
+            }
+            if advanced && self.remaining.len() > 0 {
+                continue;
+            }
+            return if self.active.is_empty() {
+                ctx.lanes -= self.reserved;
+                Ok(Progress::Done(Value::Array(std::mem::take(
+                    &mut self.results,
+                ))))
+            } else {
+                Ok(Progress::Waiting(wake))
+            };
+        }
+    }
 }
 
 impl State {
     fn children(&self) -> impl Iterator<Item = &Lane> {
         let (single, many) = match self {
             Self::Child(lane)
-            | Self::Loop {
+            | Self::Repeat {
                 child: Some(lane), ..
             } => (Some(lane.as_ref()), &[][..]),
-            Self::Parallel(branches) => (None, branches.as_slice()),
+            Self::Group(group) => (None, group.active.as_slice()),
             _ => (None, &[][..]),
         };
         single
             .into_iter()
-            .chain(many.iter().filter_map(|branch| match branch {
-                Branch::Running(lane) => Some(lane.as_ref()),
-                Branch::Done(_) => None,
-            }))
+            .chain(many.iter().map(|(_, lane)| lane.as_ref()))
     }
 }
 
@@ -112,13 +194,13 @@ impl Lane {
         }
         match &mut self.state {
             State::Child(lane)
-            | State::Loop {
+            | State::Repeat {
                 child: Some(lane), ..
             } => lane.pending(id),
-            State::Parallel(branches) => branches.iter_mut().find_map(|branch| match branch {
-                Branch::Running(lane) => lane.pending(id),
-                Branch::Done(_) => None,
-            }),
+            State::Group(group) => group
+                .active
+                .iter_mut()
+                .find_map(|(_, lane)| lane.pending(id)),
             _ => None,
         }
     }
@@ -256,7 +338,7 @@ impl Lane {
                     self.record(ctx, step, Value::Null, None)?;
                 }
             }
-            Kind::Each(items, _, _) => {
+            Kind::Each(items, spec) => {
                 let value = items.eval(&self.env).map_err(invalid)?;
                 ctx.charge(&value).map_err(invalid)?;
                 let Value::Array(values) = value else {
@@ -265,10 +347,22 @@ impl Lane {
                 if values.len() > ctx.remaining {
                     return Err(step.invalid("loop exceeds the step limit"));
                 }
-                self.state = State::Loop {
+                let reserved = spec.concurrency.min(values.len()).saturating_sub(1);
+                ctx.reserve(step, reserved)?;
+                self.state = State::Group(Group {
+                    reserved,
                     remaining: values.into_iter(),
-                    child: None,
+                    active: Vec::new(),
                     results: Vec::new(),
+                });
+            }
+            Kind::Repeat(spec) => {
+                let value = spec.initial.eval(&self.env).map_err(invalid)?;
+                ctx.charge(&value).map_err(invalid)?;
+                self.state = State::Repeat {
+                    value: Arc::new(value),
+                    count: 0,
+                    child: None,
                 };
             }
             Kind::Call(name, args) => {
@@ -285,18 +379,19 @@ impl Lane {
                 self.state = State::Child(Box::new(Self::new(function.body.clone(), env)));
             }
             Kind::Parallel(blocks) => {
-                if ctx.lanes + blocks.len() > 64 {
-                    return Err(step.invalid("parallel branch limit exceeded"));
-                }
-                ctx.lanes += blocks.len();
-                self.state = State::Parallel(
-                    blocks
+                ctx.reserve(step, blocks.len())?;
+                self.state = State::Group(Group {
+                    reserved: blocks.len(),
+                    results: vec![Value::Null; blocks.len()],
+                    remaining: Vec::new().into_iter(),
+                    active: blocks
                         .iter()
-                        .map(|body| {
-                            Branch::Running(Box::new(Self::new(body.clone(), self.env.clone())))
+                        .enumerate()
+                        .map(|(slot, block)| {
+                            (slot, Box::new(Self::new(block.clone(), self.env.clone())))
                         })
                         .collect(),
-                );
+                });
             }
         }
         Ok(None)
@@ -328,57 +423,43 @@ impl Lane {
                     Progress::Done(value) => value,
                     other => return Ok(other),
                 },
-                State::Loop {
-                    remaining,
+                State::Group(group) => match group.poll(ctx, step, &self.env, depth)? {
+                    Progress::Done(value) => value,
+                    other => return Ok(other),
+                },
+                State::Repeat {
+                    value,
+                    count,
                     child,
-                    results,
                 } => {
-                    let Kind::Each(_, name, block) = &step.kind else {
+                    let Kind::Repeat(spec) = &step.kind else {
                         unreachable!()
                     };
                     if let Some(active) = child {
                         match active.poll(ctx, depth + 1)? {
-                            Progress::Done(value) => results.push(value),
+                            Progress::Done(result) => *value = Arc::new(result),
                             other => return Ok(other),
                         }
                         *child = None;
+                        *count += 1;
                     }
-                    if let Some(item) = remaining.next() {
-                        let mut env = self.env.clone();
-                        env.locals.insert(name.clone(), Arc::new(item));
-                        *child = Some(Box::new(Self::new(block.clone(), env)));
-                        continue;
-                    }
-                    Value::Array(std::mem::take(results))
-                }
-                State::Parallel(branches) => {
-                    let mut wake = None;
-                    let mut parked = false;
-                    for branch in branches.iter_mut() {
-                        if let Branch::Running(lane) = branch {
-                            match lane.poll(ctx, depth + 1)? {
-                                Progress::Done(value) => *branch = Branch::Done(value),
-                                Progress::Waiting(None) => parked = true,
-                                Progress::Waiting(Some(t)) => {
-                                    wake = Some(wake.unwrap_or(u64::MAX).min(t));
-                                }
-                                other => return Ok(other),
-                            }
+                    let mut env = self.env.clone();
+                    env.locals.insert(spec.name.clone(), value.clone());
+                    let test = |expr: &crate::expression::Expr| {
+                        expr.test(&env).map_err(|e| step.invalid(e))
+                    };
+                    let done =
+                        *count > 0 && spec.after.as_ref().map(test).transpose()?.unwrap_or(false);
+                    if !done && spec.before.as_ref().map(test).transpose()?.unwrap_or(true) {
+                        if *count < spec.limit {
+                            *child = Some(Box::new(Self::new(spec.body.clone(), env)));
+                            continue;
+                        }
+                        if spec.after.is_some() || spec.before.is_some() {
+                            return Err(step.fault(FailureKind::Failed, "repeat limit reached"));
                         }
                     }
-                    if parked || wake.is_some() {
-                        return Ok(Progress::Waiting(wake));
-                    }
-                    ctx.lanes -= branches.len();
-                    Value::Array(
-                        branches
-                            .drain(..)
-                            .map(|b| match b {
-                                Branch::Done(value) => value,
-                                Branch::Running(_) => unreachable!(),
-                            })
-                            .collect(),
-                    )
+                    Arc::unwrap_or_clone(std::mem::take(value))
                 }
             };
             self.record(ctx, step, value, None)?;

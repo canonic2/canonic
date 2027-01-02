@@ -129,6 +129,8 @@ pub enum Method {
 pub enum Access {
     Http(BTreeSet<Method>),
     Mcp(BTreeSet<String>),
+    /// Host-approved operations only. No generic HTTP access through this alias.
+    Api(BTreeMap<String, crate::Api>),
 }
 
 /// The operation requested by the workflow host.
@@ -153,7 +155,7 @@ impl Access {
 #[derive(Clone)]
 pub struct Connections {
     store: Arc<dyn CredentialStore>,
-    bindings: BTreeMap<String, (Account, Access)>,
+    pub(crate) bindings: BTreeMap<String, (Account, Access)>,
 }
 
 impl Connections {
@@ -176,6 +178,14 @@ impl Connections {
         }
         if self.bindings.contains_key(alias) {
             return Err(Error::Duplicate);
+        }
+        if let Access::Api(operations) = &access {
+            for (key, operation) in operations {
+                if key.trim().is_empty() {
+                    return Err(Error::Identity);
+                }
+                operation.validate()?;
+            }
         }
         self.bindings.insert(alias.to_owned(), (account, access));
         Ok(())
@@ -201,6 +211,14 @@ impl Connections {
             .get(alias)
             .filter(|(_, access)| access.permits(op))
             .ok_or(Error::Denied)?;
+        self.grant(account, op)
+    }
+
+    pub(crate) fn grant<'a>(
+        &self,
+        account: &'a Account,
+        op: Operation<'a>,
+    ) -> Result<Grant<'a>, Error> {
         let secret = if account.authentication == Authentication::Anonymous {
             None
         } else {

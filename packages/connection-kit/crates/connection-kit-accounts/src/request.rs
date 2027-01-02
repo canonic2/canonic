@@ -9,7 +9,7 @@ const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// A single dispatch. No Debug, serialization or token getter.
 pub struct Grant<'a> {
-    endpoint: &'a str,
+    pub(crate) endpoint: std::borrow::Cow<'a, str>,
     operation: Operation<'a>,
     header: Option<(&'static str, Zeroizing<String>)>,
 }
@@ -34,7 +34,7 @@ impl<'a> Grant<'a> {
             ),
         });
         Self {
-            endpoint: account.endpoint.as_str(),
+            endpoint: account.endpoint.as_str().into(),
             operation,
             header,
         }
@@ -96,7 +96,7 @@ impl<'a> Grant<'a> {
             .header
             .as_ref()
             .map(|(name, value)| (*name, value.as_str()));
-        self.checked(transport(self.endpoint, tool, header).await?)
+        self.checked(transport(&self.endpoint, tool, header).await?)
     }
 
     /// Send a JSON request to the bound resource. Returns JSON, UTF-8 text or
@@ -129,7 +129,7 @@ impl<'a> Grant<'a> {
             .map_err(|_| Error::Body)?
             .unwrap_or_default();
         let mut request = ureq::http::Request::builder()
-            .uri(self.endpoint)
+            .uri(self.endpoint.as_ref())
             .method(match method {
                 Method::Get => "GET",
                 Method::Delete => "DELETE",

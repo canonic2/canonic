@@ -10,12 +10,18 @@ description = "Async workflow execution and host adapters for Canonic Workflow K
 
 [features]
 default = []
+credentials = ["connections", "canonic-connection-kit/providers"]
+durable = ["dep:canonic-agent-kit-dispatch", "dep:canonic-agent-kit-files", "dep:serde"]
+desktop = ["drivers", "dep:canonic-driver-kit-desktop"]
 agents = ["dep:canonic-agent-kit-sessions"]
 drivers = ["dep:canonic-driver-kit-selectors", "dep:serde"]
 connections = ["dep:canonic-connection-kit", "dep:canonic-driver-kit-program"]
-programs = ["dep:canonic-driver-kit-program", "dep:canonic-workflow-kit-scripts", "dep:tempfile", "dep:uuid"]
+programs = ["dep:rustix", "dep:windows-sys", "dep:canonic-driver-kit-program", "dep:canonic-workflow-kit-scripts", "dep:tempfile", "dep:uuid"]
 
 [dependencies]
+canonic-agent-kit-files = { workspace = true, optional = true }
+canonic-agent-kit-dispatch = { workspace = true, optional = true }
+canonic-driver-kit-desktop = { workspace = true, optional = true }
 canonic-agent-kit-sessions = { workspace = true, optional = true }
 canonic-connection-kit = { workspace = true, optional = true }
 canonic-driver-kit-program = { workspace = true, optional = true }
@@ -29,6 +35,12 @@ tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
 uuid = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Storage_FileSystem"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

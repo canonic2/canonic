@@ -5,8 +5,8 @@
 //! for every step.
 use crate::goal::arguments::Inputs;
 use canonic_agent_kit_sessions::{ClaudeCode, Connection};
-use canonic_workflow_kit::agent::{self, Exchange};
-use canonic_workflow_kit::runner::agents::Question;
+use canonic_workflow_kit::agent::Exchange;
+use canonic_workflow_kit::runner::agents::{Question, Sources, with_skills};
 use canonic_workflow_kit::{Agent, AgentSource, Contract, Source, Value};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -23,13 +23,16 @@ struct Binding {
     executable: PathBuf,
     connection: Connection,
     model: Option<String>,
+    #[serde(default)]
+    skills: BTreeMap<String, String>,
 }
 
 pub(in crate::goal) struct Agents {
     cli: Arc<ClaudeCode>,
     model: Option<String>,
-    definitions: BTreeMap<String, Agent>,
-    prompts: BTreeMap<String, String>,
+    sources: Sources,
+    approved: BTreeMap<Arc<AgentSource>, Agent>,
+    skills: BTreeMap<String, String>,
 }
 
 impl Agents {
@@ -46,8 +49,9 @@ impl Agents {
         let agents = Self {
             cli: Arc::new(cli),
             model: binding.model,
-            definitions: BTreeMap::new(),
-            prompts: BTreeMap::new(),
+            sources: Sources::default(),
+            approved: BTreeMap::new(),
+            skills: binding.skills,
         };
         agents.check_model(agents.model.as_deref())?;
         Ok(agents)
@@ -56,30 +60,20 @@ impl Agents {
     /// Load a step's files and refuse what the test agent can't honor.
     pub(super) fn admit(
         &mut self,
-        agent: &AgentSource,
+        source: &Arc<AgentSource>,
         prompt: &Source,
-        mut read: impl FnMut(&str) -> Result<String, String>,
+        read: impl FnMut(&str) -> Result<String, String>,
     ) -> Result<(), String> {
-        if let AgentSource::File(path) = agent
-            && !self.definitions.contains_key(path)
-        {
-            let agent = agent::parse_agent(&read(path)?).map_err(|e| format!("{path}: {e}"))?;
-            self.definitions.insert(path.clone(), agent);
-        }
-        if let Source::File(path) = prompt
-            && !self.prompts.contains_key(path)
-        {
-            let prompt = agent::parse_prompt(&read(path)?).map_err(|e| format!("{path}: {e}"))?;
-            self.prompts.insert(path.clone(), prompt);
-        }
-        let agent = self.definition(agent).ok_or("Agent unavailable")?;
+        let agent = with_skills(self.sources.load(source, prompt, read)?, &self.skills)?;
         if let Some(harness) = &agent.harness {
             supported(harness)?;
         }
         if !agent.tools.is_empty() {
             return Err("Testrun only runs agents without tools. Use other steps for actions and pass their results through `with`".into());
         }
-        self.check_model(agent.model.as_deref())
+        self.check_model(agent.model.as_deref())?;
+        self.approved.insert(source.clone(), agent);
+        Ok(())
     }
 
     /// Prepare one step's conversation. Only admitted definitions have one.
@@ -90,23 +84,13 @@ impl Agents {
         input: &Value,
         output: Option<Arc<Contract>>,
     ) -> Option<Question> {
-        let agent = self.definition(agent)?;
-        let prompt = match prompt {
-            Source::Inline(text) => text,
-            Source::File(path) => self.prompts.get(path)?,
-        };
+        let agent = self.approved.get(agent)?;
+        let prompt = self.sources.prompt(prompt)?;
         Some(Question::new(
             self.cli.clone(),
             agent.model.clone().or_else(|| self.model.clone()),
             Exchange::new(agent, prompt, input, output),
         ))
-    }
-
-    fn definition<'a>(&'a self, agent: &'a AgentSource) -> Option<&'a Agent> {
-        match agent {
-            AgentSource::Inline(agent) => Some(agent),
-            AgentSource::File(path) => self.definitions.get(path),
-        }
     }
 
     fn check_model(&self, model: Option<&str>) -> Result<(), String> {

@@ -1,10 +1,11 @@
 //! Bind structured driver requests to suite sessions and evidence.
 use super::super::{Failure, Kind, Launch, Runner, Showing, WaitFor};
-use crate::goal::page::{self, Opened, PageStep};
-use canonic_driver_kit::element::Selector;
-use canonic_workflow_kit::runner::drivers::{Command, Surface, Terminal, sample, supports};
+use crate::goal::page::PageStep;
+use canonic_workflow_kit::runner::drivers::{Surface, Terminal, page, sample, supports};
 use canonic_workflow_kit::{Driver, DriverArguments};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::time::Duration;
 
 fn terminal_command(operation: &str, args: Value) -> Result<Terminal, String> {
@@ -18,6 +19,9 @@ pub(in crate::goal) fn check_driver(
     operation: &str,
     arguments: &DriverArguments,
 ) -> Result<(), String> {
+    if driver == Driver::Desktop {
+        return Err("Desktop requires a host-approved desktop session".into());
+    }
     if !supports(driver, operation) {
         return Err(format!("Unsupported {driver:?} operation `{operation}`"));
     }
@@ -27,111 +31,15 @@ pub(in crate::goal) fn check_driver(
     match driver {
         Driver::Terminal => terminal_command(operation, args).map(drop),
         Driver::Browser => decode(Surface::Browser, operation, args).map(drop),
+        Driver::Desktop => Err("Desktop is unavailable".into()),
         Driver::Device => decode(Surface::Device, operation, args).map(drop),
     }
 }
 
-fn launch(
-    target: String,
-    app: String,
-    install: Option<String>,
-    name: Option<String>,
-) -> Result<PageStep, String> {
-    if !page::DEVICE_PREFIXES.iter().any(|p| target.starts_with(p)) || app.is_empty() {
-        return Err("Give a mobile target ID and an app identifier".into());
-    }
-    page::open(
-        Opened::Device {
-            target,
-            app,
-            install,
-        },
-        name.as_deref(),
-    )
-}
-
 fn decode(surface: Surface, operation: &str, args: Value) -> Result<PageStep, String> {
-    let element = |s: Selector| {
-        let element = s.element()?;
-        if surface == Surface::Device {
-            element.mobile()?;
-        }
-        Ok::<_, String>(element)
-    };
-    let step = match surface.decode(operation, args)? {
-        Command::On { name } => {
-            page::page_name(&name)?;
-            PageStep::On(name)
-        }
-        Command::Close {} => PageStep::Close,
-        Command::Press { keys } if !keys.is_empty() => PageStep::Press(keys),
-        Command::Click { element: s } => PageStep::Click(element(s)?),
-        Command::Read { element: s } => PageStep::Read(element(s)?),
-        Command::Url {} => PageStep::Url,
-        Command::Open { url, engine, name } if !url.trim().is_empty() => {
-            let engine = super::engine(engine).map_err(|_| "Unknown browser engine")?;
-            page::open(Opened::Browser { engine, url }, name.as_deref())?
-        }
-        Command::Launch {
-            target,
-            app,
-            install,
-            name,
-        } => launch(target, app, install, name)?,
-        Command::Fill { element: s, value } => PageStep::Fill {
-            element: element(s)?,
-            value,
-        },
-        Command::Expect { element: s, state } => PageStep::Expect {
-            element: element(s)?,
-            state,
-        },
-        Command::ExpectUrl { url } => PageStep::ExpectUrl { url },
-        Command::Screenshot { name } if page::screenshot_name(&name) => PageStep::Screenshot(name),
-        Command::Goto { url } => PageStep::Goto(url),
-        Command::Reload {} => PageStep::Reload,
-        Command::Relaunch {} => PageStep::Relaunch,
-        Command::Swipe { direction } => PageStep::Swipe(direction),
-        Command::ScrollTo {
-            direction,
-            element: s,
-        } => PageStep::ScrollTo {
-            direction,
-            element: element(s)?,
-        },
-        Command::Popup { name } => {
-            page::page_name(&name)?;
-            PageStep::Popup { name }
-        }
-        Command::Dialog {
-            accept,
-            contains,
-            prompt,
-        } => PageStep::Dialog {
-            accept,
-            message: contains,
-            prompt,
-        },
-        Command::Upload { element: s, paths }
-            if !paths.is_empty()
-                && paths
-                    .iter()
-                    .all(|path| crate::goal::safe_relative_path(path)) =>
-        {
-            PageStep::Upload {
-                element: element(s)?,
-                paths,
-            }
-        }
-        Command::Download { element: s, path } if crate::goal::safe_relative_path(&path) => {
-            PageStep::Download {
-                element: element(s)?,
-                path,
-            }
-        }
-        _ => return Err("Invalid URL, screenshot name, keys or transfer path".into()),
-    };
-    Ok(step)
+    page::decode(surface, operation, args, |engine| {
+        super::engine(engine).ok()
+    })
 }
 
 impl Runner<'_> {
@@ -146,6 +54,7 @@ impl Runner<'_> {
         let surface = match driver {
             Driver::Terminal => return self.terminal_action(operation, args, timeout).await,
             Driver::Browser => Surface::Browser,
+            Driver::Desktop => return Err(self.failure(line, "Desktop is unavailable")),
             Driver::Device => Surface::Device,
         };
         self.showing = Showing::Page;
@@ -228,17 +137,7 @@ impl Runner<'_> {
                 self.end_session(&program).await;
                 return Ok(Value::Null);
             }
-            Terminal::Type { text } | Terminal::Paste { text } => {
-                json!({"action":operation,"text":text})
-            }
-            Terminal::Press { keys } => json!({"action":"press","keys":keys}),
-            Terminal::Click { text, nth } => {
-                json!({"action":"click","text":text,"nth":nth})
-            }
-            Terminal::Resize { cols, rows } => json!({"action":"resize","cols":cols,"rows":rows}),
-            Terminal::Open { .. } | Terminal::Screenshot { .. } => {
-                unreachable!("handled before dispatch")
-            }
+            other => other.input().ok_or_else(invalid)?,
         };
         self.act(line, Kind::Terminal, action).await
     }
