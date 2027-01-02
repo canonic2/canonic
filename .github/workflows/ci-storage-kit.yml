@@ -1,0 +1,37 @@
+name: Storage Kit CI
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ci-storage-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-windows.yml'
+      - '.github/workflows/cd-storage-kit.yml'
+      - '.github/workflows/cd-preflight.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*release_notes.py'
+      - 'LICENSE'
+      - 'packages/storage-kit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-storage-kit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Test
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      package: storage-kit
+
+  windows:
+    name: Test
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: storage-kit
+      library: true
+      tests: all()

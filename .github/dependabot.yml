@@ -10,6 +10,7 @@ updates:
       - /packages/supervisor-kit
       - /packages/registry-kit
       - /packages/shield
+      - /packages/storage-kit
       - /packages/testrun
       - /packages/tui-kit
       - /packages/workflow-kit

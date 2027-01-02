@@ -35,6 +35,7 @@
     "[MCP Kit]": "product: libs",
     "[TUI Kit]": "product: libs",
     "[Registry Kit]": "product: libs",
+    "[Storage Kit]": "product: libs",
     "[Supervisor Kit]": "product: libs",
     "[Agent Kit]": "product: libs",
     "[Connection Kit]": "product: libs",
