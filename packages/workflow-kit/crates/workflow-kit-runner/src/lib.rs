@@ -4,8 +4,16 @@
 //! authority over their effects. The runner owns time, tickets and cleanup.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "desktop")]
+pub mod desktop;
+#[cfg(feature = "durable")]
+pub mod durable;
+pub mod schedule;
+
 #[cfg(feature = "agents")]
 pub mod agents;
+#[cfg(feature = "programs")]
+pub mod artifacts;
 #[cfg(feature = "connections")]
 pub mod connections;
 #[cfg(feature = "drivers")]
@@ -48,11 +56,31 @@ pub enum Error<E> {
     AlreadyStarted,
 }
 
+/// Output-free observation. No arguments, headers, descriptions or results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trace {
+    pub ticket: u64,
+    pub line: usize,
+    pub elapsed_ms: u64,
+    pub phase: Phase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Dispatch { attempt: u32 },
+    Receipt,
+    Failure(FailureKind),
+    Stopped,
+}
+
 /// Adapter for one run. Prepare independent work in `dispatch` and return it
 /// as `Work::Pending`. Use inline, cancellation-safe futures for exclusive I/O.
 pub trait Host {
     type Job: Send + 'static;
     type Error;
+
+    /// Receive dispatch and settlement events. Dropped jobs have no receipt.
+    fn observe(&mut self, _trace: Trace) {}
 
     /// Run alone with respect to other jobs. Pending approvals hold no resources.
     fn exclusive(&self, _action: &Action) -> bool {
@@ -191,6 +219,14 @@ impl<T: Send + 'static> Runner<T> {
                         queued = Some((line, request.step));
                         continue;
                     }
+                    host.observe(Trace {
+                        ticket,
+                        line,
+                        elapsed_ms: elapsed(start),
+                        phase: Phase::Dispatch {
+                            attempt: request.attempt,
+                        },
+                    });
                     let Some(work) = within(
                         due,
                         host.dispatch(request, deadline, self.cancel.subscribe()),
@@ -200,8 +236,18 @@ impl<T: Send + 'static> Runner<T> {
                         continue;
                     };
                     match work.map_err(Error::Host)? {
-                        Work::Complete(receipt) => complete(&mut run, ticket, start, receipt)?,
-                        Work::Stop => return Ok(Outcome::Stopped),
+                        Work::Complete(receipt) => {
+                            complete(&mut run, host, line, ticket, start, receipt)?;
+                        }
+                        Work::Stop => {
+                            host.observe(Trace {
+                                ticket,
+                                line,
+                                elapsed_ms: elapsed(start),
+                                phase: Phase::Stopped,
+                            });
+                            return Ok(Outcome::Stopped);
+                        }
                         Work::Pending(job) => {
                             if !approval {
                                 busy.insert(ticket);
@@ -264,16 +310,29 @@ fn finish<H: Host>(
     done: Finished<H::Job>,
 ) -> Result<(), Error<H::Error>> {
     let receipt = host.finish(done.line, done.job).map_err(Error::Host)?;
-    complete(run, done.ticket, start, receipt)
+    complete(run, host, done.line, done.ticket, start, receipt)
 }
 
-fn complete<E>(
+fn complete<H: Host>(
     run: &mut Run<'_>,
+    host: &mut H,
+    line: usize,
     ticket: u64,
     start: Instant,
     receipt: Completion,
-) -> Result<(), Error<E>> {
-    let result = run.complete(ticket, elapsed(start), receipt);
+) -> Result<(), Error<H::Error>> {
+    let elapsed_ms = elapsed(start);
+    let phase = match &receipt {
+        Completion::Failure(kind, _) => Phase::Failure(*kind),
+        _ => Phase::Receipt,
+    };
+    host.observe(Trace {
+        ticket,
+        line,
+        elapsed_ms,
+        phase,
+    });
+    let result = run.complete(ticket, elapsed_ms, receipt);
     if let Some(failure) = run.failure() {
         return Err(step_error(failure.clone(), None));
     }

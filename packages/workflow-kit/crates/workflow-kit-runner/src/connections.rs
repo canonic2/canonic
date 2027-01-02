@@ -2,7 +2,7 @@
 //! never become workflow outputs or failure messages.
 use canonic_connection_kit::{Connections, Error, Method, Operation};
 use canonic_driver_kit_program::mcp::Client;
-use canonic_workflow_kit_engine::{Completion, FailureKind};
+use canonic_workflow_kit_engine::{Action, Completion, FailureKind};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,9 +39,26 @@ pub async fn http(
     deadline: Instant,
     cancelled: watch::Receiver<bool>,
 ) -> Completion {
-    let Some(method) = method(verb) else {
-        return denied();
-    };
+    request(
+        accounts,
+        Action::Http {
+            connection: alias,
+            method: verb.into(),
+            body,
+        },
+        deadline,
+        cancelled,
+    )
+    .await
+}
+
+/// Dispatch a fixed endpoint or a named API operation with the same cancellation rules.
+pub async fn request(
+    accounts: Arc<Connections>,
+    action: Action,
+    deadline: Instant,
+    cancelled: watch::Receiver<bool>,
+) -> Completion {
     let response = tokio::task::spawn_blocking(move || {
         let check = || {
             if *cancelled.borrow() || cancelled.has_changed().is_err() {
@@ -50,8 +67,29 @@ pub async fn http(
             remaining(deadline)
         };
         check()?;
-        let grant = accounts.authorize(&alias, Operation::Http(method))?;
-        grant.http(body.as_ref(), check()?)
+        match action {
+            Action::Http {
+                connection,
+                method: verb,
+                body,
+            } => {
+                let grant = accounts.authorize(
+                    &connection,
+                    Operation::Http(method(&verb).ok_or(Error::Denied)?),
+                )?;
+                grant.http(body.as_ref(), check()?)
+            }
+            Action::Api {
+                protocol,
+                connection,
+                operation,
+                arguments,
+            } => {
+                let grant = accounts.api(&connection, &protocol, &operation, arguments)?;
+                grant.send(check()?)
+            }
+            _ => Err(Error::Denied),
+        }
     })
     .await;
     match response {
@@ -117,6 +155,24 @@ pub async fn mcp(
     }
 }
 
+/// Bind a tool or protocol request to a host-owned local MCP session.
+#[must_use]
+pub fn local(action: Action, timeout: Duration) -> Option<Value> {
+    let mut command = match action {
+        Action::Mcp {
+            connection: None,
+            tool,
+            arguments,
+        } => json!({"action":"mcp_call","tool":tool,"arguments":arguments}),
+        Action::McpRequest { method, params } => {
+            json!({"action":"mcp_request","method":method,"params":params})
+        }
+        _ => return None,
+    };
+    command["timeoutMs"] = json!(timeout.as_millis());
+    Some(command)
+}
+
 /// Convert a Driver Kit MCP exchange, retaining structured results.
 #[must_use]
 pub fn exchange(mut response: Value) -> Completion {
@@ -135,4 +191,39 @@ pub fn exchange(mut response: Value) -> Completion {
         _ => FailureKind::Unknown,
     };
     Completion::Failure(kind, "MCP request failed".into())
+}
+
+/// Resolve exactly one declared process input inside the host's launch boundary.
+/// Use on a blocking worker. The host owns the principal and recipient and
+/// must bind the latter to the actual reviewed launch.
+///
+/// # Errors
+/// Reject missing or mismatched aliases, login grants and expired authority.
+#[cfg(feature = "credentials")]
+pub fn inject<T>(
+    request: &canonic_workflow_kit_engine::Dispatch,
+    input: &str,
+    grant: &canonic_connection_kit::credentials::Grant,
+    principal: &str,
+    recipient: &str,
+    deadline: std::time::Instant,
+    deliver: impl FnOnce(&str) -> T,
+) -> Result<T, canonic_connection_kit::credentials::Error> {
+    use canonic_connection_kit::credentials::{Delivery, Error as GrantError, Use};
+    if request.secret_env.get(input).map(String::as_str) != Some(grant.alias())
+        || !matches!(
+            &request.action,
+            Action::Run { .. } | Action::Script { .. } | Action::McpStart { .. }
+        )
+    {
+        return Err(GrantError::Denied);
+    }
+    let purpose = Use::Inject {
+        recipient: recipient.into(),
+        input: input.into(),
+    };
+    grant.dispatch(principal, &purpose, deadline, |delivery| match delivery {
+        Delivery::Value(value) => Ok(deliver(value)),
+        _ => Err(GrantError::Denied),
+    })?
 }

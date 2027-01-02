@@ -1,6 +1,6 @@
 //! Run an admitted workflow with suite isolation, approvals and evidence.
 mod drive;
-pub(super) mod files;
+pub(super) use canonic_workflow_kit::runner::artifacts as files;
 
 use super::{Failure, Kind, Launch, Review, Runner};
 use canonic_workflow_kit::runner::{
@@ -8,7 +8,7 @@ use canonic_workflow_kit::runner::{
     programs::{Program, Report},
 };
 use canonic_workflow_kit::{Action, Completion, Dispatch};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::Write;
 use tokio::{sync::watch, time::Instant};
 
@@ -97,17 +97,10 @@ impl Host for Suite<'_, '_> {
                     Job::Receipt(question.answer(deadline, cancelled).await)
                 })))
             }
-            Action::Http {
-                connection,
-                method,
-                body,
-            } => {
+            action @ (Action::Api { .. } | Action::Http { .. }) => {
                 let accounts = runner.goal.connections.clone();
                 Ok(Work::Pending(Box::pin(async move {
-                    Job::Receipt(
-                        connections::http(accounts, connection, &method, body, deadline, cancelled)
-                            .await,
-                    )
+                    Job::Receipt(connections::request(accounts, action, deadline, cancelled).await)
                 })))
             }
             Action::Approve(question) => {
@@ -247,37 +240,14 @@ impl Runner<'_> {
                 .await?;
                 Value::Null
             }
-            Action::Mcp {
-                connection: None,
-                tool,
-                arguments,
-            } => {
-                let exchange = self
-                    .act(
-                        line,
-                        Kind::Mcp,
-                        json!({
-                            "action": "mcp_call",
-                            "tool": tool, "arguments": arguments,
-                            "timeoutMs": timeout.as_millis()
-                        }),
-                    )
-                    .await?;
-                return Ok(connections::exchange(exchange));
+            action @ (Action::Mcp {
+                connection: None, ..
             }
-            Action::McpRequest { method, params } => {
-                let exchange = self
-                    .act(
-                        line,
-                        Kind::Mcp,
-                        json!({
-                            "action": "mcp_request",
-                            "method": method, "params": params,
-                            "timeoutMs": timeout.as_millis()
-                        }),
-                    )
-                    .await?;
-                return Ok(connections::exchange(exchange));
+            | Action::McpRequest { .. }) => {
+                let command = connections::local(action, timeout)
+                    .ok_or_else(|| self.failure(line, "Invalid local MCP request"))?;
+                let reply = self.act(line, Kind::Mcp, command).await?;
+                return Ok(connections::exchange(reply));
             }
             Action::Mcp {
                 connection: Some(alias),
@@ -293,7 +263,8 @@ impl Runner<'_> {
                 )
                 .await);
             }
-            Action::Http { .. }
+            Action::Api { .. }
+            | Action::Http { .. }
             | Action::Run { .. }
             | Action::Script { .. }
             | Action::Agent { .. }

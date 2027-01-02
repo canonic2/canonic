@@ -4,8 +4,14 @@ use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
-pub(in crate::goal::run) fn open(root: &Path, relative: &str, create: bool) -> io::Result<File> {
-    if !crate::goal::safe_relative_path(relative) {
+pub use canonic_workflow_kit_engine::safe_relative_path;
+
+/// Open a file beneath a trusted run root. New files are private and exclusive.
+///
+/// # Errors
+/// Refuses invalid paths, links, non-files and attempts to replace a file.
+pub fn open(root: &Path, relative: &str, create: bool) -> io::Result<File> {
+    if !safe_relative_path(relative) {
         return Err(ErrorKind::InvalidInput.into());
     }
     let mut parts = relative.split('/');
@@ -101,22 +107,49 @@ fn child<'a>(
     Ok(file)
 }
 
+/// Read one bounded artifact for the host to redact and publish. Hold the opened
+/// file throughout capture. Do not trust a previous stat of a child-owned path.
+///
+/// # Errors
+/// Fails on unsafe paths, I/O failure or budget exhaustion.
+pub fn capture(root: &Path, relative: &str, remaining: &mut usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(*remaining)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    open(root, relative, false)?
+        .take(limit)
+        .read_to_end(&mut bytes)?;
+    *remaining = remaining
+        .checked_sub(bytes.len())
+        .ok_or(ErrorKind::FileTooLarge)?;
+    Ok(bytes)
+}
+
 #[test]
 fn host_file_access_is_relative_and_create_never_replaces() {
     use std::io::{Read, Write};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("fixture file");
     let path = "a/b/greeting.txt";
     open(dir.path(), path, true)
-        .unwrap()
+        .expect("fixture file")
         .write_all(b"hello")
-        .unwrap();
+        .expect("fixture file");
     assert!(open(dir.path(), path, true).is_err());
     let mut value = String::new();
     open(dir.path(), path, false)
-        .unwrap()
+        .expect("fixture file")
         .read_to_string(&mut value)
-        .unwrap();
+        .expect("fixture file");
     assert_eq!(value, "hello");
+    let mut budget = 5;
+    assert_eq!(
+        capture(dir.path(), path, &mut budget).expect("capture"),
+        b"hello"
+    );
+    assert_eq!(budget, 0);
+    assert!(capture(dir.path(), path, &mut budget).is_err());
     assert!(open(dir.path(), "a/b", false).is_err());
     assert!(open(dir.path(), "../outside.txt", false).is_err());
 }

@@ -43,6 +43,7 @@ outputs:
 | `agents` | Named [agent definitions](#agents) that steps can share |
 | `use` | List of fixture names the host prepares before running steps |
 | `triggers` | List of objects with one string field each, `schedule`, `event` or `webhook`. The host decides whether and how to register them |
+| `imports` | Names mapped to project-relative files. Each file holds one definition with `inputs`, `steps` and optional `outputs` |
 | `workflows` | Named local definitions with `inputs`, `steps` and optional `outputs` |
 | `steps` | Ordered steps. Each needs a distinct `id` in its scope and exactly one operator |
 | `outputs` | A value or template. Defaults to the last step result. Explicit `null` is a value |
@@ -68,6 +69,13 @@ flow collections such as `['${{ inputs.name }}']`. Script text is always literal
 - Use `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||` and parentheses.
   Logical operators require booleans and short circuit. Order numbers with
   numbers and strings with strings. Use quotes around string literals.
+- Use checked signed 64-bit integer arithmetic with `+`, `-`, `*`, `/` and
+  `%`. Division truncates toward zero. Put spaces around subtraction because
+  names can contain hyphens. Overflow and division by zero fail the step.
+- `length(value)` counts characters, array items or object keys.
+  `contains(value, item)` checks a substring, array member or object key.
+  `starts_with` and `ends_with` compare strings. `get(value, key)` returns
+  an object field or array entry, or null if absent.
 - `if` and `assert` accept booleans or expressions with or without
   `${{ … }}`. Quote YAML values starting with `!`. There is no script
   evaluation in an expression and no access to ambient environment variables.
@@ -80,9 +88,35 @@ flow collections such as `['${{ inputs.name }}']`. Script text is always literal
 | `assert` | Boolean expression | `true`, or the run fails |
 | `if` | `then` and optional `else` lists | Last result of the chosen block or `null` |
 | `for_each` | `as` names each item, `do` holds its steps | Array of the iterations' last results in input order |
+| `repeat` | A limit of 1 to 10,000 iterations. `as` names the current value, starting at `initial` (default null). `do` produces the next value | Final value |
 | `parallel` | Two to 32 lists of steps | Array of last results in branch order, even when replies arrive out of order |
 | `call` | Name of a local workflow and optional `with` object | That definition's output |
 | `wait_ms` | Integer from 0 to 86,400,000 | `null` once host time reaches the deadline |
+
+With `for_each`, `continue_if` skips an item and `break_if` stops admitting
+items before the first match. Set `concurrency` to 1 through 32 (default 1).
+Admitted iterations finish in any order. Only their results appear in the array.
+
+Use `repeat` to carry a cursor or accumulator. Test `while` before each
+iteration and `until` after it. If a condition still requires more work at
+the limit, the step fails. Without conditions it runs exactly that many times.
+
+```yaml
+version: 1
+steps:
+  - id: double
+    repeat: 8
+    as: n
+    initial: 1
+    until: n >= 32
+    do:
+      - {id: next, set: '${{ n * 2 }}'}
+```
+
+Declare `imports: {label: tasks/label.yml}` to call a file as `call: label`.
+Hosts use `Workflow::parse_with` to supply the contents. Imports share the
+document's declarations and permissions. Each file contains a single definition.
+Only the root document can import files.
 
 A child block sees outer results. Its names stay local and cannot replace
 visible names. Each branch sees the same initial values. Shared files or
@@ -118,12 +152,23 @@ drivers, binary names, fixture names, connections and response fields.
 | `mcp` | Literal `alias.tool` or `local.tool` with optional `with` object |
 | `mcp_request` | A local server method with optional `with` parameters |
 | `http` | `GET`, `DELETE`, `POST`, `PUT` or `PATCH` with a declared `connection`. The last three also accept a JSON `body` |
-| `browser`, `device`, `terminal` | A literal operation name and optional `with` object |
+| `openapi`, `graphql`, `json_rpc` | Literal `alias.operation` and optional `with` object. Requires `http` and a named operation on the connection |
+| `browser`, `device`, `desktop`, `terminal` | A literal operation name and optional `with` object |
 | `agent` | An agent's name or definition, a `prompt` and optional `with` object. See [Agents](#agents) |
 | `file` | A relative path and text `contents` |
 | `snapshot` | Literal snapshot name and `value` |
 | `review` | A question to record for later judgment |
 | `approve` | A question requiring a separate approval receipt before continuing |
+
+For example, `openapi: repo.pull` with `with: {number: 42}` passes a path
+parameter to the host's approved operation. GraphQL accepts variables and
+JSON-RPC accepts named parameters. The host pins the document or method.
+All three return `status` and `body`. Check both for application errors.
+
+A desktop session is bound by the host. Use `desktop: read`, `press`,
+`set_value`, `select`, `increment`, `decrement` or `show_menu` with an
+`element` selector. Provide `value` for `set_value`. A `screenshot` needs
+an exact window `title` and returns the host's artifact identifier.
 
 `run`, script actions and `mcp_start` accept `env` for string values and
 `secret_env` to map an environment variable to a declared secret name. Each
@@ -204,6 +249,7 @@ steps:
 | `description` | Optional text for people |
 | `harness` | The agent program, such as `claude`. The host chooses one when omitted |
 | `model` | A model name that harness accepts. The host chooses one when omitted |
+| `skills` | Distinct names of instruction bundles supplied by the host. Each must be approved separately |
 | `tools` | Tools the agent may use. Omitted or empty means none |
 | `instructions` | Optional standing instructions |
 

@@ -63,11 +63,54 @@ either crate. On `canonic-workflow-kit` it also enables `runner`.
 | --- | --- | --- |
 | `programs` | Command and script arguments, temporary wrappers, stdin, process cancellation, result decoding | A private run root, admitted source snapshots and a Driver Kit launch prepared for the reviewed argv |
 | `drivers` | Browser, device and terminal operation names, typed arguments and selectors | Session ownership, driver actions and artifact policy |
-| `connections` | HTTP requests and MCP tool calls through Connection Kit, including operation checks and safe errors | Explicitly allowed account bindings, a credential store and output policy |
-| `agents` | A fresh tool-free Claude Code conversation through Agent Kit with one correction inside the original deadline | A trusted executable and account, admitted model and Workflow Kit exchange |
+| `connections` | HTTP requests and MCP tool calls through Connection Kit, plus named API operations including operation checks and safe errors | Explicitly allowed account bindings, a credential store and output policy |
+| `agents` | Isolated Claude Code or Agent Kit Messages with explicit tools, skills and a single correction | A trusted executable and account, admitted model and Workflow Kit exchange |
+| `credentials` | Check a Connection Kit delegated value grant against a declared `secret_env` input | Principal, approved launch recipient, deadline and trusted input callback |
+| `desktop` | Validate semantic commands and run them against Driver Kit | Approved desktop session on a bounded worker and private screenshot sink |
+| `durable` | Store per-operation claims, receipts, approvals and timers in Agent Kit | Private store, clock, approved snapshots and result retention |
 
 Treat successful results as potentially sensitive. Limit what the host
 records, displays or passes to another step.
+
+## Bind a managed agent
+
+Use `agents::Sources` at admission to pin files. A `provider::Grant` fixes the
+harness, model, output budget, maximum tool calls, tool schemas and skill text.
+Bind each definition before execution. Implement `provider::Harness` for your
+trusted transport and handlers. Validate each tool input and its resource
+permissions in the handler. The runner checks names, call IDs and turn limits.
+A correction cannot call tools. An error after a tool started has an unknown
+outcome and must be reconciled.
+
+## Recover a delivery
+
+Use `durable::Admission` with a revision identifying the exact workflow,
+engine version, imports, external files, input policy and grants. Reserve names
+starting with `_steps/`. Keep a private store per authorization scope. Call
+`Admission::deliver` with a stable ID for manual requests, authenticated events
+and webhooks. For schedules evaluate `schedule::Cron` over real minutes in
+the chosen time zone and pass the matching `Minute`. Persist the cursor after
+admission. The scheduler chooses the lookback window and repeated-hour policy.
+
+Hold an exclusive worker lease. Call `Admission::resume` with the returned
+delivery or a parent returned by `Admission::pending` after startup. Reuse `Session::advance` after
+each transition. Recovery replays computation from the approved revision in
+dispatch order, serializing effects even in parallel blocks. Execute only `Next::Effect`, with
+the returned timeout and `claim.operation_id()` as the downstream idempotency
+key. Call `settle` with its receipt. For `Reconcile`, look up the prior effect
+before recording its outcome. For `Sleep`, wake at the recorded time. For
+`Approval`, authenticate the decision and signal the returned run's `effect` step.
+Only `End` is terminal. Restore required external sessions separately before
+continuing or stop if their identity cannot be established.
+
+Journal receipts above 15 MiB fail the run. Use artifact references for large
+results. The store keeps both parent and child records. Limit its lifetime to the
+required recovery and deduplication window. Never prune receipts of active runs.
+The journal contains inputs and intermediate results. Exclude secrets and keep
+it private. The summary callback controls the parent result. For live runs,
+`Host::observe` receives ticket, source line, elapsed time and dispatch or
+receipt status without inputs or results. Use `artifacts::capture` with a
+shared byte budget before redacting and publishing files.
 
 ## Stop a run
 

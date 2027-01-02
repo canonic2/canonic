@@ -13,6 +13,11 @@ use std::sync::Arc;
 /// Includes both sides of conditions and every local workflow definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
+    Api {
+        protocol: String,
+        connection: String,
+        operation: String,
+    },
     Http {
         connection: String,
         method: String,
@@ -60,6 +65,7 @@ enum Kind {
     Start,
     Mcp(Option<String>, String),
     Request(String),
+    Api(String, String, String),
     Http(String, String, bool),
     Drive(Driver, String),
     Approve,
@@ -103,9 +109,16 @@ pub(crate) fn literal(value: Value, key: &str) -> Result<String, String> {
     Ok(s)
 }
 
-fn relative(value: Value, key: &str) -> Result<String, String> {
+/// Accept only nonempty slash-separated paths without traversal.
+#[must_use]
+pub fn safe_relative_path(path: &str) -> bool {
+    !path.contains(['\\', ':', '\0'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+pub(crate) fn relative(value: Value, key: &str) -> Result<String, String> {
     let s = literal(value, key)?;
-    if s.contains(['\\', ':']) || s.split('/').any(|part| matches!(part, "" | "." | "..")) {
+    if !safe_relative_path(&s) {
         return Err(format!("`{key}` expects a relative path without traversal"));
     }
     Ok(s)
@@ -233,6 +246,26 @@ fn mcp(value: Value, fields: &mut Fields, resources: &Resources<'_>) -> Result<B
     ))
 }
 
+fn api(
+    key: &str,
+    value: Value,
+    fields: &mut Fields,
+    resources: &Resources<'_>,
+) -> Result<Basic, String> {
+    let target = literal(value, key)?;
+    let (alias, id) = target
+        .split_once('.')
+        .ok_or("expected connection.operation")?;
+    if !resources.connections.contains(alias) || id.trim().is_empty() {
+        return Err("expected declared connection and operation".into());
+    }
+    Ok((
+        Kind::Api(key.into(), alias.into(), id.into()),
+        Capability::Http,
+        arguments(fields),
+    ))
+}
+
 fn http(value: Value, fields: &mut Fields, resources: &Resources<'_>) -> Result<Basic, String> {
     let method = literal(value, "http")?;
     if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
@@ -262,6 +295,7 @@ fn driver(key: &str, value: Value, fields: &mut Fields) -> Result<Basic, String>
     let (driver, cap) = match key {
         "browser" => (Driver::Browser, Capability::Browser),
         "device" => (Driver::Device, Capability::Device),
+        "desktop" => (Driver::Desktop, Capability::Desktop),
         _ => (Driver::Terminal, Capability::Terminal),
     };
     let op = literal(value, key)?;
@@ -311,7 +345,8 @@ impl Effect {
                 arguments(fields),
             ),
             "http" => http(value, fields, resources)?,
-            "browser" | "device" | "terminal" => driver(key, value, fields)?,
+            "openapi" | "graphql" | "json_rpc" => api(key, value, fields, resources)?,
+            "browser" | "device" | "desktop" | "terminal" => driver(key, value, fields)?,
             "agent" => agent(value, fields, resources)?,
             "approve" => (
                 Kind::Approve,
@@ -367,6 +402,7 @@ impl Effect {
             Kind::Drive(..)
             | Kind::Script(..)
             | Kind::Mcp(..)
+            | Kind::Api(..)
             | Kind::Request(..)
             | Kind::Agent(..) => {
                 let template = Template::parse(data, names)?;
@@ -390,6 +426,11 @@ impl Effect {
 
     pub(crate) fn target(&self) -> Option<Target> {
         match &self.kind {
+            Kind::Api(protocol, connection, operation) => Some(Target::Api {
+                protocol: protocol.clone(),
+                connection: connection.clone(),
+                operation: operation.clone(),
+            }),
             Kind::Http(connection, method, _) => Some(Target::Http {
                 connection: connection.clone(),
                 method: method.clone(),
@@ -436,6 +477,12 @@ impl Effect {
             Kind::Request(method) => Action::McpRequest {
                 method: method.clone(),
                 params: object(data)?,
+            },
+            Kind::Api(protocol, connection, operation) => Action::Api {
+                protocol: protocol.clone(),
+                connection: connection.clone(),
+                operation: operation.clone(),
+                arguments: object(data)?,
             },
             Kind::Http(connection, method, has_body) => Action::Http {
                 connection: connection.clone(),

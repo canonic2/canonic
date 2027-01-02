@@ -9,6 +9,7 @@ pub(crate) enum Expr {
     Literal(Value),
     Path(Vec<String>),
     Not(Box<Self>),
+    Function(Function, Box<Self>, Option<Box<Self>>),
     Binary(Op, Box<Self>, Box<Self>),
 }
 
@@ -22,6 +23,11 @@ pub(crate) enum Op {
     Le,
     Gt,
     Ge,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
 }
 
 impl Expr {
@@ -61,6 +67,11 @@ impl Expr {
             Self::Not(value) => Ok(Value::Bool(!value.test(env)?)),
             Self::Binary(Op::Or, a, b) => Ok(Value::Bool(a.test(env)? || b.test(env)?)),
             Self::Binary(Op::And, a, b) => Ok(Value::Bool(a.test(env)? && b.test(env)?)),
+            Self::Function(function, a, b) => {
+                let a = a.eval(env)?;
+                let b = b.as_ref().map(|v| v.eval(env)).transpose()?;
+                function.apply(&a, b.as_ref())
+            }
             Self::Binary(op, a, b) => {
                 let a = a.eval(env)?;
                 let b = b.eval(env)?;
@@ -72,6 +83,7 @@ impl Expr {
                     Op::Gt => order(&a, &b)?.is_gt(),
                     Op::Ge => order(&a, &b)?.is_ge(),
                     Op::Or | Op::And => unreachable!(),
+                    _ => return arithmetic(*op, &a, &b),
                 };
                 Ok(Value::Bool(yes))
             }
@@ -83,6 +95,66 @@ impl Expr {
             .as_bool()
             .ok_or_else(|| "a condition must be boolean".into())
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Function {
+    Length,
+    Contains,
+    StartsWith,
+    EndsWith,
+    Get,
+}
+
+impl Function {
+    fn apply(self, a: &Value, b: Option<&Value>) -> Result<Value, String> {
+        match (self, a, b) {
+            (Self::Length, Value::String(s), _) => Ok(s.chars().count().into()),
+            (Self::Length, Value::Array(v), _) => Ok(v.len().into()),
+            (Self::Length, Value::Object(v), _) => Ok(v.len().into()),
+            (Self::Contains, Value::Array(v), Some(item)) => Ok(v.contains(item).into()),
+            (Self::Contains, Value::Object(v), Some(Value::String(key))) => {
+                Ok(v.contains_key(key).into())
+            }
+            (Self::Contains, Value::String(s), Some(Value::String(part))) => {
+                Ok(s.contains(part.as_str()).into())
+            }
+            (Self::StartsWith, Value::String(s), Some(Value::String(part))) => {
+                Ok(s.starts_with(part.as_str()).into())
+            }
+            (Self::EndsWith, Value::String(s), Some(Value::String(part))) => {
+                Ok(s.ends_with(part.as_str()).into())
+            }
+            (Self::Get, Value::Object(v), Some(Value::String(k))) => {
+                Ok(v.get(k).cloned().unwrap_or_default())
+            }
+            (Self::Get, Value::Array(v), Some(index)) => {
+                let i = index
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("expected an array index")?;
+                Ok(v.get(i).cloned().unwrap_or_default())
+            }
+            _ => Err("invalid function arguments".into()),
+        }
+    }
+}
+
+fn arithmetic(op: Op, a: &Value, b: &Value) -> Result<Value, String> {
+    let (a, b) = a
+        .as_i64()
+        .zip(b.as_i64())
+        .ok_or("arithmetic expects two signed integers")?;
+    match op {
+        Op::Add => a.checked_add(b),
+        Op::Sub => a.checked_sub(b),
+        Op::Mul => a.checked_mul(b),
+        Op::Div => a.checked_div(b),
+        Op::Rem => a.checked_rem(b),
+        _ => unreachable!(),
+    }
+    .map(Value::from)
+    .ok_or_else(|| "integer overflow or division by zero".into())
 }
 
 fn order(a: &Value, b: &Value) -> Result<Ordering, String> {
@@ -115,7 +187,7 @@ struct Parser<'a> {
     remaining: u8,
 }
 
-const OPS: [(&str, Op, u8); 8] = [
+const OPS: [(&str, Op, u8); 13] = [
     ("||", Op::Or, 1),
     ("&&", Op::And, 2),
     ("==", Op::Eq, 3),
@@ -124,6 +196,11 @@ const OPS: [(&str, Op, u8); 8] = [
     (">=", Op::Ge, 4),
     ("<", Op::Lt, 4),
     (">", Op::Gt, 4),
+    ("+", Op::Add, 5),
+    ("-", Op::Sub, 5),
+    ("*", Op::Mul, 6),
+    ("/", Op::Div, 6),
+    ("%", Op::Rem, 6),
 ];
 
 impl Parser<'_> {
@@ -141,7 +218,7 @@ impl Parser<'_> {
         }
         self.remaining -= 1;
         let mut lhs = if self.take("!") {
-            Expr::Not(Box::new(self.expr(5, depth + 1)?))
+            Expr::Not(Box::new(self.expr(7, depth + 1)?))
         } else if self.take("(") {
             let value = self.expr(0, depth + 1)?;
             if !self.take(")") {
@@ -149,7 +226,7 @@ impl Parser<'_> {
             }
             value
         } else {
-            self.atom()?
+            self.atom(depth)?
         };
         loop {
             self.rest = self.rest.trim_start();
@@ -167,7 +244,7 @@ impl Parser<'_> {
         Ok(lhs)
     }
 
-    fn atom(&mut self) -> Result<Expr, String> {
+    fn atom(&mut self, depth: u8) -> Result<Expr, String> {
         self.rest = self.rest.trim_start();
         if self.rest.starts_with(['"', '\'']) {
             return self.string().map(|s| Expr::Literal(Value::String(s)));
@@ -176,17 +253,48 @@ impl Parser<'_> {
             .rest
             .starts_with(|c: char| c.is_ascii_digit() || c == '-')
         {
-            let length = self
-                .rest
-                .find(|c: char| !c.is_ascii_digit() && !".eE+-".contains(c))
-                .unwrap_or(self.rest.len());
-            let (num, rest) = self.rest.split_at(length);
-            self.rest = rest;
-            return serde_json::from_str(num)
+            let mut end = 0;
+            let mut exponent = false;
+            for (i, c) in self.rest.char_indices() {
+                if !(c.is_ascii_digit()
+                    || matches!(c, '.' | 'e' | 'E')
+                    || (i == 0 || exponent) && matches!(c, '+' | '-'))
+                {
+                    break;
+                }
+                exponent = matches!(c, 'e' | 'E');
+                end = i + 1;
+            }
+            let (raw, tail) = self.rest.split_at(end);
+            self.rest = tail;
+            return serde_json::from_str(raw)
                 .map(Expr::Literal)
                 .map_err(|_| "invalid number".into());
         }
         let first = self.word()?;
+        if self.take("(") {
+            let function = match first.as_str() {
+                "length" => Function::Length,
+                "contains" => Function::Contains,
+                "starts_with" => Function::StartsWith,
+                "ends_with" => Function::EndsWith,
+                "get" => Function::Get,
+                _ => return Err("unknown expression function".into()),
+            };
+            let a = Box::new(self.expr(0, depth + 1)?);
+            let b = if function == Function::Length {
+                None
+            } else {
+                if !self.take(",") {
+                    return Err("missing second argument".into());
+                }
+                Some(Box::new(self.expr(0, depth + 1)?))
+            };
+            if !self.take(")") {
+                return Err("missing closing parenthesis".into());
+            }
+            return Ok(Expr::Function(function, a, b));
+        }
         match first.as_str() {
             "true" => return Ok(Expr::Literal(Value::Bool(true))),
             "false" => return Ok(Expr::Literal(Value::Bool(false))),

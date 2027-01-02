@@ -14,6 +14,22 @@ fn request(run: &mut Run<'_>, t: u64) -> Dispatch {
 }
 
 #[test]
+fn sequential_iteration_reuses_the_current_lane() {
+    let branches = ["[{id: batch,for_each: [1],as: n,do: [{id: item,run: [read]}]}]"; 32].join(",");
+    let plan = Workflow::parse(&format!(
+        "version: 1\nsteps: [{{id: all, parallel: [{branches}]}}]"
+    ))
+    .expect("parallel");
+    let mut run = plan.start(Map::new(), plan.required()).expect("start");
+    let tickets: Vec<_> = (0..32).map(|_| request(&mut run, 0).ticket).collect();
+    for id in tickets {
+        run.complete(id, 1, Completion::Success(json!(1)))
+            .expect("receipt");
+    }
+    assert!(matches!(run.poll(2), Ok(Event::Complete(_))));
+}
+
+#[test]
 fn preflight_and_two_hosts_share_one_plan() {
     let doc = Workflow::parse(include_str!("../../examples/reminders.yml")).unwrap();
     assert_eq!(doc.name(), "Prepare reminders");
@@ -96,7 +112,7 @@ fn preflight_rejects_invalid_documents_before_dispatch() {
         "version: 1\nsteps: [{id: x, agent: {}}]",
         "version: 1\nsteps: [{id: x, agent: {}, prompt: ' '}]",
         "version: 1\nsteps: [{id: x, agent: {}, prompt: 'Hi ${{ inputs }}'}]",
-        "version: 1\nsteps: [{id: x, agent: {skills: [a]}, prompt: Hi}]",
+        "version: 1\nsteps: [{id: x, agent: {skills: [a, a]}, prompt: Hi}]",
         "version: 1\nsteps: [{id: x, agent: {tools: [a, a]}, prompt: Hi}]",
         "version: 1\nsteps: [{id: x, agent: {file: ../a.md}, prompt: Hi}]",
         "version: 1\nsteps: [{id: x, agent: {}, prompt: Hi, with: text}]",
@@ -502,4 +518,96 @@ outputs: ${{ steps.label.result }}
     let inputs = Map::from_iter([("record".into(), json!({"end}}key":"${{ text }}"}))]);
     let mut run = plan.start(inputs, plan.required()).unwrap();
     assert!(matches!(run.poll(0),Ok(Event::Complete(v)) if v=="${{ text }}: }} ${{ literal }}"));
+}
+
+#[test]
+fn composition_preserves_state_and_expression_types() {
+    let source = r"version: 1
+imports: {advance: tasks/advance.yml}
+steps:
+  - id: count
+    repeat: 5
+    as: cursor
+    initial: 0
+    while: cursor < 8
+    until: cursor == 6
+    do:
+      - id: next
+        call: advance
+        with: {n: '${{ cursor }}'}
+  - id: select
+    for_each: [1,2,3,4,5]
+    as: item
+    continue_if: item % 2 == 0
+    break_if: item == 4
+    do:
+      - {id: compute, set: '${{ steps.count.result + item * 2 }}'}
+  - id: size
+    assert: length(steps.select.result) == 2 && contains(steps.select.result, 12)
+outputs: ${{ get(steps.select.result, 0) }}
+";
+    let def = "inputs: {n: {type: integer}}\nsteps: [{id: add, set: '${{ inputs.n + 2 }}'}]";
+    assert!(Workflow::parse(source).is_err());
+    let plan = Workflow::parse_with(source, |path| {
+        assert_eq!(path, "tasks/advance.yml");
+        Ok(def.into())
+    })
+    .unwrap();
+    let mut run = plan.start(Map::new(), plan.required()).unwrap();
+    assert!(matches!(run.poll(0).unwrap(),Event::Complete(value) if value==8));
+    assert!(
+        Workflow::parse_with(&source.replace("tasks/", "../"), |_| panic!("unsafe read")).is_err()
+    );
+    assert!(
+        Workflow::parse_with(source, |_| Ok("steps: [{id: x, call: advance}]".into())).is_err()
+    );
+}
+
+#[test]
+fn bounded_each_refills_available_slots_and_collects_in_order() {
+    let plan = Workflow::parse(
+        r"version: 1
+connections: [github]
+steps:
+  - id: check
+    for_each: [1,2,3]
+    concurrency: 2
+    as: pr
+    do:
+      - id: review
+        openapi: github.review
+        with: {number: '${{ pr }}'}
+",
+    )
+    .unwrap();
+    assert!(plan.start(Map::new(), &BTreeSet::new()).is_err());
+    let mut run = plan.start(Map::new(), plan.required()).unwrap();
+    let a = request(&mut run, 0);
+    let b = request(&mut run, 0);
+    assert!(matches!(run.poll(0).unwrap(), Event::Waiting { .. }));
+    run.complete(b.ticket, 1, Completion::Success(json!(2)))
+        .unwrap();
+    let c = request(&mut run, 2);
+    assert!(matches!(c.action,Action::Api{arguments,..} if arguments["number"]==3));
+    for (ticket, n) in [(c.ticket, 3), (a.ticket, 1)] {
+        run.complete(ticket, 3, Completion::Success(json!(n)))
+            .unwrap();
+    }
+    assert!(matches!(run.poll(4).unwrap(),Event::Complete(v) if v==json!([1,2,3])));
+}
+
+#[test]
+fn bounded_failures_do_not_dispatch_later_effects() {
+    for step in [
+        "repeat: 2, as: n, until: false, do: [{id: inner, set: 1}]",
+        "set: '${{ 1 / 0 }}'",
+        "set: '${{ 9223372036854775807 + 1 }}'",
+    ] {
+        let plan = Workflow::parse(&format!(
+            "version: 1\nsteps: [{{id: bad, {step}}}, {{id: x, run: [write]}}]"
+        ))
+        .unwrap();
+        let mut run = plan.start(Map::new(), plan.required()).unwrap();
+        assert!(matches!(run.poll(0).unwrap(), Event::Failed(_)));
+    }
 }

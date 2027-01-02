@@ -11,6 +11,9 @@ description = "Public API for typed YAML workflows, scripts and optional async e
 
 [features]
 default = []
+credentials = ["runner", "canonic-workflow-kit-runner/credentials"]
+durable = ["runner", "canonic-workflow-kit-runner/durable"]
+desktop = ["runner", "canonic-workflow-kit-runner/desktop"]
 runner = ["dep:canonic-workflow-kit-runner"]
 agents = ["runner", "canonic-workflow-kit-runner/agents"]
 connections = ["runner", "canonic-workflow-kit-runner/connections"]

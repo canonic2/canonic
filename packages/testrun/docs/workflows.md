@@ -80,6 +80,12 @@ defaults. Supply strings directly. Supply other types as JSON.
   in `with`. Its private steps stay local. The suite reports test outcomes
   and evidence. Use assertions to check the values you care about.
 
+Use `imports` to load definitions from the project root. Keep these files
+outside the goal discovery paths. Use `repeat` with `initial`, `as`, `do`
+and a numeric limit for stateful loops. See the
+[workflow format](../../workflow-kit/docs/format.md) for conditions, collection
+functions, integer arithmetic and concurrent iteration.
+
 ## Run programs and scripts
 
 Declare a program under the CLI project's `cli.binaries` in `testrun.yml`
@@ -195,6 +201,14 @@ and replace hyphens with underscores. Testrun masks known secrets in text
 evidence. Keep sensitive values out of screenshots, files and transformed
 output.
 
+For named operations set the connection's `access` to a map such as
+`{"api":{"issue":{"kind":"openapi","method":"GET","path":"/issues/{id}"}}}`.
+With alias `repo`, use `openapi: repo.issue` and `with: {id: 12}`. The
+`graphql` and `json_rpc` steps use the same syntax with the matching
+`kind` and a fixed `document` or `method` in the binding. Check `status`
+and `body` on the result. Desktop steps require a host with a trusted
+desktop session and are unavailable in suites.
+
 ## Share a test account by reference
 
 Grant teammates access in the password manager. Commit a
@@ -295,13 +309,14 @@ in the `TESTRUN_AGENT` environment variable:
 | `harness` | `claude` |
 | `executable` | Absolute path to the program |
 | `connection` | `claude` uses the login from `claude auth login`. `bedrock`, `vertex` and `foundry` use that provider's [environment settings](https://code.claude.com/docs/en/third-party-integrations) |
+| `skills` | Optional map from skill names to approved instruction text. Only names selected in the agent definition are included |
 | `model` | Optional default. An agent's own `model` comes first |
 
 Each question uses that account and can cost money. Use a test account where
 you can.
 
 - The agent sees only its instructions, the prompt and the `with` data. It gets
-  no tools, project instructions, personal settings, skills, MCP servers or
+  no tools, project instructions, personal settings, unselected skills, MCP servers or
   earlier conversations. Claude Code adds basic facts such as the date and
   operating system. Testrun refuses a workflow that lists `tools` or another
   harness.

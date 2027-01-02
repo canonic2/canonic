@@ -347,11 +347,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-agent-kit-acp"
+version = "0.21.0"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-terminal",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "canonic-agent-kit-codex"
+version = "0.21.0"
+dependencies = [
+ "canonic-agent-kit-context",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-usage",
+ "canonic-mcp-kit",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "canonic-agent-kit-context"
+version = "0.21.0"
+dependencies = [
+ "canonic-agent-kit-protocol",
+ "serde",
+]
+
+[[package]]
 name = "canonic-agent-kit-core"
 version = "0.21.0"
 dependencies = [
  "clap",
  "serde",
+]
+
+[[package]]
+name = "canonic-agent-kit-dispatch"
+version = "0.21.0"
+dependencies = [
+ "canonic-agent-kit-acp",
+ "canonic-agent-kit-codex",
+ "canonic-agent-kit-context",
+ "canonic-agent-kit-files",
+ "canonic-agent-kit-protocol",
+ "canonic-agent-kit-worktree",
+ "getrandom 0.4.4",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "unicode-general-category",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -365,6 +423,17 @@ dependencies = [
  "sha2",
  "thiserror 2.0.27",
  "toml_edit",
+]
+
+[[package]]
+name = "canonic-agent-kit-protocol"
+version = "0.21.0"
+dependencies = [
+ "canonic-agent-kit-core",
+ "canonic-agent-kit-terminal",
+ "canonic-mcp-kit",
+ "serde_json",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -401,6 +470,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-agent-kit-terminal"
+version = "0.21.0"
+dependencies = [
+ "canonic-agent-kit-files",
+ "dirs",
+ "memchr",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "toml_edit",
+]
+
+[[package]]
 name = "canonic-agent-kit-usage"
 version = "0.21.0"
 dependencies = [
@@ -423,7 +506,9 @@ name = "canonic-connection-kit"
 version = "0.3.0"
 dependencies = [
  "canonic-connection-kit-accounts",
+ "canonic-connection-kit-credentials",
  "canonic-connection-kit-oauth",
+ "canonic-connection-kit-providers",
  "canonic-connection-kit-store",
 ]
 
@@ -444,6 +529,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "canonic-connection-kit-credentials"
+version = "0.3.0"
+dependencies = [
+ "canonic-connection-kit-oauth",
+ "canonic-connection-kit-providers",
+ "rustls",
+ "serde",
+ "thiserror 2.0.27",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "canonic-connection-kit-oauth"
 version = "0.3.0"
 dependencies = [
@@ -454,6 +552,23 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror 2.0.27",
+ "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-providers"
+version = "0.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-connection-kit-oauth",
+ "rustix",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "tempfile",
  "thiserror 2.0.27",
  "ureq",
  "url",
@@ -480,6 +595,16 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.27",
  "uuid",
+]
+
+[[package]]
+name = "canonic-driver-kit-desktop"
+version = "0.4.0"
+dependencies = [
+ "canonic-driver-kit-core",
+ "data-encoding",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -639,19 +764,24 @@ dependencies = [
 name = "canonic-workflow-kit-runner"
 version = "0.1.0"
 dependencies = [
+ "canonic-agent-kit-dispatch",
+ "canonic-agent-kit-files",
  "canonic-agent-kit-sessions",
  "canonic-connection-kit",
+ "canonic-driver-kit-desktop",
  "canonic-driver-kit-program",
  "canonic-driver-kit-selectors",
  "canonic-workflow-kit-engine",
  "canonic-workflow-kit-scripts",
  "futures-util",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
  "uuid",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

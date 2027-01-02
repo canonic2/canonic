@@ -14,6 +14,7 @@ mod yaml;
 
 pub use action::{
     Action, Agent, AgentSource, Capability, Driver, DriverArguments, Language, Source, Target,
+    safe_relative_path,
 };
 pub use contract::Contract;
 pub use execution::{Completion, Dispatch, Event, Failure, FailureKind, Run, RunError};

@@ -20,6 +20,7 @@ struct Fields {
     harness: Option<String>,
     model: Option<String>,
     tools: Vec<String>,
+    skills: Vec<String>,
     instructions: Option<String>,
 }
 
@@ -59,12 +60,17 @@ impl Fields {
         {
             return Err("`tools` needs distinct, literal tool names".into());
         }
+        let skills: BTreeSet<_> = self.skills.iter().collect();
+        if skills.len() != self.skills.len() || skills.iter().any(|skill| !identifier(skill)) {
+            return Err("expected distinct skill names".into());
+        }
         template_free(&instructions, "instructions")?;
         Ok(Agent {
             description: self.description,
             harness: self.harness,
             model: self.model,
             tools: self.tools,
+            skills: self.skills,
             instructions,
         })
     }
@@ -289,7 +295,9 @@ mod tests {
 
     #[test]
     fn agent_files_refuse_ambiguous_content() {
-        let error = parse_agent("---\nharness: claude\nskills: [x]\n---\nBody").unwrap_err();
+        let selected = parse_agent("---\nharness: claude\nskills: [x]\n---\nBody").expect("skill");
+        assert_eq!(selected.skills, ["x"]);
+        let error = parse_agent("---\nharness: claude\nunknown: [x]\n---\nBody").unwrap_err();
         assert!(error.line > 1, "{error}");
         for text in [
             "---\nharness: claude\n",

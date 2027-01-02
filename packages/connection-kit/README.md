@@ -61,3 +61,20 @@ The main library re-exports account types at the crate root and exposes
 - [Connection guide](docs/README.md) covers storage, requests and sign-in.
 - [Development](DEVELOPMENT.md) describes the crate, features and checks.
 - [License](LICENSE) and [changelog](CHANGELOG.md)
+
+## Grant named API operations
+
+Bind `Access::Api` with a map from local operation names to `Api` values.
+Import a selected operation with `Api::from_openapi(&document, "getIssue")`
+or supply a reviewed path template and query keys. The importer accepts
+OpenAPI 3 JSON with inline path and query parameters and JSON request
+bodies. It ignores document servers. Validate application schemas separately.
+Each substituted segment must consist of URL unreserved characters and
+cannot be a dot segment. Query values are encoded separately.
+
+Use `Api::GraphQl` to pin a document or `Api::JsonRpc` to pin a method.
+Check `allows_api` at admission. Call `connections.api(alias, protocol, id, args)`
+then `send(timeout)` on a blocking worker. The protocol is `openapi`,
+`graphql` or `json_rpc`. Inspect the HTTP status and response body,
+including any protocol error fields. An API grant cannot issue generic
+HTTP requests.

@@ -39,6 +39,33 @@ projects:
 }
 
 use super::Inputs;
+
+#[test]
+fn imports_share_project_root_and_preflight_even_when_unused() {
+    let project = tempfile::tempdir().expect("project");
+    let root = project.path();
+    let file = root.join("child.yml");
+    let source = "version: 1\nimports: {child: child.yml}\nsteps: [{id: done, set: true}]";
+    std::fs::write(&file, "steps: [{id: check, set: true}]").expect("definition");
+    let load = || super::load(root, source.to_owned(), &Inputs::fixed(&[], &[]));
+    assert!(load().is_ok());
+    std::fs::write(file, "steps: [{id: check, desktop: press}]").expect("definition");
+    assert!(load().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_symlinks_must_stay_under_the_approved_root() {
+    let project = tempfile::tempdir().expect("project");
+    let root = project.path().join("app");
+    std::fs::create_dir(&root).expect("root");
+    std::fs::write(root.join("in"), "ok").expect("inside");
+    std::fs::write(project.path().join("out"), "no").expect("outside");
+    std::os::unix::fs::symlink("in", root.join("local")).expect("alias");
+    std::os::unix::fs::symlink("../out", root.join("external")).expect("alias");
+    assert_eq!(super::project_file(&root, "local").as_deref(), Some("ok"));
+    assert!(super::project_file(&root, "external").is_none());
+}
 use crate::goal::run::{GoalResult, Options, Status};
 use crate::program::config::CliProject;
 use serde_json::{Value, json};
@@ -204,6 +231,34 @@ fn regression_static_driver_arguments_are_checked_before_the_first_effect() {
         let failure = super::load(dir.path(), source, &Inputs::fixed(&[], &[])).expect_err(fields);
         assert_eq!(failure.line, 8, "{fields}: {failure:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_api_operations_use_only_the_selected_test_grant() {
+    use axum::{Json, Router, routing::post};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/query",
+        post(|Json(body): Json<Value>| async move { Json(body) }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let binding=json!({"endpoint":format!("http://{address}/query"),"authentication":"anonymous","access":{"api":{"list":{"kind":"graphql","document":"query List { viewer { login } }"}}}}).to_string();
+    let source = r"version: 1
+connections: [repo]
+steps:
+  - id: query
+    graphql: repo.list
+    with: {page: 4}
+  - id: check
+    assert: steps.query.result.body.variables.page == 4 && starts_with(steps.query.result.body.query, 'query List')
+";
+    let env = [("TESTRUN_CONNECTION_REPO", binding.as_str())];
+    let result = goal(source, &env).await;
+    assert_eq!(result.status, Status::Passed, "{result:#?}");
+    let denied = goal(&source.replace("graphql:", "json_rpc:"), &env).await;
+    assert_eq!(denied.status, Status::Failed);
+    server.abort();
 }
 
 #[test]
@@ -732,7 +787,16 @@ fn agents_need_an_explicit_binding_and_enforceable_settings() {
         &bound,
     )
     .unwrap();
+    let mut approved: Value = serde_json::from_str(&binding).unwrap();
+    approved["skills"] = json!({"review":"Keep findings specific."});
+    let approved = approved.to_string();
+    load(
+        "agent: {skills: [review]}, prompt: Hi",
+        &[("TESTRUN_AGENT", &approved)],
+    )
+    .unwrap();
     for (step, problem) in [
+        ("agent: {skills: [all]}, prompt: Hi", "Skill unavailable"),
         ("agent: {file: tools.md}, prompt: Hi", "without tools"),
         ("agent: {harness: codex}, prompt: Hi", "cannot isolate"),
         ("agent: {model: Other}, prompt: Hi", "does not accept"),
@@ -764,6 +828,7 @@ fn bundled_editor_schema_accepts_the_examples_and_rejects_ambiguous_steps() {
     use canonic_workflow_kit::{SCHEMA, Workflow};
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     for source in [
+        "version: 1\nsteps: [{id: ask, agent: {skills: [review]}, prompt: Hi}]",
         include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/portable.yml"),
         include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/reminders.yml"),
         include_str!("../../../../../../workflow-kit/crates/workflow-kit/examples/spending.yml"),
@@ -784,10 +849,13 @@ fn bundled_editor_schema_accepts_the_examples_and_rejects_ambiguous_steps() {
         json!({"id":"wrong","http":"GET","connection":"api","body":{}}),
         json!({"id":"silent","agent":"helper"}),
         json!({"id":"both","agent":{},"prompt":"Hi","returns":"string","output":{}}),
-        json!({"id":"loose","agent":{"skills":["all"]},"prompt":"Hi"}),
+        json!({"id":"loose","agent":{"skills":"all"},"prompt":"Hi"}),
     ] {
         let value = json!({"version":1,"steps":[step]});
-        assert!(crate::schema::validate_at(&schema, &value, "workflow").is_err());
+        assert!(
+            crate::schema::validate_at(&schema, &value, "workflow").is_err(),
+            "unexpectedly accepted {value}"
+        );
     }
 }
 
