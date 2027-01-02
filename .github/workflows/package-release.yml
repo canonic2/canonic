@@ -319,6 +319,7 @@ jobs:
             mcp-kit) title="MCP Kit" ;;
             supervisor-kit) title="Supervisor Kit" ;;
             registry-kit) title="Registry Kit" ;;
+            storage-kit) title="Storage Kit" ;;
             tui-kit) title="TUI Kit" ;;
             lattice) title="Lattice" ;;
             *) echo "::error::No release title for $PACKAGE."; exit 1 ;;

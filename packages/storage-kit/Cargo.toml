@@ -1,0 +1,43 @@
+[package]
+name = "canonic-storage-kit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.102"
+publish = ["crates-io"]
+license-file = "LICENSE"
+description = "Standard per-user folders and safe private files for desktop and command-line applications"
+repository = "https://github.com/canonic2/canonic"
+include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+
+[dependencies]
+dirs = "7.0"
+tempfile = "3.27"
+thiserror = "2.0"
+
+[target.'cfg(unix)'.dependencies]
+# Open flags that refuse a link and don't wait on a pipe.
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Safe `fsync`: std's sync_all issues F_FULLFSYNC there.
+rustix = { version = "1.1", features = ["fs"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+mod_module_files = "warn"
+
+[profile.dev]
+debug = false
