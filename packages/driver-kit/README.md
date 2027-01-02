@@ -71,13 +71,14 @@ bundled. Depend on a component directly or select a platform feature on
 | `canonic-driver-kit-device` | Mobile actions, capability requests, lifecycle bounds and accessibility matching |
 | `canonic-driver-kit-android` | Android ADB transport, UI hierarchy, input, capture, network and playback drivers |
 | `canonic-driver-kit-ios` | iOS Simulator and physical iOS device automation, HID input, media and XCTest runner |
-| `canonic-driver-kit-desktop` | macOS, Windows and Linux desktop sessions and accessibility controls |
+| `canonic-driver-kit-desktop` | macOS, Windows and Linux desktop sessions and accessibility controls, and macOS scripts |
 | `canonic-driver-kit-program` | Isolated CLI command, PTY/vt100 terminal and MCP client target drivers |
 
 ## Guides
 
 - [Host guide](docs/README.md) explains the driver crates and platform prerequisites.
 - [Desktop sessions](docs/desktop.md) covers supported launch modes, helpers and interaction limits.
+- [Run scripts on macOS](docs/scripting.md) covers AppleScript and JavaScript for Automation.
 - [Actions and selectors](docs/actions.md) lists selector and request shapes.
 
 ## Development

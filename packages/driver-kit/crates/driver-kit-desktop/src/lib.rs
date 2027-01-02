@@ -1,9 +1,11 @@
 //! One authorized application per session. A host selects the adapter, target,
 //! launch policy and evidence destination. Input never uses the global desktop.
+//! [`scripting`] runs scripts outside any session.
 mod observation;
 mod session;
 
 pub mod native;
+pub mod scripting;
 
 use canonic_driver_kit_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
