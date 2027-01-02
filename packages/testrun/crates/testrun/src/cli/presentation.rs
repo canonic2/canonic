@@ -15,6 +15,14 @@ pub(super) fn line(message: &str) -> Result<()> {
     .map_err(output_error)
 }
 
+/// Print lines of text, then the command for the next page `value` names.
+pub(super) fn text(text: &str, value: &Value) -> Result<()> {
+    for row in text.lines() {
+        line(row)?;
+    }
+    page_hint(value)
+}
+
 fn page_hint(value: &Value) -> Result<()> {
     if let Some(hint) = crate::pagination::human::hint(std::env::args(), value) {
         line(&hint)?;
@@ -93,6 +101,10 @@ fn write_error(
     output.write_all(doc.render(width).as_bytes())
 }
 
+pub(super) fn batch_failed() -> Error {
+    Error::new("CLI_RESULT_FAILED", "One or more batch items failed")
+}
+
 pub(super) fn print_result(value: Value, machine: bool, title: &str) -> Result<()> {
     if value["batch"] == true {
         if machine {
@@ -105,10 +117,7 @@ pub(super) fn print_result(value: Value, machine: bool, title: &str) -> Result<(
                 .map_err(output_error)?;
         }
         if value["failed"].as_u64().is_some_and(|n| n > 0) {
-            return Err(Error::new(
-                "CLI_RESULT_FAILED",
-                "One or more batch items failed",
-            ));
+            return Err(batch_failed());
         }
         return Ok(());
     }

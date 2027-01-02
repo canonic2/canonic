@@ -12,4 +12,6 @@ pub use canonic_connection_kit_credentials as credentials;
 pub use canonic_connection_kit_oauth as oauth;
 #[cfg(feature = "providers")]
 pub use canonic_connection_kit_providers as providers;
+#[cfg(feature = "setup")]
+pub use canonic_connection_kit_setup as setup;
 pub use canonic_connection_kit_store as store;

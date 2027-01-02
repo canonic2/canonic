@@ -15,7 +15,8 @@
 ## Use existing credentials
 
 See [Named credentials](credentials.md) for password managers, encrypted
-files, infrastructure secrets, revocable access and sign-in.
+files, infrastructure secrets, revocable access and sign-in. To have people
+save their own website logins, [add the credential command](setup.md).
 
 ## Choose a store
 
@@ -25,6 +26,9 @@ Credential Manager on Windows and Secret Service on Linux. A missing or
 locked store returns an error. The library never silently chooses file or
 memory storage. Hosts that only need `store::Memory` or a custom
 `CredentialStore` can set `default-features = false`.
+
+To keep a single value such as a password, use `store::entries` with a service
+name of its own. Each value holds at most `store::ENTRY_BYTES`.
 
 Use an isolated memory store with synthetic secrets in tests. Its
 `set_failures` method simulates unavailable, locked and failed-write states.

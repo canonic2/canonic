@@ -1,0 +1,30 @@
+[package]
+name = "canonic-connection-kit-setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Saved website logins and a shared credential command for named connections"
+
+[dependencies]
+canonic-connection-kit-credentials.workspace = true
+canonic-connection-kit-oauth.workspace = true
+canonic-connection-kit-providers.workspace = true
+canonic-connection-kit-store = { workspace = true, features = ["native"] }
+canonic-storage-kit.workspace = true
+canonic-tui-kit.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

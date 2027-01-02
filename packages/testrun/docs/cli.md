@@ -56,6 +56,7 @@ Use the [MCP catalog](mcp.md#tool-catalog) for tool names and schemas.
 | `diagnostics` | [Plan, collect, query, and export diagnostic evidence](debugging.md) |
 | `setup` | Register, repair or remove Testrun's agent integration (`mcp setup` runs the same flow) |
 | `mcp serve`, `mcp setup` | Run the MCP server, or manage its agent registration |
+| `credential add\|list\|test\|remove` | Save and check [website logins](credentials.md) |
 | `signing setup` | Choose the default XCTest signing team |
 | `task stop` | End the host task and keep connected devices available to other clients |
 | `manager status\|blockers\|retry\|operation show\|stop\|drain` | Inspect and recover the background manager |
@@ -164,7 +165,7 @@ With `--json`, stdout contains the complete result object and stderr contains
 `{"error": ...}` on failure. The command exits nonzero on failure. A result
 containing `ok: false` stays complete on stdout and exits nonzero without a
 duplicate stderr error. JSON mode emits no human notices or interactive prompts.
-Argument errors exit 2; cancelled MCP setup or signing selection exits 130.
+Argument errors exit 2; cancelled MCP setup, signing selection or login setup exits 130.
 Other failures exit 1. A closed stdout pipe exits quietly. Help and version retain their ordinary
 command-line forms.
 

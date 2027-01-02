@@ -7,7 +7,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal};
 
-fn interactive() -> bool {
+pub(super) fn interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 

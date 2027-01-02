@@ -5,6 +5,7 @@ members = [
     "crates/connection-kit-credentials",
     "crates/connection-kit-oauth",
     "crates/connection-kit-providers",
+    "crates/connection-kit-setup",
     "crates/connection-kit-store",
 ]
 resolver = "3"
@@ -22,13 +23,17 @@ canonic-connection-kit-accounts = { path = "crates/connection-kit-accounts", ver
 canonic-connection-kit-credentials = { path = "crates/connection-kit-credentials", version = "=0.2.0" }
 canonic-connection-kit-oauth = { path = "crates/connection-kit-oauth", version = "=0.2.0" }
 canonic-connection-kit-providers = { path = "crates/connection-kit-providers", version = "=0.2.0", default-features = false }
+canonic-connection-kit-setup = { path = "crates/connection-kit-setup", version = "=0.2.0" }
 canonic-connection-kit-store = { path = "crates/connection-kit-store", version = "=0.2.0", default-features = false }
+canonic-storage-kit = { path = "../storage-kit", version = "0.1.0" }
+canonic-tui-kit = { path = "../tui-kit", version = "0.9.0" }
 
 aws-credential-types = "1.4"
 aws-sigv4 = "1.8"
 base64 = "0.23"
 keepass = { version = "0.20.1", default-features = false }
 keeper-secrets-manager-core = { version = "18.0.1", default-features = false }
+clap = { version = "4.6", features = ["derive"] }
 core-foundation = "0.10"
 dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] }
 getrandom = "0.4"

@@ -3,6 +3,7 @@ mod application;
 mod arguments;
 mod browser;
 mod builds;
+mod credential;
 mod diagnostics;
 mod entry;
 mod init;

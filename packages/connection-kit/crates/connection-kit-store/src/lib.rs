@@ -23,11 +23,13 @@ mod secret_service;
     any(test, all(feature = "test-support", target_os = "macos"))
 ))]
 const SERVICE: &str = "acme-connection-kit-test";
-/// keyring stores Windows passwords as UTF-16: 1,000 UTF-8 bytes need at most
-/// 2,000 UTF-16 bytes, below Credential Manager's 2,560-byte blob limit.
-/// Apply the same bound everywhere so token sets remain portable.
+/// The most bytes one of the [`Entries`] may hold on every platform.
+// keyring stores Windows passwords as UTF-16: 1,000 UTF-8 bytes need at most
+// 2,000 UTF-16 bytes, below Credential Manager's 2,560-byte blob limit.
+// Apply the same bound everywhere so token sets remain portable.
+pub const ENTRY_BYTES: usize = 1_000;
 #[cfg(any(feature = "native", test))]
-const CHUNK: usize = 1_000;
+const CHUNK: usize = ENTRY_BYTES;
 // Preserve the wire prefix for existing multipart credentials.
 #[cfg(any(feature = "native", test))]
 const CHUNK_PREFIX: &str = "hub-chunks:";
@@ -92,6 +94,14 @@ pub fn system(service: &'static str) -> Arc<dyn CredentialStore> {
     Arc::new(Chunked(System(service)))
 }
 
+/// Open the same native store for single named values, such as a password the
+/// user typed. Use a service name that no [`system`] store uses.
+#[cfg(feature = "native")]
+#[must_use]
+pub fn entries(service: &'static str) -> Arc<dyn Entries> {
+    Arc::new(System(service))
+}
+
 fn encode(secret: &Secret) -> Result<Zeroizing<String>, StoreError> {
     serde_json::to_string(secret)
         .map(Zeroizing::new)
@@ -132,16 +142,27 @@ fn part_name(id: &str, index: usize) -> String {
     }
 }
 
-/// Named string entries in a credential store, which [`Chunked`] joins into
-/// token sets.
-#[cfg(any(feature = "native", test))]
-trait Entries: Send + Sync {
+/// Named values in a credential store, each kept as one entry of at most
+/// [`ENTRY_BYTES`]. Use a [`CredentialStore`] for OAuth sessions.
+pub trait Entries: Send + Sync {
+    /// Read an entry. An absent entry returns `Ok(None)`.
+    /// # Errors
+    /// Reports a locked or unavailable store or a value that is not text.
     fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, StoreError>;
+    /// Whether an entry exists, without reading its value where the system
+    /// allows that.
+    /// # Errors
+    /// Reports a locked or unavailable store.
     fn contains(&self, name: &str) -> Result<bool, StoreError> {
         Ok(self.get(name)?.is_some())
     }
+    /// Save a value, replacing an earlier one.
+    /// # Errors
+    /// Reports a locked or unavailable store or a value it cannot hold.
     fn set(&self, name: &str, value: &str) -> Result<(), StoreError>;
-    /// Remove an entry; an absent entry is not an error.
+    /// Remove an entry. An absent entry is not an error.
+    /// # Errors
+    /// Reports a locked or unavailable store.
     fn remove(&self, name: &str) -> Result<(), StoreError>;
 }
 
@@ -326,6 +347,26 @@ impl Memory {
     }
 }
 
+impl Entries for Memory {
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+        self.check(false)?;
+        Ok(self.entries().get(name).cloned())
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), StoreError> {
+        self.check(true)?;
+        self.entries()
+            .insert(name.to_owned(), Zeroizing::new(value.to_owned()));
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), StoreError> {
+        self.check(true)?;
+        self.entries().remove(name);
+        Ok(())
+    }
+}
+
 impl CredentialStore for Memory {
     fn read(&self, id: &str) -> Result<Option<Secret>, StoreError> {
         self.check(false)?;
@@ -441,6 +482,20 @@ mod tests {
         store.set_failures(Failures::default());
         store.delete("acme").unwrap();
         assert_eq!(store.read("acme").unwrap(), None);
+    }
+
+    #[test]
+    fn memory_entries_replace_and_remove_exact_values() {
+        let store = Memory::default();
+        store.set("acme.password", " first\n$").unwrap();
+        store.set("acme.password", " second\n$").unwrap();
+        assert_eq!(
+            store.get("acme.password").unwrap().as_deref().unwrap(),
+            " second\n$"
+        );
+        store.remove("acme.password").unwrap();
+        store.remove("acme.password").unwrap();
+        assert!(!store.contains("acme.password").unwrap());
     }
 
     /// Raw entries in a map; removing `refuse` fails, as a store error would.

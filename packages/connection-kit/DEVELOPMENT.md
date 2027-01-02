@@ -22,6 +22,10 @@ Each member lives in `crates/` and inherits the version and lints.
 - `connection-kit-providers` owns the catalog, host resource interface and
   vendor adapters. It uses the OAuth client's TLS configuration. Tests
   supply synthetic host resources and fixture executables.
+- `connection-kit-setup` owns saved logins and the [credential command](docs/setup.md).
+  It uses the broker, providers and native store, Storage Kit for settings and
+  TUI Kit for questions. Tests use a scripted person, a memory store and
+  fixture executables, never a real vault.
 - `connection-kit-oauth` implements the [OAuth client](docs/oauth.md) and
   bearer challenge parsing. The host owns session metadata.
 - `connection-kit-store` owns memory and native stores. Platform adapters
@@ -31,7 +35,8 @@ Each member lives in `crates/` and inherits the version and lints.
 The facade's optional `providers` feature selects the provider and credential
 crates together. Its default `native` feature enables platform storage and
 forwards native password access only when providers are selected. Disabling
-default features keeps both paths free of native stores. Components never
+default features keeps both paths free of native stores. The optional `setup`
+feature adds the setup crate and always uses the native store. Components never
 depend on the facade.
 
 ## Focused checks
@@ -44,6 +49,7 @@ cargo nextest run --locked -p canonic-connection-kit-credentials --lib revocatio
 cargo nextest run --locked -p canonic-connection-kit-credentials --lib remote::
 cargo nextest run --locked -p canonic-connection-kit-providers --all-features --lib directory::
 cargo nextest run --locked -p canonic-connection-kit-providers --lib vendor_tools_receive_only
+cargo nextest run --locked -p canonic-connection-kit-setup
 cargo nextest run --locked -p canonic-connection-kit-oauth --lib tests::exchange
 cargo nextest run --locked -p canonic-connection-kit-store --no-default-features --lib memory_store
 ```
