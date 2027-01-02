@@ -423,8 +423,9 @@ colour, use a rectangle.
 | `size` | Pixels per em, at least 1 | required |
 | `weight` | 1 to 1000, usually 100 to 900 | `400` |
 | `italic` | `true` for italic | `false` |
-| `colour` | The fill | black |
-| `stroke` | An outline: `{ "colour": "#000000", "width": 4 }` | none |
+| `colour` | One fill of one colour | black |
+| `fill` | What fills the letters: a colour, a gradient or a list of them, as for [a shape](#fills-and-strokes) | the `colour` |
+| `stroke` | A line along the letters' edges, `{ "colour": "#000000", "width": 4 }`, or [a list of them](#fills-and-strokes) | none |
 | `width` | The width lines wrap at | no wrapping |
 | `align` | `left`, `center` or `right` | `left` |
 | `line_height` | A multiple of `size`, from 0.1 to 10 | `1.2` |
@@ -462,7 +463,156 @@ A shape is a `rectangle`, an `ellipse` or a `path`, with a `colour`, a
 ```
 
 `path` is SVG path data. It keeps its own coordinates, offset by `x` and `y`,
-unless you give an `anchor`.
+unless you give an `anchor`. [Fills and strokes](#fills-and-strokes) has
+gradients, several fills, and dashed, inside and outside lines.
+
+### Fills and strokes
+
+A shape and a text are painted the same way: fills first, then strokes over
+them. `colour` is one fill of one colour. For a gradient, several fills or
+several strokes, write `fill` and `stroke` in a file that says
+`"version": 2`:
+
+```json
+{
+  "version": 2,
+  "canvas": { "width": 1200, "height": 630, "colour": "#101820" },
+  "layers": [
+    { "id": "sky",
+      "shape": { "rectangle": { "width": 1200, "height": 630 },
+        "fill": { "linear": { "stops": ["#1b3a6b", "#101820"] } } } },
+    { "id": "sun", "x": 900, "y": 200, "anchor": "center",
+      "shape": { "ellipse": { "width": 320, "height": 320 },
+        "fill": { "radial": { "stops": ["#ffcc00", "#ffcc0000"] } } } },
+    { "id": "card", "x": 80, "y": 330,
+      "shape": { "rectangle": { "width": 520, "height": 220, "radius": 24 },
+        "fill": [
+          "#ffffff",
+          { "linear": { "from": "left", "to": "right", "stops": ["#ffcc0060", "#ffcc0000"] } }
+        ],
+        "stroke": { "colour": "#ffcc00", "width": 4, "align": "inside" } } }
+  ]
+}
+```
+
+The sky runs from blue at the top to the canvas's colour at the bottom. The
+sun fades out from its centre. The card is white with a yellow tint laid
+over its left side, and a line just inside its edge.
+
+#### Paints
+
+A paint is what a fill or a stroke is painted with. Write it as:
+
+- a colour: `"#ffcc00"`, or `"#ffcc0080"` with alpha;
+- or an object with exactly one of `colour`, `linear`, `radial` and `conic`,
+  and an `opacity` from 0 to 1 when you want one:
+  `{ "colour": "#ffcc00", "opacity": 0.5 }`.
+
+`fill` is one paint, or a list of up to 16, drawn bottom to top. Write
+`colour` or `fill`, never both. A shape or a text with neither a fill nor a
+stroke is filled black, and `"fill": []` keeps the layer's box and paints
+nothing.
+
+#### Gradients
+
+A gradient lies on the layer's own box, so it follows the layer when it
+moves, scales or turns. Its points are written like an `origin`: one of the
+nine anchor names, or `[across, down]` as shares of the box, where `[0, 0]`
+is the top left corner and `[1, 1]` the bottom right.
+
+| Gradient | Fields | Default |
+| --- | --- | --- |
+| `linear` | `from` and `to`, the two points the colours run between | `top` to `bottom` |
+| `radial` | `at`, the centre, and `radius`, how far out the last colour lies: a share of the box's width across and of its height down | `center` and `0.5` |
+| `conic` | `at`, the centre, and `angle`, where the first colour lies, in degrees clockwise from straight up | `center` and `0` |
+
+Each has `stops`, a list of 2 to 256 colours, evenly spaced. To place them
+yourself, write every stop with its offset from 0 to 1:
+
+```json
+{ "linear": { "from": "left", "to": "right", "stops": [
+  { "colour": "#1b3a6b", "offset": 0 },
+  { "colour": "#ffcc00", "offset": 0.7 },
+  { "colour": "#ffffff", "offset": 1 }
+] } }
+```
+
+Offsets never go back, and two stops at the same offset make a hard edge.
+Give every stop an offset, or none. The first and the last colour carry on
+past their stops.
+
+A linear and a radial gradient stretch with the box. Between two opposite
+corners, one colour runs along the other diagonal, and a radial gradient in
+a wide box is a wide ellipse. A conic gradient keeps true angles.
+
+A linear gradient needs two different points, and a `radius` is at least
+`0.0001`. For one flat colour, write a colour.
+
+To fade a colour out, end on the same colour without alpha: `"#ffcc00"` to
+`"#ffcc0000"`. `transparent` is black without alpha, so a gradient towards
+it turns grey on the way.
+
+#### Strokes
+
+A stroke is a paint with a `width`:
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `width` | The line's width | required |
+| `colour`, `linear`, `radial`, `conic`, `opacity` | The line's paint, as for a fill | one of the four is required |
+| `align` | `center` puts half the line on each side of the edge; `inside` and `outside` put all of it on one side of a closed shape's edge | `center` |
+| `cap` | How an open line and a dash end: `butt` at the end, `round` with a half circle past it, `square` half the width past it | `butt` |
+| `join` | How the line turns a corner: `miter` to a point, `round`, or `bevel` cut straight | `miter`, and `round` for text |
+| `miter_limit` | How long a corner's point may get, in half widths, before the corner is cut off instead: 1 to 100 | `4` |
+| `dash` | The lengths of a line and of the gap after it, repeated along the edge: `[12, 6]`, or up to 32 lengths in pairs | a solid line |
+| `dash_offset` | How far into its `dash` the line starts | `0` |
+
+`stroke` is one stroke, or a list of up to 16, drawn bottom to top over the
+fills:
+
+```json
+[
+  { "id": "dotted", "x": 80, "y": 80,
+    "shape": { "path": "M0 0 H400",
+      "stroke": { "colour": "#ffffff", "width": 6, "dash": [0, 14], "cap": "round" } } },
+  { "id": "badge", "x": 700, "y": 40,
+    "shape": { "ellipse": { "width": 160, "height": 160 }, "fill": "#1b3a6b",
+      "stroke": [
+        { "colour": "#ffffff", "width": 10, "align": "outside" },
+        { "colour": "#ffcc00", "width": 4, "align": "outside" }
+      ] } }
+]
+```
+
+The first layer is a dotted line: a dash of no length with round ends is a
+dot, here one every 14 pixels. The badge has a yellow line around it and a
+white ring around that, because the wider white line is drawn first.
+
+A few things to know:
+
+- **`inside` and `outside` need a closed shape.** A rectangle, an ellipse,
+  text and a path whose every part ends in `Z` have an inside. On a path
+  left open the line is drawn along the path, half on each side, and the
+  notes say so.
+- **A dot needs round or square ends.** With the default `butt` cap a dash
+  of no length draws nothing. When every dash of a stroke is like that, the
+  notes say so.
+- **A `cap` is for ends.** The line around a closed shape has none, so its
+  `cap` only shows when it is dashed.
+- **A path takes up to a million dashes.** Past that the line is not drawn.
+  Use longer dashes, or a shorter path.
+
+#### Change a fill or a stroke with an edit
+
+[`set`](#the-operations) changes fields by name and replaces a list whole.
+So:
+
+- To move a layer from `colour` to `fill`, take `colour` away in the same
+  operation:
+  `{"set": {"layer": "card", "properties": {"shape": {"colour": null, "fill": ["#ffffff", "#ffcc0040"]}}}}`.
+- To change one of several fills or strokes, give the whole list again.
+- A single stroke written as an object takes one field at a time:
+  `{"shape": {"stroke": {"width": 6}}}` keeps its colour.
 
 ### Groups
 
@@ -727,11 +877,12 @@ Windows. The format gives the extension.
   `image compose` draws it.
 - **A layer's setting** writes that layer alone on a transparent ground,
   cut to what it draws: a 32 × 32 logo gives a 32 × 32 file at a scale of 1,
-  wherever it sits on its artboard. A `stroke` counts, since half of the
-  line lies outside the shape: the same logo with a line 4 wide around it
-  gives a 36 × 36 file. The layer keeps its own clip, opacity
-  and transforms and those of its groups. A group is written with
-  everything in it.
+  wherever it sits on its artboard. A `stroke` counts for what lies outside
+  the shape: the same logo with a line 4 wide around it gives a 36 × 36
+  file, since half of a centred line is outside, a 40 × 40 file when the
+  line is `outside`, and a 32 × 32 file when it is `inside`. The layer
+  keeps its own clip, opacity and transforms and those of its groups. A
+  group is written with everything in it.
 - A **hidden** layer with settings is still written. That is how you keep
   the states of an icon in one file and ship each of them.
 
@@ -1862,6 +2013,9 @@ images follow the [limits for editing](agent-tools.md#inspect-and-edit-images).
 Pictures are drawn with 8 bits per channel, in sRGB unless the file names
 [Display P3](#work-in-display-p3).
 
+A shape or a text takes up to 16 [fills and 16 strokes](#fills-and-strokes),
+a gradient up to 256 stops and a dash up to 32 lengths.
+
 Faded, blended and clipped groups are each drawn on a surface of their own
 before they join the picture. A file that nests very many of them over the
 same large area is refused with a message that says so; nest fewer, or draw
@@ -1893,7 +2047,7 @@ number: `"1"`, `1.5` and `null` are errors.
 | Version | What it adds |
 | --- | --- |
 | 1 | One `canvas` with its `layers`: images, colours, text, shapes, groups and clips |
-| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, and room for more layers |
+| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, [`fill`, several strokes](#fills-and-strokes) and a stroke's gradient, `opacity`, `align`, `cap`, `join`, `miter_limit`, `dash` and `dash_offset`, and room for more layers |
 
 Write the lowest version that covers what the file uses. A version 2 field
 in a file that says version 1, or says none, is an error that names the field
