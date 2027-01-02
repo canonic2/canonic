@@ -253,6 +253,7 @@ impl Host {
         {
             return Err("INPUT_STATE_CONFLICT".into());
         }
+        let epoch = self.input_epoch.load(Ordering::SeqCst);
         let scope = self.page_scope(page, frame, deadline).await?;
         let selector = locator.scoped_selector(scope.reference)?;
         let context = self
@@ -295,6 +296,18 @@ impl Host {
                     .explained(page, frame, Some(&locator), Some(action), error)
                     .await);
             }
+        }
+        // A debugger that owns the call may pause before any input.
+        let mut dragged = None;
+        if !caller_first {
+            let allowed = || {
+                let Some(id) = operation else { return Ok(()) };
+                self.controller_current(id, true)?;
+                self.input_admissible(id, epoch, deadline)
+            };
+            dragged = self
+                .approach(page, &scope, &locator, action, force, deadline, allowed)
+                .await?;
         }
         let mut params = json!({"selector":selector,"strict":true});
         let method = match &action {
@@ -383,6 +396,9 @@ impl Host {
                     .await;
             }
             return Err(error);
+        }
+        if let Some(at) = dragged {
+            self.pointer_at(page, at);
         }
         let observed = if let Some(condition) = postcondition {
             match self

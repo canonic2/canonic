@@ -1,5 +1,6 @@
 //! How a controller's pointer moves and looks. Neither changes what it can reach.
 use canonic_driver_kit_core::error::{Error, Result};
+pub use canonic_driver_kit_core::motion::Motion;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -13,18 +14,6 @@ pub struct Pointer {
     pub motion: Motion,
     /// Draw a cursor where the controller works. It never receives input.
     pub cursor: Option<Cursor>,
-}
-
-/// How the pointer reaches the next target.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Motion {
-    /// Appear there at once.
-    #[default]
-    Direct,
-    /// Travel there as a person's hand would, in up to
-    /// [`LONGEST`](canonic_driver_kit_core::motion::LONGEST).
-    Natural,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

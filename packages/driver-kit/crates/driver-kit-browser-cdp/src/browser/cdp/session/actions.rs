@@ -31,11 +31,12 @@ impl Worker {
         }
         let group = format!("testrun-action-{id}");
         let mut ancestors = Vec::new();
-        let guards = self
-            .ancestor_guards(
+        let ready = self
+            .approach(
                 id,
                 page,
                 &scope,
+                &locator,
                 &action,
                 force,
                 &group,
@@ -43,7 +44,7 @@ impl Worker {
                 deadline,
             )
             .await;
-        if let Err(error) = guards {
+        if let Err(error) = ready {
             for scope in &ancestors {
                 let _ = self.release_action_group(scope, &group).await;
             }
@@ -118,7 +119,7 @@ impl Worker {
         clippy::too_many_arguments,
         reason = "One owned action transaction carries its exact scope and cleanup group"
     )]
-    async fn action_target(
+    pub(super) async fn action_target(
         &mut self,
         id: Uuid,
         scope: &page::Scope,
@@ -170,15 +171,7 @@ impl Worker {
             if editing {
                 return Ok(Some(object));
             }
-            let pointer = matches!(
-                action,
-                Action::Click {}
-                    | Action::DoubleClick {}
-                    | Action::Hover {}
-                    | Action::Check { .. }
-                    | Action::Drag { .. }
-            );
-            if pointer {
+            if action.uses_pointer() {
                 let scrolled = self
                     .call_read(
                         id,
@@ -448,7 +441,7 @@ impl Worker {
         Ok(true)
     }
 
-    async fn release_action_group(
+    pub(super) async fn release_action_group(
         &mut self,
         scope: &page::Scope,
         group: &str,

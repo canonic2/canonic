@@ -34,6 +34,7 @@ mod native_tracing;
 mod navigation;
 mod owned_execution;
 mod performance_lifecycle;
+mod pointer_travel;
 #[cfg(all(feature = "acceptance-browser-public", target_os = "macos"))]
 mod popup_world;
 mod retained_allocation;

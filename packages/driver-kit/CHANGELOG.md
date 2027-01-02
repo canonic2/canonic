@@ -21,6 +21,11 @@
   cursor with your own color and label. See
   [Control a desktop](docs/desktop-control.md).
 - Plan natural pointer movement for any target with `motion::natural`.
+- Move the mouse naturally between browser actions with the context option
+  `pointerMotion: "natural"`. It is off by default and adds no wait then. See
+  [Actions and selectors](docs/actions.md#move-the-mouse-naturally-in-a-browser).
+- A Chrome drag that fails on its way now releases the button where it stopped
+  instead of dropping on the target.
 - Show any live H.264 source in private viewers with `Media::video_preview`.
 - **Breaking**. Applications own their tool catalogs, CLI translation, playback
   schemas, batch policy, UI pages and diagnostic plans. Migrate callers of

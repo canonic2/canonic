@@ -16,6 +16,7 @@ mod http_socks;
 mod http_storage_state;
 mod http_user_agent;
 mod network_response;
+mod pointer_travel;
 #[cfg(all(feature = "acceptance-browser-public", target_os = "macos"))]
 mod profile_startup;
 mod route_clear;

@@ -119,6 +119,9 @@ impl Worker {
             deadline,
         )
         .await?;
+        if self.natural(page) {
+            self.pointer_positions.insert(page, point);
+        }
         if matches!(action, Action::Hover {}) {
             return Ok(());
         }
@@ -286,6 +289,7 @@ impl Worker {
             .route(page, Some(Kind::Page))
             .map_err(resource_error)?
             .session_id;
+        let mut at = from;
         self.interactions.drags.remove(&session);
         self.call(
             id,
@@ -298,7 +302,7 @@ impl Worker {
         let result=async{
             self.call(id,Some(&session),"Input.dispatchMouseEvent",json!({"type":"mouseMoved","x":from.0,"y":from.1}),deadline).await?;
             self.call(id,Some(&session),"Input.dispatchMouseEvent",json!({"type":"mousePressed","x":from.0,"y":from.1,"button":"left","buttons":1,"clickCount":1}),deadline).await?;
-            for step in 1..=10 {let t=f64::from(step)/10.;self.call(id,Some(&session),"Input.dispatchMouseEvent",json!({"type":"mouseMoved","x":from.0+(to.0-from.0)*t,"y":from.1+(to.1-from.1)*t,"button":"left","buttons":1}),deadline).await?;}
+            self.drag_along(id,page,&session,&mut at,to,deadline).await?;
             self.drain()?;
             let drag_until=deadline.min(Instant::now()+Duration::from_millis(100));
             while !self.interactions.drags.contains_key(&session) && Instant::now()<drag_until {
@@ -312,7 +316,12 @@ impl Worker {
             }
             Ok::<(),Error>(())
         }.await;
-        let release=self.cleanup_call(Some(&session),"Input.dispatchMouseEvent",json!({"type":"mouseReleased","x":to.0,"y":to.1,"button":"left","buttons":0,"clickCount":1}),deadline.max(Instant::now()+Duration::from_secs(2))).await;
+        // A drag that stopped on its way must not drop on the target.
+        let end = if result.is_ok() { to } else { at };
+        if self.natural(page) {
+            self.pointer_positions.insert(page, end);
+        }
+        let release=self.cleanup_call(Some(&session),"Input.dispatchMouseEvent",json!({"type":"mouseReleased","x":end.0,"y":end.1,"button":"left","buttons":0,"clickCount":1}),deadline.max(Instant::now()+Duration::from_secs(2))).await;
         let disabled = self
             .cleanup_call(
                 Some(&session),

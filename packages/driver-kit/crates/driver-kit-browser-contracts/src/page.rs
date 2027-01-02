@@ -56,6 +56,19 @@ pub enum Action<Location> {
     },
 }
 impl<Location> Action<Location> {
+    /// Whether the mouse goes to the element for this action.
+    #[must_use]
+    pub fn uses_pointer(&self) -> bool {
+        match self {
+            Self::AtSource { action, .. } => action.uses_pointer(),
+            Self::Click {}
+            | Self::DoubleClick {}
+            | Self::Hover {}
+            | Self::Check { .. }
+            | Self::Drag { .. } => true,
+            _ => false,
+        }
+    }
     /// # Errors
     /// Reject malformed or out-of-bounds requests before dispatch.
     pub fn validate(

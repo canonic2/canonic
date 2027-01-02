@@ -1249,6 +1249,7 @@ mod native_input;
 mod navigation;
 mod page;
 mod performance;
+mod pointer_travel;
 mod profiling;
 mod pwa;
 mod read_url;
