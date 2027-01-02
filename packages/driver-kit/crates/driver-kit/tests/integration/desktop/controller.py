@@ -35,7 +35,8 @@ with (Path(sys.argv[1]) / scenario).open("x") as log:
                 for n in ids
             ]}
         elif op == "input" and scenario == "obscured":
-            reply = {"error": "TARGET_OBSCURED"}
+            press = request["action"]["kind"] == "press"
+            reply = {"error": "ELEMENT_NOT_FOUND" if press else "TARGET_OBSCURED"}
         elif op == "input" and scenario == "uncertain":
             reply = {"error": "INPUT_UNCERTAIN"}
         elif op == "input" and scenario == "lost":

@@ -1,7 +1,20 @@
 import AppKit
 
 final class Button: NSButton {
-    @objc func pressed() { title = "Done" }
+    var clicking = false
+    var history: [String] = []
+
+    // AppKit runs the button's action before this returns.
+    override func mouseDown(with event: NSEvent) {
+        clicking = true
+        super.mouseDown(with: event)
+        clicking = false
+    }
+
+    @objc func pressed() {
+        history.append(clicking ? "clicked" : "pressed")
+        title = history == ["pressed"] ? "Done" : history.joined(separator: " then ")
+    }
 }
 
 let application = NSApplication.shared

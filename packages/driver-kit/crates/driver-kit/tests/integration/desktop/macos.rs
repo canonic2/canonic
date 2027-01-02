@@ -272,6 +272,15 @@ fn desktop_live_controller_clicks_and_records_one_background_application() {
     let clip = controller.finish_recording().unwrap();
     assert!(clip.duration_ms >= 1000);
     assert_eq!(clip.bytes, fs::metadata(&file).unwrap().len());
+    let mut press = |at| {
+        controller.input(&Input::Press {
+            surface: window,
+            at,
+        })
+    };
+    // The title bar has nothing to press. A refusal leaves the controller usable.
+    assert_eq!(press([0.5, 0.1]).unwrap_err().code, "ELEMENT_NOT_FOUND");
+    press([0.5, 0.64]).unwrap();
     controller.close().unwrap();
 
     // The system counts this child's sound together with this test's other children.
@@ -293,9 +302,13 @@ fn desktop_live_controller_clicks_and_records_one_background_application() {
         pid: NonZeroU32::new(app.0.id()).unwrap(),
     };
     let mut session = Session::open(fixture.native(&owner), request).unwrap();
-    session
-        .read(&selector(json!({"role":"button","name":"Done"})))
-        .unwrap();
+    // The button got one mouse click, then one accessibility press, and nothing else.
+    let both = selector(json!({"role":"button","name":"clicked then pressed"}));
+    let after = std::time::Instant::now() + Duration::from_secs(4);
+    while session.read(&both).is_err() {
+        assert!(std::time::Instant::now() < after, "button did not get both");
+        std::thread::sleep(Duration::from_millis(75));
+    }
     session.close().unwrap();
 }
 

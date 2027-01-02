@@ -132,6 +132,7 @@ impl Pipe {
                         | "INVALID_ARGUMENT"
                         | "TARGET_OBSCURED"
                         | "TARGET_NOT_FOCUSED"
+                        | "ELEMENT_NOT_FOUND"
                         | "RECORDING_FAILED"
                         | "STREAM_FAILED"
                 ) =>

@@ -41,6 +41,13 @@ pub enum Input {
         #[serde(default)]
         modifiers: Vec<String>,
     },
+    /// Press the control under a point through accessibility. Uses no pointer
+    /// with either delivery, and reaches applications that ignore a `Click`
+    /// while they are in the background.
+    Press {
+        surface: SurfaceId,
+        at: [f64; 2],
+    },
     Drag {
         surface: SurfaceId,
         from: [f64; 2],
@@ -83,7 +90,7 @@ impl Input {
     /// Resolve key names and refuse invalid values.
     pub(super) fn encode(&self, timeout: Duration) -> Result<Value> {
         match self {
-            Self::Move { at, .. } => point(*at)?,
+            Self::Move { at, .. } | Self::Press { at, .. } => point(*at)?,
             Self::Click {
                 surface,
                 at,
