@@ -36,6 +36,37 @@ search returns `INCONCLUSIVE`, refresh the screen or narrow the selection.
 `{"value":"Ada"}`) and `element::Direction` (`up`, `down`, `left`, `right`)
 provide shared UI state and gesture direction types.
 
+## Move the mouse naturally in a browser
+
+By default the mouse appears at each target at once and nothing waits. To test
+hover effects and menus that follow the mouse, ask for natural movement when you
+create a context or launch a browser:
+
+```json
+{"viewport": {"width": 1280, "height": 720}, "deviceScaleFactor": 1, "pointerMotion": "natural"}
+```
+
+In Rust, set `pointer_motion: Motion::Natural` in `ContextOptions`. The mouse
+then travels to the target of every click, hover, check, drag and wheel action in
+that context. Each movement takes up to 1.2 seconds, and an element `drag` in
+Chrome makes two. Allow for that in the request's timeout, above all for a batch.
+Other contexts aren't affected.
+
+The page can react while the mouse is on its way, so it may already have seen
+movement when an error says that the action wasn't sent. An element action finds
+and checks its element again when the mouse arrives. Coordinate input goes to the
+point you gave, whatever is there by then. If the page navigates on the way, the
+action is refused.
+
+Some input keeps its own path: touch, a `mouse_move` with `steps` above 1, and
+everything a person does through the viewer. In Firefox and WebKit:
+
+- An element `drag` travels to its start, then drags at once. To drag naturally,
+  send `mouse_down`, `mouse_move` and `mouse_up`.
+- The mouse travels to the middle of an element, and the action then picks its
+  own point on it.
+- With `force`, an element that isn't on the page yet is reached at once.
+
 ## Native requests
 
 - **Browser:** `canonic_driver_kit::browser_core::Request` models navigation,

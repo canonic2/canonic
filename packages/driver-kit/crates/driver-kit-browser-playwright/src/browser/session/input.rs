@@ -20,7 +20,7 @@ enum Effect {
     },
     Touch,
 }
-struct Primitive {
+pub(super) struct Primitive {
     method: &'static str,
     params: Value,
     effect: Effect,
@@ -62,7 +62,7 @@ fn button(button: Button, down: bool, count: u8) -> Primitive {
         Effect::Button { button, down },
     )
 }
-fn move_to(x: f64, y: f64, steps: u16) -> Primitive {
+pub(super) fn move_to(x: f64, y: f64, steps: u16) -> Primitive {
     Primitive::call(
         "mouseMove",
         json!({"x":x,"y":y,"steps":steps}),
@@ -251,7 +251,21 @@ impl Host {
             .push(task);
     }
 
-    fn input_admissible(&self, id: Uuid, epoch: u64, deadline: Instant) -> Result<(), Error> {
+    /// Whether the page still shows the document and viewport that were observed.
+    fn observation_current(&self, page: Reference, observation: &Observation) -> Result<(), Error> {
+        let inputs = self.inputs.lock().expect("Browser input");
+        let epochs = inputs.epochs.get(&page).copied().unwrap_or_default();
+        if epochs != (observation.document_epoch, observation.viewport_epoch) {
+            return Err("INPUT_OBSERVATION_STALE".into());
+        }
+        Ok(())
+    }
+    pub(super) fn input_admissible(
+        &self,
+        id: Uuid,
+        epoch: u64,
+        deadline: Instant,
+    ) -> Result<(), Error> {
         self.admissible(id, deadline)?;
         if self.input_epoch.load(Ordering::SeqCst) != epoch {
             return Err("INPUT_CANCELLED".into());
@@ -269,13 +283,7 @@ impl Host {
         if scope.reference != observation.frame {
             return Err("DOCUMENT_CHANGED".into());
         }
-        {
-            let inputs = self.inputs.lock().expect("Browser input");
-            let epochs = inputs.epochs.get(&page).copied().unwrap_or_default();
-            if epochs != (observation.document_epoch, observation.viewport_epoch) {
-                return Err("INPUT_OBSERVATION_STALE".into());
-            }
-        }
+        self.observation_current(page, observation)?;
         let current = self
             .evaluate(&scope.wire, super::page::GEOMETRY, Value::Null, deadline)
             .await?;
@@ -314,7 +322,7 @@ impl Host {
         clippy::too_many_lines,
         reason = "Hold reservation, retained physical dispatch and uncertain-release quarantine form one input transaction"
     )]
-    async fn native_input(
+    pub(super) async fn native_input(
         &self,
         page: Reference,
         wire: &ObjectRef,
@@ -580,6 +588,19 @@ impl Host {
                         }
                     }
                 }
+                let mouse = point.filter(|_| !matches!(action, Action::TouchTap { .. }));
+                // A move with its own steps already says how to get there.
+                let planned = matches!(action, Action::MouseMove { steps: 2.., .. });
+                if let Some((x, y)) = mouse.filter(|_| !planned) {
+                    self.travel(page, [x, y], deadline, || {
+                        self.controller_current(id, true)?;
+                        if let Some(observed) = &observed {
+                            self.observation_current(page, observed)?;
+                        }
+                        self.input_admissible(id, epoch, deadline)
+                    })
+                    .await?;
+                }
                 for primitive in primitives(action)? {
                     self.input_admissible(id, epoch, deadline)?;
                     if !release(&primitive.effect) && !release_only {
@@ -588,12 +609,7 @@ impl Host {
                             self.input_geometry(page, observed, point, deadline).await?;
                         }
                         self.connection()?.event_barrier(deadline).await?;
-                        let inputs = self.inputs.lock().expect("Browser input");
-                        if inputs.epochs.get(&page).copied().unwrap_or_default()
-                            != (observed.document_epoch, observed.viewport_epoch)
-                        {
-                            return Err("INPUT_OBSERVATION_STALE".into());
-                        }
+                        self.observation_current(page, observed)?;
                     }
                     self.input_admissible(id, epoch, deadline)?;
                     if primitive.method.is_empty() {
@@ -611,6 +627,9 @@ impl Host {
                             completed_primitives += 1;
                         }
                     }
+                }
+                if let Some((x, y)) = mouse {
+                    self.pointer_at(page, [x, y]);
                 }
                 completed_actions += 1;
             }

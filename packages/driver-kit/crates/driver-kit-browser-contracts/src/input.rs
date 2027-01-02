@@ -245,6 +245,8 @@ impl Held {
 pub struct State {
     pub observations: BTreeMap<Reference, Observation>,
     pub held: BTreeMap<Reference, Held>,
+    /// Where each page's mouse last travelled, in viewport coordinates.
+    pub pointers: BTreeMap<Reference, [f64; 2]>,
     pub epochs: BTreeMap<Reference, (u64, u64)>,
 }
 impl State {
@@ -299,6 +301,7 @@ impl State {
     pub fn end(&mut self, page: Reference) {
         self.invalidate(page);
         self.held.remove(&page);
+        self.pointers.remove(&page);
         self.epochs.remove(&page);
     }
     #[must_use]

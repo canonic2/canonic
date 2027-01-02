@@ -49,8 +49,12 @@ impl ControlState {
         self.authority.credential(std::time::Instant::now())
             != *self.applied.lock().expect("Applied control")
     }
+    /// Whether a person controls the browser through the viewer.
+    pub fn viewed(&self) -> bool {
+        self.authority.status(std::time::Instant::now())["owner"] == "viewer"
+    }
     pub fn needs_poll(&self) -> bool {
-        self.active() || self.authority.status(std::time::Instant::now())["owner"] == "viewer"
+        self.active() || self.viewed()
     }
     pub fn reconcile(&self, pages: &[Reference]) {
         if self

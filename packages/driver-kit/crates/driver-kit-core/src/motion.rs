@@ -1,5 +1,24 @@
 //! Pointer movement that looks like a person's hand.
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
+
+/// How the pointer reaches the next target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    /// Appear there at once.
+    #[default]
+    Direct,
+    /// Travel there as a person's hand would, in up to [`LONGEST`].
+    Natural,
+}
+
+impl Motion {
+    #[must_use]
+    pub fn is_direct(&self) -> bool {
+        *self == Self::Direct
+    }
+}
 
 /// About one step per frame at 60 frames per second.
 const FRAME_MS: f64 = 16.0;
