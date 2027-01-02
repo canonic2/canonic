@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod controller;
 #[cfg(target_os = "macos")]
 mod macos;
 

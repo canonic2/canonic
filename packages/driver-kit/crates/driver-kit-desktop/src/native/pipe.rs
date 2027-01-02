@@ -107,6 +107,9 @@ impl Pipe {
                         | "INCONCLUSIVE"
                         | "LAUNCH_FAILED"
                         | "INVALID_ARGUMENT"
+                        | "TARGET_OBSCURED"
+                        | "TARGET_NOT_FOCUSED"
+                        | "RECORDING_FAILED"
                 ) =>
             {
                 Err(Error::new(&error, "desktop owner refused request"))
