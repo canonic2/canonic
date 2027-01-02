@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "canonic-connection-kit-accounts",
  "canonic-connection-kit-credentials",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit-accounts"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "canonic-connection-kit-oauth",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit-credentials"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "canonic-connection-kit-oauth",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit-oauth"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit-providers"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aws-credential-types",
  "aws-sigv4",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "core-foundation 0.10.1",
  "dbus-secret-service",

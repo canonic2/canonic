@@ -1,11 +1,15 @@
 # Connection Kit changelog
 
-## 0.2.0
+## 0.3.0
 
-- Share resource links across team configurations and match them against each host's approved binding. Provider previews omit private host settings.
-- Browse accounts, vaults, items and fields on supported providers. Search scoped Vault KV v2 folders and Doppler configs, sync Bitwarden and LastPass, renew Vault and OpenBao tokens and request current codes from 1Password CLI, Bitwarden, Proton Pass and Vault.
-- Added direct AWS, Bitwarden Vault Management API, Keeper SDK, KeePass database and Pulumi ESC readers alongside CLI alternatives.
-- Authorize single-use private sign-in over mutual TLS. Support user-mediated Apple Passwords, Google Password Manager and RoboForm handoffs and let a trusted service verify the expected identity.
+- Share provider references in team configuration and match them against a binding approved by each host. The optional `schema` feature on the providers crate describes the configuration format.
+- Replace `Provider::source()` with `Provider::shared_source()`. Callers receive an `Option<ProviderSource>` and must handle `None` for bindings that cannot be shared.
+- Read secrets directly through the AWS Secrets Manager API, Bitwarden Vault Management API, Keeper SDK, KeePass database reader or Pulumi ESC API. CLI readers remain available.
+- Browse accounts, vaults, items and fields on supported providers. Search Vault KV v2 folders and Doppler configurations, sync Bitwarden and LastPass, and renew Vault and OpenBao tokens.
+- Request current one-time codes from 1Password CLI, Bitwarden, Proton Pass and Vault.
+- Authorize a single private sign-in over mutual TLS. A trusted controller can request user approval for Apple Passwords, Google Password Manager or RoboForm and verify the account after sign-in.
+
+## 0.2.0
 
 - Separated `canonic-connection-kit-accounts`, `canonic-connection-kit-providers` and `canonic-connection-kit-credentials` into component crates alongside `canonic-connection-kit-oauth` and `canonic-connection-kit-store`. `canonic-connection-kit` continues to re-export account types at the root, `oauth` and `store`, and forwards `native`, `providers` and `test-support`.
 - Added the optional `providers` feature with typed secret provider references (`providers::Provider`, `providers::ADAPTERS`, `providers::Host`, `providers::Profile`) for OS Keychain, 1Password (Connect and CLI), Bitwarden (CLI and Secrets Manager), LastPass, Dashlane, NordPass, Proton Pass, KeePassXC, SOPS, Pulumi ESC, Vault, OpenBao, Akeyless, Doppler, AWS Secrets Manager, Azure Key Vault, Google Secret Manager, Keeper Secrets Manager, Infisical and CyberArk Conjur.

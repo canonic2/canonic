@@ -10,7 +10,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.102"
 publish = ["crates-io"]
@@ -18,11 +18,11 @@ license-file = "LICENSE"
 repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
-canonic-connection-kit-accounts = { path = "crates/connection-kit-accounts", version = "=0.2.0" }
-canonic-connection-kit-credentials = { path = "crates/connection-kit-credentials", version = "=0.2.0" }
-canonic-connection-kit-oauth = { path = "crates/connection-kit-oauth", version = "=0.2.0" }
-canonic-connection-kit-providers = { path = "crates/connection-kit-providers", version = "=0.2.0", default-features = false }
-canonic-connection-kit-store = { path = "crates/connection-kit-store", version = "=0.2.0", default-features = false }
+canonic-connection-kit-accounts = { path = "crates/connection-kit-accounts", version = "=0.3.0" }
+canonic-connection-kit-credentials = { path = "crates/connection-kit-credentials", version = "=0.3.0" }
+canonic-connection-kit-oauth = { path = "crates/connection-kit-oauth", version = "=0.3.0" }
+canonic-connection-kit-providers = { path = "crates/connection-kit-providers", version = "=0.3.0", default-features = false }
+canonic-connection-kit-store = { path = "crates/connection-kit-store", version = "=0.3.0", default-features = false }
 
 aws-credential-types = "1.4"
 aws-sigv4 = "1.8"
