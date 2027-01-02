@@ -111,7 +111,9 @@ form input on the canvas won't appear. When multiple canvases are open,
 read `view_show` and confirm the target. `page_inspect`, `page_snapshot`,
 `page_console` and `page_check` also accept the current selection.
 `config_show` lists pages. Pass `page` for its scenarios, sizes and lenses
-or `details: true` for all variants. `page_list` lists open private sessions.
+or `details: true` for all variants. A layered image page's scenarios are the
+pages of its file, each with the ids of its `artboards`. `page_list` lists
+open private sessions.
 
 For a new project, `project_setup` creates missing files in the connected
 folder. Use `dryRun: true` to preview changes, `starter: true` for an
@@ -766,6 +768,8 @@ workbench view set pages/contact.html --size mobile --json
 
 `view_set` replaces the selected artboard of the canvas used last, keeps
 the other artboards, and returns the canvas record after acknowledgement.
+The sidebar and the lens switcher go to what it shows: the target's page,
+and its `lens`, which is the design when the target names none.
 It does not reveal or focus the editor tab. A closed or disconnected canvas
 fails with `canvas_closed`; open or reload it and retry. If selection changes
 or the call times out, read `view_show` before retrying. The command uses the
@@ -785,6 +789,26 @@ workbench view set covers/night-drive.design.json --layer badge --layer title
 The page is shown with exactly those layers selected. `layers` holds up to
 100 ids, each once. It is refused with `invalid_target` for a page that is
 not a layered image, and when the artboard has no layer with one of the ids.
+
+A layered image with
+[several artboards](layered-images.md#show-a-file-with-several-artboards)
+is shown one artboard to a canvas artboard. Name the one you want with the
+target's `scenario`, the page of the file, and `artboard`:
+
+```sh
+workbench view set covers/launch.design.json --scenario launch --artboard wide --layer wide-photo
+```
+
+`view_show` then gives that artboard's `image` the `artboard` too, which the
+image tools take with the `file`. It is the artboard's id in the file, as
+`target.artboard` is, and not the `id` of the canvas artboard that shows it.
+
+The sidebar follows the artboard to its page, and the page's other artboards
+open beside it, with the one you named still selected and its layers still
+selected. When the canvas already shows the artboard you name, `view_set`
+selects it where it is and replaces nothing. A file larger than 4,096 on a
+side is shown at its size; to name it again from `view_show`'s target, leave
+`width` and `height` out.
 
 Page tools accept an optional MCP `timeout` in milliseconds up to 120,000.
 It includes time in the queue, opening the page and running its operations.

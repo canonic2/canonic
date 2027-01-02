@@ -95,8 +95,8 @@ zoom in. A page like this is called a layered image page.
 
 The artboard appears at the size of the file's `canvas`, 1200 × 1200 here.
 On the canvas, one unit of the file is one CSS pixel at 100% zoom, the same
-measure as an HTML page's artboard. A file with
-[several artboards](#keep-several-artboards-in-one-file) shows its first one.
+measure as an HTML page's artboard. A file with several artboards shows
+[each of them as an artboard](#show-a-file-with-several-artboards).
 
 What to expect:
 
@@ -112,7 +112,7 @@ What to expect:
 - **Size.** A layered image is its own size, so the size switcher is
   unavailable while its page shows, and the page's `sizes` are not used. To
   change the artboard, change `canvas.width` and `canvas.height`, or the
-  first artboard's `width` and `height` in a file with pages.
+  artboard's `width` and `height` in a file with pages.
 - **Colour.** The canvas shows sRGB. A file in
   [Display P3](#work-in-display-p3) is shown with its colours brought to
   sRGB; the pictures you save from it keep Display P3.
@@ -129,15 +129,92 @@ Limits of a layered image page:
 - You [select layers](#select-layers-on-the-canvas) on it, and change them in
   the file or with `image layer edit`: nothing is dragged or edited on the
   canvas.
-- It takes no annotations, and scenarios don't change what it shows.
+- It takes no annotations. `scenarios` listed for it in `workbench.yaml`
+  don't change what it shows, and a file with pages lists
+  [its own pages](#show-a-file-with-several-artboards) in their place.
 - The page tools for agents, such as `page_screenshot`, render HTML pages in
   a browser and refuse a layered image page. For its picture, use
-  `image_compose` with the same file; the refusal names it.
+  `image_compose` with the same file; the refusal names it, with the
+  artboard when the page shows one of several.
 - A [design-system export](design-system-export.md) has no reference
   screenshot of it.
 
 **Open on its own**, in the top bar, opens the page's picture as a PNG, drawn
 from the file as it is at that moment.
+
+### Show a file with several artboards
+
+A file with [pages](#keep-several-artboards-in-one-file) shows one of its
+pages at a time, with every artboard of that page on the canvas. Take the
+campaign file from that section, listed as a page:
+
+```yaml
+- label: Launch
+  src: covers/launch.design.json
+```
+
+Select **Launch** in the sidebar. The canvas shows **Square post** and
+**Link preview** together, each at its own `width` and `height`, in the
+order the file writes them. Artboards stand side by side while they fit in
+a row 1,600 units wide, and the next one starts a row below. These two are
+1,200 wide each, so **Link preview** is below **Square post**.
+
+- **Each artboard is labelled** with the page's label and its own `name`,
+  such as **Launch / Link preview**. An artboard without a name is labelled
+  from its `id`. A name written over several lines is shown on one.
+- **A file with several pages opens like a folder.** The sidebar lists its
+  pages under **Launch**, by `name`, as it lists an HTML page's
+  [scenarios](configuration.md#scenarios). Select one to see its artboards.
+  Selecting **Launch** itself shows the first page. A file with one page has
+  nothing to choose, so the sidebar shows only the page.
+- **Saving redraws what changed.** An edit to one artboard redraws that
+  artboard and leaves the others as they are. When you add, remove, rename,
+  resize or reorder an artboard, the sidebar and the canvas follow the file
+  a moment after the save. The artboards that are still on the page stay,
+  with the layers selected on them, in the file's new order.
+- **Renaming a page.** A page's new `name` shows in the sidebar a moment
+  after the save, and on its artboards' labels the next time you select the
+  page. When you change the `id` of the page that is showing, the canvas
+  goes to the file's first page.
+- **A problem in one artboard stays there.** An artboard that names a
+  missing photo, or is over 8,192 on a side, says so on its label while the
+  page's other artboards are drawn. A mistake in the file itself, such as
+  two layers with one id, shows on every artboard until it is fixed.
+- **Open on its own** opens the picture of the first artboard of the page
+  that is showing.
+
+Two rules decide what is listed:
+
+- **Ids that fit in an address.** A page or an artboard is listed when its
+  `id` is kebab-case, such as `link-preview`: lowercase letters and digits,
+  in words joined by hyphens, starting with a letter, and at most 100
+  characters. The [problems list](configuration.md#how-problems-are-reported)
+  names the ones that are left out. `image compose` and the other image
+  commands take any id, so you can give such an artboard a new `id` with
+  [`set`, or a page with `set-page`](#the-artboard-and-page-operations).
+- **32 artboards to a page.** The canvas shows the first 32 artboards of a
+  page that it can list, and the problems list names a page that has more.
+  Move the others to a page of their own with `reorder`.
+
+A page without artboards is not listed. A file with no artboard the canvas
+can list is shown as a file with one `canvas` is: its first artboard alone.
+
+Agents name an artboard of the file as they name any page's: `view_set`
+takes the file's page as the target's `scenario` and the artboard as its
+`artboard`. `config_show` with the page lists both.
+
+```sh
+workbench config show --page covers/launch.design.json --json
+workbench view set covers/launch.design.json --scenario launch --artboard wide
+```
+
+`view set` replaces the selected artboard with that one, at the artboard's
+own size. The sidebar then goes to the artboard's page, and the page's other
+artboards open beside it, with the one you named still selected. When the
+canvas already shows that artboard, `view set` selects it where it is.
+Without `--artboard` it shows the page's first artboard, and
+without `--scenario` the file's first page. An artboard is named together
+with the page that has it, unless that is the first page.
 
 ### Select layers on the canvas
 
@@ -209,9 +286,31 @@ answers `manager_upgrade_required`, an earlier version of Workbench is still
 running for the project: run `workbench manager stop` and try again.
 
 The selection belongs to the canvas you are looking at. It is not saved in
-the file, and it starts empty when the canvas is reloaded. In a file with
-[several artboards](#keep-several-artboards-in-one-file), only layers of the
-first one can be selected, since that is the one on show.
+the file, and it starts empty when the canvas is reloaded.
+
+In a file with [several artboards](#show-a-file-with-several-artboards),
+each artboard on the canvas has a selection of its own layers. Its `target`
+names the `artboard`, with the `scenario` unless that is the file's first
+page, and its `image` names the `artboard` to give the image commands beside
+the `file`:
+
+```json
+{
+  "id": "board-2",
+  "target": { "page": "covers/launch.design.json", "artboard": "wide" },
+  "image": {
+    "file": "/Users/dev/Code/acme/example-app/covers/launch.design.json",
+    "artboard": "wide",
+    "selected": [{ "id": "wide-photo", "kind": "image" }]
+  }
+}
+```
+
+To select layers of one artboard, name it:
+
+```sh
+workbench view set covers/launch.design.json --artboard wide --layer wide-photo
+```
 
 ## Layers
 
@@ -483,8 +582,8 @@ You do not have to write artboards and pages by hand:
 [`image artboard edit`](#change-artboards-and-pages) adds, copies, resizes
 and reorders them, and turns a file with one `canvas` into one with pages.
 
-[On the canvas](#see-it-on-the-canvas), a file with pages shows its first
-artboard.
+[On the canvas](#show-a-file-with-several-artboards), a file with pages shows
+one page at a time, with every artboard of that page.
 
 ## Work in Display P3
 
