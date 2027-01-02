@@ -1,6 +1,10 @@
 //! Bind test inputs and mask secrets in workflow evidence.
 
+use crate::logins::Store;
+use serde_json::Value;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 /// The prefix of the environment variable that holds a secret.
 const SECRET_PREFIX: &str = "TESTRUN_SECRET_";
@@ -16,10 +20,13 @@ pub(crate) struct Inputs {
     pub(super) arguments: BTreeMap<String, String>,
     /// Secret, test connection and test agent values by environment variable name.
     secrets: BTreeMap<String, String>,
+    /// Opens the saved website logins when a workflow names one.
+    pub(super) logins: Store,
 }
 
 impl Inputs {
-    /// `arguments`, and the secrets in this process's environment.
+    /// `arguments`, the secrets in this process's environment and the user's
+    /// saved logins.
     pub(crate) fn from_environment(arguments: BTreeMap<String, String>) -> Self {
         let secrets = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
@@ -29,7 +36,11 @@ impl Inputs {
                     || name == AGENT
             })
             .collect();
-        Self { arguments, secrets }
+        Self {
+            arguments,
+            secrets,
+            logins: Store::for_user(),
+        }
     }
 
     pub(super) fn binding(&self, name: &str) -> Option<&str> {
@@ -53,7 +64,13 @@ impl Inputs {
         Self {
             arguments: owned(arguments),
             secrets: owned(secrets),
+            logins: Store::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_logins(self, logins: Store) -> Self {
+        Self { logins, ..self }
     }
 }
 
@@ -112,15 +129,43 @@ impl Secrets {
     }
 }
 
-/// Replaces secrets in text that leaves the run.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Mask(Vec<String>);
+/// Replaces secrets in text that leaves the run. Clones share their secrets,
+/// because a run learns the password of a login only when it signs in.
+#[derive(Clone, Default)]
+pub(crate) struct Mask(Arc<RwLock<Vec<String>>>);
+
+impl fmt::Debug for Mask {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Mask").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Mask {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || *self.spellings() == *other.spellings()
+    }
+}
 
 impl Mask {
     fn new<'a>(secrets: impl Iterator<Item = &'a String>) -> Self {
-        let mut spellings = Vec::new();
+        let mask = Self::default();
+        mask.extend(secrets.map(String::as_str));
+        mask
+    }
+
+    fn spellings(&self) -> RwLockReadGuard<'_, Vec<String>> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hides one more secret from here on.
+    pub(crate) fn add(&self, secret: &str) {
+        self.extend(std::iter::once(secret));
+    }
+
+    fn extend<'a>(&self, secrets: impl Iterator<Item = &'a str>) {
+        let mut spellings = self.0.write().unwrap_or_else(PoisonError::into_inner);
         for secret in secrets {
-            spellings.push(secret.clone());
+            spellings.push(secret.to_owned());
             // A program can trim the value, or print its lines apart, as a
             // terminal does. Short lines, such as `{`, are ordinary text.
             let lines = secret.lines().map(str::trim);
@@ -150,15 +195,30 @@ impl Mask {
         // Longest first, so a secret that contains another is hidden whole.
         spellings.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         spellings.dedup();
-        Self(spellings)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.spellings().is_empty()
+    }
+
+    /// Whether a text, a number or a field name in `value` holds a secret in
+    /// any of its spellings.
+    pub(crate) fn exposes(&self, value: &Value) -> bool {
+        let holds = |text: &str| self.spellings().iter().any(|secret| text.contains(secret));
+        match value {
+            Value::String(text) => holds(text),
+            Value::Number(number) => holds(&number.to_string()),
+            Value::Array(items) => items.iter().any(|item| self.exposes(item)),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(name, field)| holds(name) || self.exposes(field)),
+            Value::Null | Value::Bool(_) => false,
+        }
     }
 
     pub(crate) fn apply(&self, text: &str) -> String {
-        self.0.iter().fold(text.to_owned(), |text, secret| {
+        let spellings = self.spellings();
+        spellings.iter().fold(text.to_owned(), |text, secret| {
             text.replace(secret.as_str(), MASKED)
         })
     }
@@ -168,7 +228,7 @@ impl Mask {
     pub(crate) fn apply_cut(&self, text: &str) -> String {
         let mut masked = self.apply(text);
         let part = self
-            .0
+            .spellings()
             .iter()
             .flat_map(|secret| secret.char_indices().skip(1).map(|(end, _)| &secret[..end]))
             .filter(|start| masked.ends_with(start))
@@ -214,6 +274,7 @@ fn percent_encoded(text: &str, encode: impl Fn(u8) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn masks_secrets_in_addresses_and_cut_text() {
@@ -231,6 +292,28 @@ mod tests {
         assert_eq!(mask.apply("p%3Fss%20w%C3%B6rd%26'%231"), "[SECRET]");
         assert_eq!(mask.apply_cut("- text: p?ss w"), "- text: ");
         assert_eq!(mask.apply_cut("- text: done"), "- text: done");
+    }
+
+    #[test]
+    fn a_secret_learned_during_the_run_is_hidden_by_every_copy() {
+        let mask = Mask::new([&"first-fixture".to_owned()].into_iter());
+        let copy = mask.clone();
+        let value = json!({"notes": ["has \"late\\fixture"]});
+        assert!(!copy.exposes(&value));
+        mask.add("\"late\\fixture");
+        assert!(copy.exposes(&value));
+        assert!(copy.exposes(&json!({"first-fixture": 1})));
+        assert_eq!(copy.apply("has \"late\\fixture"), "has [SECRET]");
+        assert!(mask == copy && mask != Mask::default());
+        assert!(!format!("{mask:?}").contains("fixture"));
+    }
+
+    #[test]
+    fn a_secret_that_looks_like_json_matches_only_values() {
+        let mask = Mask::new([&"null".to_owned(), &"4711".to_owned()].into_iter());
+        assert!(!mask.exposes(&json!({"done": null, "ok": true})));
+        assert!(mask.exposes(&json!("null")));
+        assert!(mask.exposes(&json!([{"pin": 4711}])));
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use canonic_workflow_kit_engine::{Action, Completion, Dispatch, FailureKind, Map, Workflow};
+use canonic_workflow_kit_engine::{
+    Action, Completion, Dispatch, FailureKind, Map, Value, Workflow,
+};
 use canonic_workflow_kit_runner::{Error, Host, Outcome, Runner, Work};
 use serde_json::json;
 use std::time::Duration;
@@ -72,6 +74,10 @@ impl Host for Fixture {
         self.settled.push(step);
         Ok(result)
     }
+
+    fn exposes_secret(&self, result: &Value) -> bool {
+        result == "leak"
+    }
 }
 
 fn plan(steps: &str) -> Workflow {
@@ -99,6 +105,21 @@ async fn tickets_match_out_of_order_and_barriers_settle_writers() {
     .expect("complete");
     assert_eq!(host.settled, ["fast", "slow"]);
     assert_eq!(result, Outcome::Complete(json!(["slow", "fast", true])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_with_a_secret_fails_its_step_before_another_step_can_use_it() {
+    let mut host = Fixture::default();
+    let result = execute(
+        r"  - {id: leak, run: ['1']}
+  - {id: next, run: ['1']}",
+        &mut host,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(Error::Step(e)) if e.step == "leak" && e.message.contains("contains a secret"))
+    );
+    assert_eq!(host.dispatched, ["leak"]);
 }
 
 #[tokio::test(start_paused = true)]

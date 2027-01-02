@@ -72,6 +72,15 @@ fn decode(surface: Surface, operation: &str, args: Value) -> Result<PageStep, St
             let engine = super::engine(engine).map_err(|_| "Unknown browser engine")?;
             page::open(Opened::Browser { engine, url }, name.as_deref())?
         }
+        Command::SignIn {
+            login,
+            engine,
+            name,
+        } => PageStep::SignIn {
+            login,
+            engine: super::engine(engine).map_err(|_| "Unknown browser engine")?,
+            name: page::browser_name(name.as_deref())?.to_owned(),
+        },
         Command::Launch {
             target,
             app,
@@ -150,7 +159,10 @@ impl Runner<'_> {
         };
         self.showing = Showing::Page;
         let command = decode(surface, operation, args).map_err(|e| self.failure(line, e))?;
-        if !matches!(command, PageStep::Open { .. } | PageStep::On(_)) {
+        if !matches!(
+            command,
+            PageStep::Open { .. } | PageStep::SignIn { .. } | PageStep::On(_)
+        ) {
             self.active(surface)?;
         }
         let result = self.page_step(line, &command).await?;
@@ -262,6 +274,21 @@ mod tests {
             };
             assert_eq!(value, "Ada");
             assert!(element.to_string().contains("Email"));
+        }
+    }
+
+    #[test]
+    fn a_sign_in_opens_the_default_page_unless_it_names_another() {
+        let sign_in = |args| decode(Surface::Browser, "sign_in", args);
+        let Ok(PageStep::SignIn { login, name, .. }) = sign_in(json!({"login":"bank"})) else {
+            panic!()
+        };
+        assert_eq!((login.as_str(), name.as_str()), ("bank", "browser"));
+        for refused in [
+            json!({"login":"bank","engine":"unknown"}),
+            json!({"login":"bank","name":"my page"}),
+        ] {
+            assert!(sign_in(refused).is_err());
         }
     }
 

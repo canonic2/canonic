@@ -1,13 +1,20 @@
-use super::{Ask, Command, Reply, add, answer};
-use crate::{App, Error, Login, Result, Saved, State};
-use canonic_connection_kit_credentials::{self as credentials, Broker, Credential, Delivery, Use};
+use super::{Ask, Command, Reply};
+use crate::{
+    App, Browser, Error, Form, Login, PRINCIPAL, Result, Saved, SignInPage, State, Window,
+    manager::Tool,
+};
+use canonic_connection_kit_credentials::{
+    self as credentials, Broker, Credential, Delivery, Grant, Use,
+};
 use canonic_connection_kit_store::{Entries, Memory, StoreError};
 use canonic_storage_kit::Storage;
 use canonic_tui_kit::picker::Choice;
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     fs,
     path::Path,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -84,7 +91,73 @@ fn type_login() -> Person {
 }
 
 fn type_password(password: &str) -> Person {
-    Person::new(&[&typed_choice(), "ada", password, "yes"])
+    Person::new(&[&typed_choice(), "ada", password, "Sign out", "yes"])
+}
+
+/// A browser showing a site that asks for a login and shows `Sign out` after
+/// it. Values are recorded as they are sent.
+#[derive(Clone, Default)]
+struct Site {
+    only_password: bool,
+    refuses: bool,
+    sent: Rc<RefCell<Vec<(String, String)>>>,
+}
+
+impl Browser for Site {
+    fn open(&self, _: &str) -> Result<SignInPage> {
+        Ok(SignInPage {
+            form: Form {
+                username: (!self.only_password).then(|| "#user".into()),
+                password: "#password".into(),
+                submit: "button".into(),
+            },
+            text: "Welcome to Acme\nSign  in".into(),
+            window: Box::new(self.clone()),
+        })
+    }
+}
+
+impl Window for Site {
+    fn sign_in(&mut self, login: &Login, grant: Grant) -> Result<bool> {
+        let end = Instant::now() + Duration::from_secs(5);
+        let origin = login.origin();
+        let purpose = Use::SignIn {
+            origin: origin.clone(),
+        };
+        let password = grant
+            .dispatch(PRINCIPAL, &purpose, end, |login| login_password(&login))
+            .unwrap();
+        self.sent.borrow_mut().push((origin, password));
+        if self.refuses {
+            return Err(Error::SignIn("the site refused the login".into()));
+        }
+        self.shows(login)
+    }
+
+    fn shows(&mut self, login: &Login) -> Result<bool> {
+        Ok(!self.sent.borrow().is_empty() && login.signed_in() == "Sign out")
+    }
+}
+
+fn login_password(delivery: &Delivery<'_>) -> String {
+    match delivery {
+        Delivery::Login { password, .. } => (*password).to_owned(),
+        _ => panic!("expected a login"),
+    }
+}
+
+fn add(
+    person: &mut Person,
+    saved: &Saved,
+    tools: &[Tool],
+    name: &str,
+    site: Option<&str>,
+) -> Result<Reply> {
+    super::add::run(person, saved, &Site::default(), tools, name, site)
+}
+
+fn answer(command: Command, saved: &Saved, ask: Option<&mut dyn Ask>) -> Result<Reply> {
+    super::answer(command, saved, &Site::default(), ask)
 }
 
 /// The password that a sign-in would send, for a login approved earlier.
@@ -99,10 +172,7 @@ fn password(
     let mut broker = Broker::new(saved.host());
     broker.bind("bank", credential, purpose.clone())?;
     let grant = broker.delegate("bank", "test", end)?;
-    grant.dispatch("test", &purpose, end, |delivery| match delivery {
-        Delivery::Login { password, .. } => password.to_owned(),
-        _ => panic!("expected a login"),
-    })
+    grant.dispatch("test", &purpose, end, |login| login_password(&login))
 }
 
 fn typed_choice() -> String {
@@ -138,7 +208,7 @@ fn a_typed_login_is_usable_and_its_password_stays_in_the_credential_store() {
     let root = tempfile::tempdir().unwrap();
     let (saved, store) = computer(root.path());
     let mut person = type_login();
-    let reply = add::run(&mut person, &saved, &[], "bank", Some("bank.example/in")).unwrap();
+    let reply = add(&mut person, &saved, &[], "bank", Some("bank.example/in")).unwrap();
     assert!(
         person
             .shown
@@ -185,10 +255,84 @@ fn a_typed_login_is_usable_and_its_password_stays_in_the_credential_store() {
 }
 
 #[test]
+fn a_login_is_saved_only_after_it_signed_in() {
+    let root = tempfile::tempdir().unwrap();
+    let (saved, store) = computer(root.path());
+    let page = Some("bank.example/in");
+    let mut site = Site::default();
+
+    // Nothing reaches the site before the person accepts the review.
+    let mut stop = Person::new(&[&typed_choice(), "ada", PASSWORD, "Sign out", "no"]);
+    let stopped = super::add::run(&mut stop, &saved, &site, &[], "bank", page);
+    assert!(matches!(stopped, Err(Error::Cancelled)));
+    assert!(site.sent.borrow().is_empty());
+
+    site.refuses = true;
+    let refused = super::add::run(&mut type_login(), &saved, &site, &[], "bank", page);
+    assert_eq!(refused.unwrap_err().code(), "credential_sign_in_failed");
+    assert!(store.is_empty());
+    assert_eq!(list(&saved), []);
+
+    site.refuses = false;
+    super::add::run(&mut type_login(), &saved, &site, &[], "bank", page).unwrap();
+    let sent = ("https://bank.example".to_owned(), PASSWORD.to_owned());
+    assert_eq!(site.sent.take(), [sent.clone(), sent]);
+    assert!(test(&saved).is_ok());
+}
+
+#[test]
+fn text_that_cannot_prove_the_sign_in_is_asked_for_again() {
+    let root = tempfile::tempdir().unwrap();
+    let (saved, _) = computer(root.path());
+    let site = Site::default();
+    let choice = typed_choice();
+    // The sign-in page shows the second text too, and no page shows the third.
+    let mut person = Person::new(&[
+        &choice,
+        "ada",
+        PASSWORD,
+        " ",
+        "SIGN IN",
+        "Log out",
+        "yes",
+        " Sign out ",
+    ]);
+    let site_address = Some("bank.example");
+    super::add::run(&mut person, &saved, &site, &[], "bank", site_address).unwrap();
+    assert!(
+        person
+            .shown
+            .contains("The sign-in page shows `SIGN IN` too")
+    );
+    assert!(person.shown.contains("The site doesn't show `Log out`"));
+    assert_eq!(site.sent.borrow().len(), 1);
+    assert_eq!(saved.ready("bank").unwrap().0.signed_in(), "Sign out");
+    assert!(test(&saved).is_ok());
+}
+
+#[test]
+fn a_form_without_a_username_asks_for_none() {
+    let root = tempfile::tempdir().unwrap();
+    let (saved, _) = computer(root.path());
+    let site = Site {
+        only_password: true,
+        ..Site::default()
+    };
+    let mut person = Person::new(&[&typed_choice(), PASSWORD, "Sign out", "yes"]);
+    let page = Some("bank.example");
+    super::add::run(&mut person, &saved, &site, &[], "bank", page).unwrap();
+    assert!(saved.ready("bank").unwrap().0.form().username.is_none());
+    assert_eq!(
+        test(&saved).unwrap().text(),
+        "Found the password for `bank`."
+    );
+}
+
+#[test]
 fn edited_settings_are_refused_until_a_person_reviews_them() {
     let root = tempfile::tempdir().unwrap();
     let (saved, _) = computer(root.path());
-    add::run(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
     let file = settings(root.path());
     let text = fs::read_to_string(&file).unwrap();
     fs::write(&file, text.replace("bank.example", "attacker.test")).unwrap();
@@ -200,12 +344,17 @@ fn edited_settings_are_refused_until_a_person_reviews_them() {
 
     // Reviewing shows the new site, and stopping there approves nothing.
     let mut person = Person::new(&["Review it for this computer", "ada", PASSWORD]);
-    let stopped = add::run(&mut person, &saved, &[], "bank", None);
+    let stopped = add(&mut person, &saved, &[], "bank", None);
     assert!(matches!(stopped, Err(Error::Cancelled)));
     assert!(
         person
             .shown
             .contains("Used only on: https://attacker.test\n")
+    );
+    assert!(
+        person
+            .shown
+            .contains("Signed in when the site shows: Sign out\n")
     );
     assert!(matches!(test(&saved), Err(Error::Changed { .. })));
 
@@ -215,9 +364,10 @@ fn edited_settings_are_refused_until_a_person_reviews_them() {
         &typed_choice(),
         "ada",
         PASSWORD,
+        "Sign out",
         "yes",
     ]);
-    add::run(&mut person, &saved, &[], "bank", None).unwrap();
+    add(&mut person, &saved, &[], "bank", None).unwrap();
     assert_eq!(
         saved.ready("bank").unwrap().0.page(),
         "https://bank.example/"
@@ -228,7 +378,7 @@ fn edited_settings_are_refused_until_a_person_reviews_them() {
 fn settings_from_another_computer_need_their_own_approval() {
     let root = tempfile::tempdir().unwrap();
     let (first, _) = computer(root.path());
-    add::run(&mut type_login(), &first, &[], "bank", Some("bank.example")).unwrap();
+    add(&mut type_login(), &first, &[], "bank", Some("bank.example")).unwrap();
 
     let (second, _) = computer(root.path());
     assert!(matches!(test(&second), Err(Error::NotSetUp { .. })));
@@ -236,11 +386,11 @@ fn settings_from_another_computer_need_their_own_approval() {
     // The settings name a username, so leaving it out would save a login that
     // can't be read.
     let mut person = Person::new(&["Review it for this computer", "", PASSWORD, "yes"]);
-    let refused = add::run(&mut person, &second, &[], "bank", None);
+    let refused = add(&mut person, &second, &[], "bank", None);
     assert!(matches!(refused, Err(Error::Source(_))));
     assert!(matches!(test(&second), Err(Error::NotSetUp { .. })));
     let mut person = Person::new(&["Review it for this computer", "ada", PASSWORD, "yes"]);
-    add::run(&mut person, &second, &[], "bank", None).unwrap();
+    add(&mut person, &second, &[], "bank", None).unwrap();
     assert!(test(&second).is_ok());
     assert!(test(&first).is_ok());
 }
@@ -271,12 +421,12 @@ fn an_interrupted_save_never_pairs_a_new_password_with_the_old_site() {
     let store = Arc::new(NoApprovals(Memory::default(), false.into()));
     let entries: Arc<dyn Entries> = Arc::clone(&store) as _;
     let saved = Saved::new(APP, Storage::under(root.path()), entries);
-    add::run(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
 
     store.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let old = saved.ready("bank").unwrap();
     let mut person = type_password("new-fixture");
-    let replaced = add::run(&mut person, &saved, &[], "bank", Some("new.example"));
+    let replaced = add(&mut person, &saved, &[], "bank", Some("new.example"));
     assert!(matches!(replaced, Err(Error::Store(StoreError::Locked))));
     assert_eq!(password(&saved, old).unwrap(), PASSWORD);
     assert!(matches!(test(&saved), Err(Error::Changed { .. })));
@@ -287,7 +437,7 @@ fn a_credential_taken_earlier_never_reads_a_password_typed_for_another_site() {
     let root = tempfile::tempdir().unwrap();
     let (saved, _) = computer(root.path());
     let save = |site, password| {
-        add::run(
+        add(
             &mut type_password(password),
             &saved,
             &[],
@@ -315,7 +465,7 @@ fn values_too_long_for_the_credential_store_change_nothing() {
     let root = tempfile::tempdir().unwrap();
     let (saved, store) = computer(root.path());
     let mut person = type_password(&"x".repeat(950));
-    let refused = add::run(&mut person, &saved, &[], "bank", Some("bank.example"));
+    let refused = add(&mut person, &saved, &[], "bank", Some("bank.example"));
     assert!(matches!(refused, Err(Error::Source(_))));
     assert!(store.is_empty());
     assert_eq!(list(&saved), []);
@@ -325,8 +475,8 @@ fn values_too_long_for_the_credential_store_change_nothing() {
 fn a_damaged_file_hides_no_other_login_and_can_be_replaced() {
     let root = tempfile::tempdir().unwrap();
     let (saved, _) = computer(root.path());
-    add::run(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
-    add::run(&mut type_login(), &saved, &[], "shop", Some("shop.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "shop", Some("shop.example")).unwrap();
     fs::write(settings(root.path()), "{").unwrap();
     assert_eq!(
         list(&saved),
@@ -335,7 +485,7 @@ fn a_damaged_file_hides_no_other_login_and_can_be_replaced() {
             ("shop".to_owned(), State::Ready),
         ]
     );
-    add::run(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
     assert!(test(&saved).is_ok());
 
     // Larger than any settings file may be.
@@ -349,8 +499,8 @@ fn a_damaged_file_hides_no_other_login_and_can_be_replaced() {
 fn a_list_skips_files_that_are_not_logins_without_an_empty_page() {
     let root = tempfile::tempdir().unwrap();
     let (saved, _) = computer(root.path());
-    add::run(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
-    add::run(&mut type_login(), &saved, &[], "shop", Some("shop.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "shop", Some("shop.example")).unwrap();
     for name in ["a.txt", "b.txt", "c.txt"] {
         fs::write(settings(root.path()).with_file_name(name), "").unwrap();
     }
@@ -375,8 +525,8 @@ fn a_list_skips_files_that_are_not_logins_without_an_empty_page() {
 fn several_logins_report_their_own_outcomes_in_order() {
     let root = tempfile::tempdir().unwrap();
     let (saved, store) = computer(root.path());
-    add::run(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
-    add::run(&mut type_login(), &saved, &[], "shop", Some("shop.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
+    add(&mut type_login(), &saved, &[], "shop", Some("shop.example")).unwrap();
     let names = |names: &[&str]| names.iter().copied().map(str::to_owned).collect::<Vec<_>>();
     let command = Command::Test {
         names: names(&["shop", "gone", "bank"]),
@@ -432,7 +582,7 @@ fn adding_needs_a_person_and_a_valid_name() {
     let error = answer(command("bank"), &saved, None).unwrap_err();
     assert_eq!(error.code(), "credential_needs_person");
     assert!(error.to_string().contains("`acme credential add bank`"));
-    for name in ["", "Bank", "-bank", "../bank", "a.b", "a; b"] {
+    for name in ["", "Bank", "-bank", "1bank", "../bank", "a.b", "a; b"] {
         let refused = answer(command(name), &saved, None);
         assert!(matches!(refused, Err(Error::InvalidName(_))), "{name}");
     }
@@ -445,10 +595,7 @@ fn adding_needs_a_person_and_a_valid_name() {
 #[cfg(unix)]
 mod managers {
     use super::*;
-    use crate::{
-        login::BITWARDEN_SESSION,
-        manager::{Manager, Tool},
-    };
+    use crate::{login::BITWARDEN_SESSION, manager::Manager};
     use std::os::unix::fs::PermissionsExt;
 
     fn tool(root: &Path, manager: Manager, replies: &str) -> Tool {
@@ -493,8 +640,8 @@ echo '{"id":"one","title":"Acme Bank","urls":[{"href":"https://bank.example"}],"
         let root = tempfile::tempdir().unwrap();
         let (saved, _) = computer(root.path());
         let tools = [one_password(root.path())];
-        let mut person = Person::new(&["1Password", "Acme Bank", "yes"]);
-        add::run(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
+        let mut person = Person::new(&["1Password", "Acme Bank", "Sign out", "yes"]);
+        add(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
         assert!(!person.shown.contains("Warning"), "{}", person.shown);
         assert!(!person.shown.contains(PASSWORD), "{}", person.shown);
         assert_eq!(
@@ -511,8 +658,8 @@ echo '{"id":"one","title":"Acme Bank","urls":[{"href":"https://bank.example"}],"
         let root = tempfile::tempdir().unwrap();
         let (saved, _) = computer(root.path());
         let tools = [one_password(root.path())];
-        let mut person = Person::new(&["1Password", "Acme Bank", "yes"]);
-        add::run(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
+        let mut person = Person::new(&["1Password", "Acme Bank", "Sign out", "yes"]);
+        add(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
         let file = settings(root.path());
         let text = fs::read_to_string(&file).unwrap();
         let swapped = text.replace("\"username\": \"username\"", "\"username\": \"password\"");
@@ -520,7 +667,7 @@ echo '{"id":"one","title":"Acme Bank","urls":[{"href":"https://bank.example"}],"
         fs::write(&file, swapped).unwrap();
 
         let mut person = Person::new(&["Review it for this computer", "yes"]);
-        add::run(&mut person, &saved, &tools, "bank", None).unwrap();
+        add(&mut person, &saved, &tools, "bank", None).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
     }
 
@@ -529,8 +676,8 @@ echo '{"id":"one","title":"Acme Bank","urls":[{"href":"https://bank.example"}],"
         let root = tempfile::tempdir().unwrap();
         let (saved, _) = computer(root.path());
         let tools = [one_password(root.path())];
-        let mut person = Person::new(&["1Password", "Acme Bank", "yes"]);
-        add::run(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
+        let mut person = Person::new(&["1Password", "Acme Bank", "Sign out", "yes"]);
+        add(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
         let moved = root.path().join("moved");
         fs::rename(&tools[0].program, &moved).unwrap();
         assert_eq!(list(&saved), [("bank".to_owned(), State::NotSetUp)]);
@@ -541,7 +688,7 @@ echo '{"id":"one","title":"Acme Bank","urls":[{"href":"https://bank.example"}],"
             program: program.clone(),
         }];
         let mut person = Person::new(&["Review it for this computer", "yes"]);
-        add::run(&mut person, &saved, &tools, "bank", None).unwrap();
+        add(&mut person, &saved, &tools, "bank", None).unwrap();
         assert!(person.shown.contains(&program), "{}", person.shown);
         assert!(test(&saved).is_ok());
     }
@@ -556,8 +703,8 @@ echo '{"id":"one","title":"Acme Bank","urls":[{"href":"https://bank.example"}],"
             r#"'show --json --color=never 42')
 echo '[{"id":"42","username":"ada","password":"private-fixture"}]' ;;"#,
         )];
-        let mut person = Person::new(&["LastPass", "42", "yes"]);
-        add::run(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
+        let mut person = Person::new(&["LastPass", "42", "Sign out", "yes"]);
+        add(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
         assert!(
             person
                 .shown
@@ -577,8 +724,8 @@ echo '[{"id":"42","username":"ada","password":"private-fixture"}]' ;;"#,
         let root = tempfile::tempdir().unwrap();
         let (saved, store) = computer(root.path());
         let tools = [one_password(root.path())];
-        let mut person = Person::new(&["1Password", "acme", "Acme Bank", "no"]);
-        let stopped = add::run(&mut person, &saved, &tools, "bank", Some("other.example"));
+        let mut person = Person::new(&["1Password", "acme", "Acme Bank", "Sign out", "no"]);
+        let stopped = add(&mut person, &saved, &tools, "bank", Some("other.example"));
         assert!(matches!(stopped, Err(Error::Cancelled)));
         assert!(person.shown.contains("No matching login in 1Password."));
         assert!(
@@ -608,22 +755,29 @@ echo '[{"id":"42","username":"ada","password":"private-fixture"}]' ;;"#,
             ),
         )];
         // Stopping at the review leaves no session key behind.
-        let mut person = Person::new(&["Bitwarden", "session-fixture", "Acme Bank"]);
-        let stopped = add::run(&mut person, &saved, &tools, "bank", Some("bank.example"));
+        let mut person = Person::new(&["Bitwarden", "session-fixture", "Acme Bank", "Sign out"]);
+        let stopped = add(&mut person, &saved, &tools, "bank", Some("bank.example"));
         assert!(matches!(stopped, Err(Error::Cancelled)));
         assert!(store.is_empty());
 
-        let mut person = Person::new(&["Bitwarden", "session-fixture", "Acme Bank", "yes"]);
-        add::run(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
+        let answers = [
+            "Bitwarden",
+            "session-fixture",
+            "Acme Bank",
+            "Sign out",
+            "yes",
+        ];
+        let mut person = Person::new(&answers);
+        add(&mut person, &saved, &tools, "bank", Some("bank.example")).unwrap();
         assert!(test(&saved).is_ok());
 
         // Keeping a login uses its approved tool, not the one found now.
         let other = [tool(&other(root.path()), Manager::Bitwarden, "")];
         let mut keep = Person::new(&["Keep it as it is"]);
-        add::run(&mut keep, &saved, &other, "bank", None).unwrap();
+        add(&mut keep, &saved, &other, "bank", None).unwrap();
         store.set(BITWARDEN_SESSION, "ended").unwrap();
         let mut renew = Person::new(&["Keep it as it is", "session-fixture"]);
-        add::run(&mut renew, &saved, &tools, "bank", None).unwrap();
+        add(&mut renew, &saved, &tools, "bank", None).unwrap();
         assert!(renew.answers.is_empty());
 
         // Another computer's tool gets no session key until it is allowed.
@@ -637,7 +791,7 @@ echo '[{"id":"42","username":"ada","password":"private-fixture"}]' ;;"#,
         let replies = format!("*) touch '{}' ;;", marker.display());
         let unapproved = [tool(&folder, Manager::Bitwarden, &replies)];
         let mut stop = Person::new(&["Review it for this computer", "no"]);
-        let stopped = add::run(&mut stop, &second, &unapproved, "bank", None);
+        let stopped = add(&mut stop, &second, &unapproved, "bank", None);
         assert!(matches!(stopped, Err(Error::Cancelled)));
         assert!(stop.shown.contains(&unapproved[0].program));
         assert!(!marker.exists());
@@ -646,7 +800,7 @@ echo '[{"id":"42","username":"ada","password":"private-fixture"}]' ;;"#,
         // last approved one takes it along.
         let synced = settings(root.path()).with_file_name("synced.json");
         fs::copy(settings(root.path()), synced).unwrap();
-        add::run(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
+        add(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
         assert!(store.get(BITWARDEN_SESSION).unwrap().is_none());
         saved.remove("bank").unwrap();
         assert!(store.is_empty());

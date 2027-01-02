@@ -139,7 +139,8 @@ working directory.
 The optional `permissions` list limits the workflow. It cannot authorize
 a binary or an account. Include `run` when starting a local MCP server,
 opening a terminal or overriding an interpreter. Include `fixture` for
-`use` and `secrets` for secret environment bindings.
+`use`, `secrets` for secret environment bindings and `sign_in` for a saved
+[website login](#sign-in-to-a-website).
 
 ## Call an MCP tool or HTTP endpoint
 
@@ -192,7 +193,7 @@ For a program that needs its own secret, declare `secrets: [api_key]`,
 provide `TESTRUN_SECRET_API_KEY` and add `secret_env: {ACME_KEY: api_key}`
 to that launch. Both kinds of environment variable use uppercase names
 and replace hyphens with underscores. Testrun masks known secrets in text
-evidence. Keep sensitive values out of screenshots, files and transformed
+evidence, and fails a step whose result contains one. Keep sensitive values out of screenshots, files and transformed
 output.
 
 ## Ask an agent
@@ -288,7 +289,7 @@ steps:
 
 | Target | Common operations and parameters |
 | --- | --- |
-| [Browser](cli-targets.md#test-a-page-in-a-browser) | `open` with `url` and optional `engine` and `name`. Use `click` with `element`, `url` to read the address, `expect_url` with `url`, `popup` with `name`, `reload`, `dialog`, `upload` and `download` |
+| [Browser](cli-targets.md#test-a-page-in-a-browser) | `open` with `url` and optional `engine` and `name`. Use [`sign_in`](#sign-in-to-a-website) with `login`, `click` with `element`, `url` to read the address, `expect_url` with `url`, `popup` with `name`, `reload`, `dialog`, `upload` and `download` |
 | [Device](cli-targets.md#test-an-app-on-a-phone) | `open` with `target`, `app` and optional `name`. Use `tap` with `element`, `swipe` with `direction`, `scroll_to` with both, and `relaunch`. Only supply `install` on a disposable target because it replaces the app |
 | Both | `on` with `name`, `goto` with `url`, `read` or `expect` with `element`, `fill` with `element` and `value`, `press` with `keys`, `screenshot` with `name` and `close` |
 | [Terminal](cli-targets.md#test-a-terminal-program) | `open` with `argv` and optional `cols` and `rows`, `type`, `paste` or `expect` with `text`, `press` with `keys`, `click` with `text` and optional `nth`, `resize` with `cols` and `rows`, `read`, `wait_exit` with `code` and `close` |
@@ -319,6 +320,48 @@ steps:
     terminal: screenshot
     with: {name: projects}
 ```
+
+## Sign in to a website
+
+Save the login once with [`testrun credential add`](credentials.md). Then list
+its name in `logins` and use it in a `sign_in` step:
+
+```yaml
+version: 1
+permissions: [browser, sign_in]
+logins: [bank]
+steps:
+  - id: login
+    browser: sign_in
+    with: {login: bank}
+  - id: statements
+    browser: goto
+    with: {url: 'https://bank.example.com/statements'}
+  - id: check
+    browser: expect
+    with: {element: {role: heading, name: Statements}}
+```
+
+Testrun reads the password from your password manager or credential store and
+signs in on a page that other steps can't reach. The step leaves a blank page in the
+signed-in browser, so continue with `goto`. `engine` and `name` work as they do
+for `open`, and each sign-in starts a new browser.
+
+If a login isn't set up on this computer, the workflow stops before its first
+step and prints the command that adds it. Removing a login doesn't stop a
+workflow that has already started.
+
+The step's time limit includes unlocking your password manager. If you approve
+each use by hand, allow more than the default 60 seconds with `timeout_ms`.
+
+After a sign-in, a failed step has no automatic screenshot, because a picture
+can't hide the password. Add a `screenshot` step where you need one.
+
+A step fails when its result contains a password or another secret used in the
+run. This stops a secret from reaching a later step or an agent by accident.
+Usernames and one-time codes aren't checked, and a script can still change a
+secret so that Testrun doesn't recognize it. Workflow scripts also run as you,
+so run only workflows you trust.
 
 ## Failures, reviews and evidence
 

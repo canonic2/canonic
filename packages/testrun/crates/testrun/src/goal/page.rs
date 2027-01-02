@@ -26,6 +26,12 @@ pub(crate) enum PageStep {
         opened: Opened,
         name: String,
     },
+    /// Opens a browser that is signed in with a saved login.
+    SignIn {
+        login: String,
+        engine: Engine,
+        name: String,
+    },
     /// Makes a page or app the one later steps act on.
     On(String),
     Goto(String),
@@ -92,15 +98,20 @@ pub(crate) enum Opened {
 pub(crate) use canonic_driver_kit::element::{Direction, State};
 
 pub(super) fn open(opened: Opened, name: Option<&str>) -> Result<PageStep, String> {
-    let fallback = if matches!(opened, Opened::Device { .. }) {
-        DEFAULT_DEVICE_NAME
+    let name = if matches!(opened, Opened::Device { .. }) {
+        page_name(name.unwrap_or(DEFAULT_DEVICE_NAME))?
     } else {
-        DEFAULT_NAME
+        browser_name(name)?
     };
     Ok(PageStep::Open {
         opened,
-        name: page_name(name.unwrap_or(fallback))?.to_owned(),
+        name: name.to_owned(),
     })
+}
+
+/// The name of a browser page that a step opens.
+pub(super) fn browser_name(name: Option<&str>) -> Result<&str, String> {
+    page_name(name.unwrap_or(DEFAULT_NAME))
 }
 
 pub(super) fn page_name(name: &str) -> Result<&str, String> {

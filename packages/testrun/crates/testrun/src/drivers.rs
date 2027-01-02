@@ -1,5 +1,7 @@
 //! Authorized native transports for the shared browser and device drivers.
-use crate::browser::contract::{CallbackResponse, ConnectOptions, Engine, Request, RuntimeOptions};
+use crate::browser::contract::{
+    CallbackResponse, ConnectOptions, Engine, Mode, Request, RuntimeOptions,
+};
 use crate::browser::runtime::Owners;
 use crate::error::{Error, Result};
 use crate::goal::run::browser_session::{
@@ -10,9 +12,16 @@ use std::sync::Arc;
 use std::{path::PathBuf, time::Duration};
 use uuid::Uuid;
 
-/// Fresh headless browser profiles under a caller-owned directory.
+/// Fresh browser profiles under a caller-owned directory, headless by default.
 #[derive(Clone, Default)]
-pub struct Browser(Arc<Owners>);
+pub struct Browser(Arc<Owners>, Mode);
+
+impl Browser {
+    /// Browsers with a window, for a person to watch and use.
+    pub(crate) fn visible() -> Self {
+        Self(Arc::default(), Mode::Headed)
+    }
+}
 
 pub use crate::browser::runtime::Receipt;
 
@@ -156,7 +165,7 @@ impl Backend for Browser {
         engine: Engine,
     ) -> Result<()> {
         let mut options: ConnectOptions =
-            serde_json::from_value(json!({"engine":engine,"mode":"headless"}))
+            serde_json::from_value(json!({"engine":engine,"mode":self.1}))
                 .map_err(|error| Error::invalid(error.to_string()))?;
         options.launch.context.accept_downloads = true;
         self.0

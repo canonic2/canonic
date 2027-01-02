@@ -1,15 +1,10 @@
 //! Website logins for this user, through Connection Kit's shared command.
 use super::presentation;
 use crate::error::{Error, Result};
-use canonic_connection_kit::setup::{self, App, Command, Reply, Saved};
+use crate::logins::{self, Windows};
+use canonic_connection_kit::setup::{self, Command, Reply};
 use canonic_mcp_kit::page::{Error as PageError, Position, Scope};
 use serde_json::{Value, json};
-
-/// Testrun's own logins. The service names existing entries: keep it.
-const APP: App = App {
-    name: "testrun",
-    service: "canonic-testrun-logins",
-};
 
 pub(super) fn run(mut command: Command, machine: bool) -> Result<()> {
     let pages = crate::pagination::scope("credential.list", &())?;
@@ -20,8 +15,8 @@ pub(super) fn run(mut command: Command, machine: bool) -> Result<()> {
             .transpose()?;
     }
     let terminal = !machine && super::setup::interactive();
-    let reply = Saved::for_user(APP)
-        .and_then(|saved| setup::run(command, &saved, terminal))
+    let reply = logins::saved()
+        .and_then(|saved| setup::run(command, &saved, &Windows, terminal))
         .map_err(|error| failure(&error))?;
     let data = data(&reply, &pages)?;
     if machine {

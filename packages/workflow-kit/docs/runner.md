@@ -53,6 +53,13 @@ where
   after the required user decision. To end a test at that boundary, record
   the question and return `Work::Stop`. The caller receives `Outcome::Stopped`.
   A completed run returns `Outcome::Complete` with its typed outputs.
+- `exposes_secret` defaults to false. Return true when a result contains a
+  secret your host used in this run. The runner then fails the step and drops
+  the result, so no later step, agent or output can read it. Look inside each
+  text, number and field name of the result. A script can still change a secret
+  beyond recognition, so give secrets only to programs you trust. Failure
+  messages aren't checked, and later steps can read one after
+  `on_error: continue`, so leave secrets out of them.
 
 ## Choose adapters
 

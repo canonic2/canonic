@@ -151,6 +151,27 @@ impl<B: Backend> Browsers<B> {
         Ok(())
     }
 
+    /// Let the name of `old` stand for `new`, another page of its connection.
+    /// Close `old` first. Returns whether a name was found.
+    pub(crate) fn replace(&mut self, old: Page, new: Page) -> bool {
+        let named = self.pages.values_mut().find(|page| **page == old);
+        match named {
+            Some(page) if old.connection_id == new.connection_id => {
+                *page = new;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Make a page unreachable now. Its browser closes with the others.
+    pub(crate) fn forget(&mut self, name: &str) {
+        if self.current.as_deref() == Some(name) {
+            self.current = None;
+        }
+        self.pages.remove(name);
+    }
+
     fn owns(&self, connection: Uuid) -> bool {
         self.pages
             .values()
@@ -924,6 +945,6 @@ fn remaining(deadline: Instant) -> Outcome<Duration> {
     Ok(time)
 }
 
-fn left(deadline: Instant) -> Duration {
+pub(crate) fn left(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }

@@ -18,7 +18,7 @@ impl Surface {
             "open" | "on" | "close" | "goto" | "press" | "fill" | "expect" | "read"
             | "screenshot" => true,
             "click" | "reload" | "url" | "expect_url" | "popup" | "dialog" | "upload"
-            | "download" => self == Self::Browser,
+            | "download" | "sign_in" => self == Self::Browser,
             "tap" | "relaunch" | "swipe" | "scroll_to" => self == Self::Device,
             _ => false,
         }
@@ -48,6 +48,12 @@ impl Surface {
 pub enum Command {
     Open {
         url: String,
+        engine: Option<String>,
+        name: Option<String>,
+    },
+    /// Open a browser that is signed in with a login the host keeps.
+    SignIn {
+        login: String,
         engine: Option<String>,
         name: Option<String>,
     },

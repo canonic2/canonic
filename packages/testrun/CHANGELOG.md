@@ -7,10 +7,13 @@
 - **Breaking change.** Suites now run only Workflow Kit `.yml` and `.yaml` files. Directory scans ignore other extensions, and explicit selections require YAML. Give `--save-goal` or `saveGoal` a new YAML path to save a session.
 - Ask an agent for judgment with an `agent` step, and check its answer with an `output` schema. Name the test agent in `TESTRUN_AGENT`. Agents run without tools and see only the step's instructions, prompt and data.
 - Check any step's result in detail with `output`, a subset of JSON Schema.
+- Sign in to a website with `browser: sign_in` and the name of a saved login. The workflow never holds the address or the password, and stops before its first step when a login is missing.
+- **Breaking:** A step fails when its result contains a secret used in the run, such as a script that prints a value from `secret_env`. Return only what later steps need.
 
 ### Website logins
 
-- Save a website login by name with `testrun credential add`. It finds your password managers, searches 1Password and Bitwarden for the site, and keeps a typed password in Keychain, Credential Manager or the system keyring. `credential list`, `test` and `remove` manage saved logins, and no command shows a password.
+- Save a website login by name with `testrun credential add`. It finds your password managers, searches 1Password and Bitwarden for the site, and keeps a typed password in Keychain, Credential Manager or the system keyring. It signs in once in a browser window before saving. `credential list`, `test` and `remove` manage saved logins, and no command shows a password.
+- **Breaking:** `drivers::sign_in::Login` has a `withhold` field, a callback that receives the password before it is entered. Use `None` to keep the previous behavior.
 
 ## 0.32.0
 

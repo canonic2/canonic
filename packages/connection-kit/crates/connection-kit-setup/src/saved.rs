@@ -60,9 +60,9 @@ pub struct Saved {
 ///
 /// It is one entry, so typed values are replaced together with the settings
 /// they belong to.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Approval {
+pub(crate) struct Approval {
     /// [`Login::fingerprint`] of the approved settings.
     settings: String,
     /// The password manager's tool on this computer.
@@ -72,6 +72,59 @@ struct Approval {
     username: Option<Zeroizing<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<Zeroizing<String>>,
+}
+
+impl Approval {
+    /// Approve exactly these settings.
+    ///
+    /// # Errors
+    /// Returns [`Error::Source`] when one credential store entry can't hold it.
+    pub(crate) fn new(login: &Login, supply: Supply) -> Result<Self> {
+        let (program, username, password) = match supply {
+            Supply::Typed { username, password } => (None, username, Some(password)),
+            Supply::Program(program) => (Some(program), None, None),
+        };
+        let approval = Self {
+            settings: login.fingerprint(),
+            program,
+            username,
+            password,
+        };
+        if approval.encode().len() > ENTRY_BYTES {
+            return Err(Error::Source(format!(
+                "the username and password, or the path of the password manager's tool, are too \
+                 long for {STORE}"
+            )));
+        }
+        Ok(approval)
+    }
+
+    /// The same approval for settings that only name other text to look for
+    /// after signing in.
+    pub(crate) fn for_settings(self, login: &Login) -> Self {
+        Self {
+            settings: login.fingerprint(),
+            ..self
+        }
+    }
+
+    pub(crate) fn program(&self) -> Option<&str> {
+        self.program.as_deref()
+    }
+
+    fn encode(&self) -> Zeroizing<String> {
+        Zeroizing::new(serde_json::to_string(self).expect("plain text always serializes"))
+    }
+
+    /// A typed value, if it was typed for these settings.
+    fn typed(self, settings: &str, part: &str) -> Option<Zeroizing<String>> {
+        match part {
+            _ if self.settings != settings => None,
+            "username" => self.username,
+            "password" => self.password,
+            _ => None,
+        }
+    }
 }
 
 /// What supplies a login's values on this computer.
@@ -141,15 +194,26 @@ impl Saved {
     /// password manager profiles.
     #[must_use]
     pub fn host(&self) -> Arc<dyn providers::Host> {
-        self.host_with(None)
+        self.host_with(None, None)
     }
 
-    /// [`Self::host`] with a Bitwarden session key that isn't saved yet.
-    pub(crate) fn host_with(&self, session: Option<Zeroizing<String>>) -> Arc<dyn providers::Host> {
+    /// [`Self::host`] with a Bitwarden session key and an approval that aren't
+    /// saved yet.
+    pub(crate) fn host_with(
+        &self,
+        session: Option<Zeroizing<String>>,
+        approval: Option<Approval>,
+    ) -> Arc<dyn providers::Host> {
         Arc::new(Reader {
             entries: Arc::clone(&self.entries),
             session,
+            approval,
         })
+    }
+
+    /// The application's name, as a person types it.
+    pub(crate) fn app_name(&self) -> &'static str {
+        self.app.name
     }
 
     /// The command that sets up or approves `name`.
@@ -224,43 +288,22 @@ impl Saved {
         }
     }
 
-    /// Save settings a person just reviewed and approve them on this computer.
+    /// Save settings a person just reviewed, with this computer's approval of
+    /// them.
     pub(crate) fn save(
         &self,
         name: &str,
         login: &Login,
-        supply: Supply,
+        approval: &Approval,
         session: Option<&str>,
     ) -> Result<()> {
-        let settings = login.fingerprint();
-        let approval = match supply {
-            Supply::Typed { username, password } => Approval {
-                settings,
-                program: None,
-                username,
-                password: Some(password),
-            },
-            Supply::Program(program) => Approval {
-                settings,
-                program: Some(program),
-                username: None,
-                password: None,
-            },
-        };
-        let text = serde_json::to_string(&approval).expect("plain text always serializes");
-        let text = Zeroizing::new(text);
-        if text.len() > ENTRY_BYTES {
-            return Err(Error::Source(format!(
-                "the username and password, or the path of the password manager's tool, are too \
-                 long for {STORE}"
-            )));
-        }
         let file = file(name)?;
         let _lock = self.storage.lock(FOLDER, LOCK_WAIT)?;
         // If saving stops before the approval, the old one doesn't match the
         // new settings, so the login is refused.
         self.storage.settings().write(&file, &login.encode())?;
-        self.entries.set(&approval_entry(name), &text)?;
+        self.entries
+            .set(&approval_entry(name), &approval.encode())?;
         // Saved only once an approved login uses it.
         if let Some(key) = session {
             self.entries.set(BITWARDEN_SESSION, key)?;
@@ -353,8 +396,7 @@ fn file(name: &str) -> Result<String> {
 /// Whether `name` can name a login, in a workflow and in a file.
 fn is_name(name: &str) -> bool {
     name.len() <= MAX_NAME
-        && !name.starts_with('-')
-        && !name.is_empty()
+        && name.starts_with(|first: char| first.is_ascii_lowercase())
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -364,6 +406,8 @@ struct Reader {
     entries: Arc<dyn Entries>,
     /// Used in place of the saved Bitwarden session key.
     session: Option<Zeroizing<String>>,
+    /// Used in place of the saved approvals.
+    approval: Option<Approval>,
 }
 
 impl Reader {
@@ -379,13 +423,11 @@ impl Reader {
         let ["login", name, settings, part] = parts[..] else {
             return Ok(None);
         };
-        let approval = read_approval(self.entries.as_ref(), name)?
-            .filter(|approval| approval.settings == settings);
-        Ok(approval.and_then(|approval| match part {
-            "username" => approval.username,
-            "password" => approval.password,
-            _ => None,
-        }))
+        let approval = match &self.approval {
+            Some(approval) => Some(approval.clone()),
+            None => read_approval(self.entries.as_ref(), name)?,
+        };
+        Ok(approval.and_then(|approval| approval.typed(settings, part)))
     }
 }
 

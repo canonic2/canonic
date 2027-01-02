@@ -121,6 +121,8 @@ struct Document {
     #[serde(default)]
     secrets: Vec<String>,
     #[serde(default)]
+    logins: Vec<String>,
+    #[serde(default)]
     agents: BTreeMap<String, Value>,
     #[serde(default)]
     triggers: Vec<Trigger>,
@@ -162,6 +164,7 @@ pub struct Workflow {
     tags: Vec<String>,
     connections: BTreeSet<String>,
     secrets: BTreeSet<String>,
+    logins: BTreeSet<String>,
     triggers: Vec<Trigger>,
     fixtures: Vec<String>,
     required: BTreeSet<Capability>,
@@ -178,6 +181,21 @@ fn declarations(values: Vec<String>, kind: &str) -> Result<BTreeSet<String>, Err
         }
     }
     Ok(set)
+}
+
+/// Checks that a workflow lists everything its steps need.
+fn permits(permissions: &[Capability], required: &BTreeSet<Capability>) -> Result<(), Error> {
+    let allowed: BTreeSet<_> = permissions.iter().copied().collect();
+    if allowed.len() != permissions.len() {
+        return Err(Error::document("duplicate permission"));
+    }
+    match required.difference(&allowed).next() {
+        Some(capability) => Err(Error::document(format!(
+            "`permissions` omits {}",
+            serde_json::json!(capability)
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn agents(values: BTreeMap<String, Value>) -> Result<BTreeMap<String, Arc<AgentSource>>, Error> {
@@ -286,6 +304,7 @@ impl Workflow {
             ));
         }
         let secrets = declarations(doc.secrets, "secret")?;
+        let logins = declarations(doc.logins, "login")?;
         let agents = agents(doc.agents)?;
         let mut required = BTreeSet::new();
         if doc.fixtures.iter().any(|s| s.trim().is_empty()) {
@@ -298,6 +317,7 @@ impl Workflow {
         let mut resources = Resources {
             connections: &connections,
             secrets: &secrets,
+            logins: &logins,
             agents: &agents,
             required: &mut required,
             targets: &mut targets,
@@ -343,15 +363,7 @@ impl Workflow {
             depth(name, &edges, &mut BTreeSet::new(), &mut done)?;
         }
         if let Some(permissions) = doc.permissions {
-            let allowed: BTreeSet<_> = permissions.iter().copied().collect();
-            if allowed.len() != permissions.len() {
-                return Err(Error::document("duplicate permission"));
-            }
-            if let Some(capability) = required.difference(&allowed).next() {
-                return Err(Error::document(format!(
-                    "`permissions` omits {capability:?}"
-                )));
-            }
+            permits(&permissions, &required)?;
         }
         let root = functions
             .remove("")
@@ -362,6 +374,7 @@ impl Workflow {
             tags: doc.tags,
             connections,
             secrets,
+            logins,
             triggers: doc.triggers,
             fixtures: doc.fixtures,
             required,
@@ -390,6 +403,11 @@ impl Workflow {
     #[must_use]
     pub fn secrets(&self) -> &BTreeSet<String> {
         &self.secrets
+    }
+    /// Website logins the host must have before the first step.
+    #[must_use]
+    pub fn logins(&self) -> &BTreeSet<String> {
+        &self.logins
     }
     #[must_use]
     pub fn triggers(&self) -> &[Trigger] {

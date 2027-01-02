@@ -8,15 +8,18 @@
 //! approves it again.
 //!
 //! [`Command`] is the `credential` command that applications add to their own
-//! command line.
+//! command line. Adding a login signs in once in the application's [`Browser`],
+//! so a login that was saved is one that worked.
 
+mod browser;
 mod command;
 mod login;
 mod manager;
 mod saved;
 
+pub use browser::{Browser, PRINCIPAL, SignInPage, Window};
 pub use command::{Command, Failure, Outcome, Parts, Reply, Row, run};
-pub use login::Login;
+pub use login::{Form, Login};
 pub use saved::{App, Saved, State};
 
 use canonic_connection_kit_store::StoreError;
@@ -26,7 +29,7 @@ use canonic_connection_kit_store::StoreError;
 pub enum Error {
     #[error(
         "invalid login name {0:?}: use at most 48 lowercase letters, digits and `-`, starting \
-         with a letter or digit"
+         with a letter"
     )]
     InvalidName(String),
     #[error("name each login once, and at most 64 in one command")]
@@ -50,6 +53,9 @@ pub enum Error {
     /// A password manager or the credential store could not supply a value.
     #[error("{0}")]
     Source(String),
+    /// The sign-in page could not be used, or refused the login.
+    #[error("{0}")]
+    SignIn(String),
     /// A person has to answer, and no terminal is attached.
     #[error("run `{0}` in a terminal: a person has to answer its questions")]
     NeedsTerminal(String),
@@ -82,6 +88,7 @@ impl Error {
             Self::Changed { .. } => "credential_changed",
             Self::Unreadable(_) => "credential_unreadable",
             Self::Source(_) => "credential_source_failed",
+            Self::SignIn(_) => "credential_sign_in_failed",
             Self::NeedsTerminal(_) | Self::NeedsConfirmation => "credential_needs_person",
             Self::Cancelled => "setup_cancelled",
             Self::Terminal(_) => "terminal_failed",

@@ -9,11 +9,13 @@ mod tests;
 pub use reply::{Failure, Outcome, Parts, Reply, Row};
 
 use crate::{
-    Error, Login, Result, Saved,
+    Browser, Error, Login, PRINCIPAL, Result, Saved,
     manager::{Manager, STORE, installed},
 };
 use ask::{Ask, Terminal};
-use canonic_connection_kit_credentials::{self as credentials, Broker, Credential, Delivery, Use};
+use canonic_connection_kit_credentials::{
+    self as credentials, Broker, Credential, Delivery, Grant, Use,
+};
 use canonic_connection_kit_providers::Host;
 use canonic_storage_kit::PageLimit;
 use std::{
@@ -63,8 +65,8 @@ pub enum Command {
     },
 }
 
-/// Run one command. `terminal` says whether a person can answer questions on
-/// this process's terminal.
+/// Run one command. `browser` tries out a login before it is saved. `terminal`
+/// says whether a person can answer questions on this process's terminal.
 ///
 /// A command that names several logins returns [`Reply::Several`], where some
 /// may have failed.
@@ -72,13 +74,24 @@ pub enum Command {
 /// # Errors
 /// Returns [`Error::NeedsTerminal`] when a person has to answer and none can,
 /// [`Error::Cancelled`] when they stop, and the failures of the password
-/// manager, the settings folder and the credential store.
-pub fn run(command: Command, saved: &Saved, terminal: bool) -> Result<Reply> {
+/// manager, the sign-in page, the settings folder and the credential store.
+pub fn run(
+    command: Command,
+    saved: &Saved,
+    browser: &dyn Browser,
+    terminal: bool,
+) -> Result<Reply> {
     let mut ask = Terminal;
-    answer(command, saved, terminal.then_some(&mut ask as &mut dyn Ask))
+    let ask = terminal.then_some(&mut ask as &mut dyn Ask);
+    answer(command, saved, browser, ask)
 }
 
-fn answer(command: Command, saved: &Saved, ask: Option<&mut dyn Ask>) -> Result<Reply> {
+fn answer(
+    command: Command,
+    saved: &Saved,
+    browser: &dyn Browser,
+    ask: Option<&mut dyn Ask>,
+) -> Result<Reply> {
     match command {
         Command::Add { name, site } => {
             // Checked first, because the name becomes part of a command to run.
@@ -86,7 +99,7 @@ fn answer(command: Command, saved: &Saved, ask: Option<&mut dyn Ask>) -> Result<
             // Only a person can approve where a password is sent.
             let ask = ask.ok_or_else(|| Error::NeedsTerminal(saved.add_command(&name)))?;
             let tools = installed(std::env::var_os("PATH").as_deref());
-            add::run(ask, saved, &tools, &name, site.as_deref())
+            add::run(ask, saved, browser, &tools, &name, site.as_deref())
         }
         Command::List { cursor, limit } => {
             let limit = limit.map_or_else(|| Ok(PageLimit::default()), PageLimit::new)?;
@@ -162,25 +175,37 @@ fn each(names: Vec<String>, mut run: impl FnMut(&str) -> Result<Reply>) -> Resul
 
 /// Read a login the way a sign-in would, and report only which parts it has.
 fn read(host: Arc<dyn Host>, name: &str, login: &Login, credential: Credential) -> Result<Parts> {
-    let manager = login.source.manager();
     let end = Instant::now() + WAIT;
-    let purpose = Use::SignIn {
-        origin: login.origin(),
-    };
-    let mut broker = Broker::new(host);
-    broker
-        .bind(name, credential, purpose.clone())
-        .and_then(|()| broker.delegate(name, "setup", end))
-        .and_then(|grant| {
-            grant.dispatch("setup", &purpose, end, |delivery| match delivery {
+    lend(host, name, login, credential, end, |grant| {
+        let purpose = grant.purpose().clone();
+        grant
+            .dispatch(PRINCIPAL, &purpose, end, |delivery| match delivery {
                 Delivery::Login { username, otp, .. } => Parts {
                     username: username.is_some(),
                     code: otp.is_some(),
                 },
                 Delivery::Value(_) | Delivery::Mediated(_) => Parts::default(),
             })
-        })
-        .map_err(|error| failure(manager, &error))
+            .map_err(|error| failure(login.source.manager(), &error))
+    })
+}
+
+/// Let `consume` use a login on its own site until `end`.
+fn lend<T>(
+    host: Arc<dyn Host>,
+    name: &str,
+    login: &Login,
+    credential: Credential,
+    end: Instant,
+    consume: impl FnOnce(Grant) -> Result<T>,
+) -> Result<T> {
+    let origin = login.origin();
+    let mut broker = Broker::new(host);
+    let grant = broker
+        .bind(name, credential, Use::SignIn { origin })
+        .and_then(|()| broker.delegate(name, PRINCIPAL, end))
+        .map_err(|error| failure(login.source.manager(), &error))?;
+    consume(grant)
 }
 
 fn failure(manager: Option<Manager>, error: &credentials::Error) -> Error {

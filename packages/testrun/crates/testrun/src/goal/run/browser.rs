@@ -2,6 +2,8 @@
 //! profile in the run root, and closes them when it ends. They never touch a
 //! browser the Testrun manager or a person has open.
 
+mod sign_in;
+
 use super::{Failure, Runner, Step0};
 use crate::browser::contract::Engine;
 use crate::browser::page::{Action, Condition, Load, Navigation, Read as PageRead};
@@ -12,6 +14,7 @@ use base64::Engine as _;
 use canonic_driver_kit::element::Element;
 use serde_json::json;
 use std::io::Read;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Bound of one click, fill or key press.
@@ -117,6 +120,11 @@ impl Runner<'_> {
                 self.open_app(line, target, app, install.as_deref(), name)
                     .await
             }
+            PageStep::SignIn {
+                login,
+                engine,
+                name,
+            } => self.sign_in(line, login, *engine, name).await,
             PageStep::On(name) => self.select(line, name),
             PageStep::Goto(url) => {
                 self.navigate(
@@ -175,15 +183,20 @@ impl Runner<'_> {
         })
     }
 
+    /// Makes room for a new browser called `name`, and returns the folder for
+    /// its profile. Until it starts, no page or app belongs to the step.
+    async fn claim_page(&mut self, line: usize, name: &str) -> Result<PathBuf, Box<Failure>> {
+        self.free_name(line, name).await?;
+        self.browsers.select_program();
+        self.devices.deselect();
+        Ok(self.context().root_path.clone())
+    }
+
     async fn open(&mut self, line: usize, engine: Engine, url: &str, name: &str) -> Step0 {
         self.evidence.programs.push(json!({
             "line":line,"kind":"browser","engine":engine,"url":self.shown(url),
         }));
-        self.free_name(line, name).await?;
-        // Until this browser starts, no page or app belongs to the step.
-        self.browsers.select_program();
-        self.devices.deselect();
-        let directory = self.context().root_path.clone();
+        let directory = self.claim_page(line, name).await?;
         self.browsers
             .open(name, engine, &directory, self.driver_timeout())
             .await
