@@ -20,7 +20,7 @@ use std::{
 pub(crate) use window::Windows;
 
 /// Testrun's own logins. The service names existing entries: keep it.
-const APP: App = App {
+pub(crate) const APP: App = App {
     name: "testrun",
     service: "canonic-testrun-logins",
 };

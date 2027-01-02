@@ -4,8 +4,9 @@ mod files;
 mod folders;
 mod locks;
 mod pages;
+mod settings;
 
-use canonic_storage_kit::{Folder, PageLimit, Storage};
+use canonic_storage_kit::{PageLimit, Settings, Storage};
 use tempfile::TempDir;
 
 /// Storage in a temporary folder that is deleted with the returned guard.
@@ -16,8 +17,8 @@ fn storage() -> (TempDir, Storage) {
 }
 
 /// The first page of names inside `folder`.
-fn names(storage: &Folder, folder: &str) -> Vec<String> {
-    storage
+fn names(settings: &Settings, folder: &str) -> Vec<String> {
+    settings
         .list(folder, None, PageLimit::default())
         .unwrap()
         .names

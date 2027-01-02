@@ -85,7 +85,7 @@ starting work.
 
 | Place | Contents |
 | --- | --- |
-| Settings folder, `logins/NAME.json` | The sign-in page, its form fields, the text that shows a person is signed in, and the IDs that locate the item. It can be synced |
+| Settings folder, `logins/NAME.json` | The sign-in page, its form fields, the text that shows a person is signed in, and the IDs that locate the item. People can [move it](https://github.com/canonic2/canonic/blob/main/packages/storage-kit/docs/moving-settings.md) to a synced folder. While that folder can't be reached, logins stay usable but can't be added or removed |
 | System credential store | The approval for this computer, a typed username and password, and a Bitwarden session key |
 
 The approval covers the exact settings a person reviewed and the path of the

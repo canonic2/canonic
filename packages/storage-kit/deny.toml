@@ -13,6 +13,11 @@ private = { ignore = true }
 allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
 confidence-threshold = 0.9
 
+# TUI Kit's layout cache uses it.
+[[licenses.exceptions]]
+name = "foldhash"
+allow = ["Zlib"]
+
 # dirs uses this crate to find the user's folders.
 [[licenses.exceptions]]
 name = "option-ext"

@@ -572,6 +572,50 @@ fn several_logins_report_their_own_outcomes_in_order() {
 }
 
 #[test]
+fn nothing_changes_while_the_settings_folder_cannot_be_reached() {
+    let root = tempfile::tempdir().unwrap();
+    let (saved, _) = computer(&root.path().join("computer"));
+    add(&mut type_login(), &saved, &[], "bank", Some("bank.example")).unwrap();
+    let drive = root.path().join("drive");
+    let storage = Storage::under(root.path().join("computer"));
+    storage
+        .settings()
+        .move_to(&drive.join("acme"), None)
+        .unwrap();
+    let gone = root.path().join("gone");
+    fs::rename(&drive, &gone).unwrap();
+
+    let names = vec!["bank".to_owned()];
+    let remove = || Command::Remove {
+        names: names.clone(),
+        yes: true,
+    };
+    let add = Command::Add {
+        name: "bank".into(),
+        site: None,
+    };
+    let mut person = Person::new(&[]);
+    for result in [
+        answer(remove(), &saved, None),
+        answer(add, &saved, Some(&mut person)),
+    ] {
+        assert!(
+            matches!(
+                result,
+                Err(Error::Storage(canonic_storage_kit::Error::Unavailable(_)))
+            ),
+            "{result:?}"
+        );
+    }
+    assert_eq!(person.shown, "");
+    assert_eq!(list(&saved), [("bank".to_owned(), State::Ready)]);
+
+    fs::rename(&gone, &drive).unwrap();
+    answer(remove(), &saved, None).unwrap();
+    assert!(list(&saved).is_empty());
+}
+
+#[test]
 fn adding_needs_a_person_and_a_valid_name() {
     let root = tempfile::tempdir().unwrap();
     let (saved, store) = computer(root.path());

@@ -19,11 +19,15 @@ pinned in `rust-toolchain.toml`, rustfmt, Clippy and cargo-nextest. Keep
 
 Each command is independent. Tests keep their files in temporary folders they
 own. Tests of the real per-user locations only compare paths and never create
-them.
+them, and no test looks at a real synced folder.
 
 The code is one crate:
 
 - `storage.rs` maps each kind of file to a folder on each platform.
+- `settings.rs` finds settings where they are now, with moves in
+  `settings/moving.rs` and second copies in `settings/conflicts.rs`.
+- `services.rs` finds the folders that sync services keep.
+- `command.rs` is the `storage` command, behind the `command` feature.
 - `folder.rs` reads, writes, lists and removes files.
 - `lock.rs` holds locks between processes.
 - `page.rs` bounds lists of files.

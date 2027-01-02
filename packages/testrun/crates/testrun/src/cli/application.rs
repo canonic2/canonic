@@ -121,13 +121,17 @@ pub async fn run(input: CommandLine) -> Result<()> {
         }
         Ok(targets.into_iter().next())
     };
+    let no_target = |targets: &[String], command: &str| {
+        if targets.is_empty() {
+            return Ok(());
+        }
+        Err(Error::invalid(format!(
+            "{command} runs on this host and takes no --target"
+        )))
+    };
     match input.command {
         Command::Update { check } => {
-            if !targets.is_empty() {
-                return Err(Error::invalid(
-                    "update runs on this host and takes no --target",
-                ));
-            }
+            no_target(&targets, "update")?;
             let data =
                 canonic_cli_update::hosted("testrun", env!("CARGO_PKG_VERSION"), check, machine)
                     .map_err(|error| Error::new("UPDATE_FAILED", format!("{error:#}")))?;
@@ -146,12 +150,12 @@ pub async fn run(input: CommandLine) -> Result<()> {
             super::init::run(options, machine)
         }
         Command::Credential(command) => {
-            if !targets.is_empty() {
-                return Err(Error::invalid(
-                    "credential runs on this host and takes no --target",
-                ));
-            }
+            no_target(&targets, "credential")?;
             super::credential::run(command, machine)
+        }
+        Command::Storage(command) => {
+            no_target(&targets, "storage")?;
+            super::storage::run(command, machine)
         }
         Command::Config {
             project,

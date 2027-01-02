@@ -1,20 +1,27 @@
 //! Standard per-user folders and safe private files.
 //!
-//! [`Storage`] gives an application one [`Folder`] for each kind of file:
-//! settings, data, state, cache and runtime. A `Folder` reads and writes
-//! whole files that are never half written. [`Storage::lock`] excludes other
-//! processes while a file is changed.
+//! [`Storage`] gives an application one [`Folder`] for each kind of file: data,
+//! state, cache and runtime. A `Folder` reads and writes whole files that are
+//! never half written. [`Settings`] does the same, and can move to a folder that
+//! another program syncs. [`Storage::lock`] excludes other processes while a
+//! file is changed.
 #![doc = include_str!("../docs/getting-started.md")]
 
+#[cfg(feature = "command")]
+pub mod command;
 mod folder;
 mod lock;
 mod name;
 mod page;
+mod services;
+mod settings;
 mod storage;
 
 pub use folder::{Folder, MAX_FILE_BYTES};
 pub use lock::Lock;
 pub use page::{Page, PageLimit};
+pub use services::{Service, Synced, synced};
+pub use settings::{Comparison, Conflict, Keep, Location, Prefer, Settings};
 pub use storage::Storage;
 
 use std::path::{Path, PathBuf};
@@ -42,10 +49,22 @@ pub enum Error {
     /// A [`PageLimit`] is 0 or more than 100.
     #[error("invalid page limit {0}: use 1 through 100")]
     InvalidLimit(usize),
-    /// The folder is a link whose destination is missing, such as a drive that
-    /// is not connected.
-    #[error("{} links to a folder that is not available", .0.display())]
+    /// The folder can't be reached: it is a link whose destination is missing,
+    /// or settings moved to a drive or synced folder that isn't there now.
+    #[error("{} is not available; reconnect it or sign in to it", .0.display())]
     Unavailable(PathBuf),
+    /// Settings can't move to this folder.
+    #[error(
+        "{} can't hold settings; give the full path of a folder outside the application's own",
+        .0.display()
+    )]
+    InvalidFolder(PathBuf),
+    /// These settings have different contents in both folders. Nothing moved.
+    #[error("these settings differ in the two folders: {}", .0.join(", "))]
+    Different(Vec<String>),
+    /// The file that records where settings moved can't be understood.
+    #[error("{} is damaged; delete it to use the settings on this computer", .0.display())]
+    Damaged(PathBuf),
     /// A file or folder inside the storage folder is a link.
     #[error("{} is a link; link the whole storage folder instead", .0.display())]
     Linked(PathBuf),

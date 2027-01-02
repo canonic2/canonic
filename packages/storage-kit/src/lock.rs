@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The folder for locks inside the state folder.
+pub(crate) const LOCKS: &str = ".locks";
 const RETRY: Duration = Duration::from_millis(20);
 
 /// Keeps other processes out until it is dropped. The system releases it if

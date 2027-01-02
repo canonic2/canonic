@@ -1201,9 +1201,12 @@ dependencies = [
 name = "canonic-storage-kit"
 version = "0.1.0"
 dependencies = [
+ "canonic-tui-kit",
+ "clap",
  "dirs",
  "libc",
  "rustix",
+ "serde",
  "tempfile",
  "thiserror 2.0.24",
 ]

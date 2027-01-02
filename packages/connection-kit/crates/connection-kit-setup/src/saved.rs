@@ -231,6 +231,17 @@ impl Saved {
         }
     }
 
+    /// Refuse while the settings folder can't be reached, before a person goes
+    /// through a sign-in that couldn't be saved.
+    pub(crate) fn check_reachable(&self) -> Result<()> {
+        match self.storage.settings().location()? {
+            storage::Location::Offline(folder) => {
+                Err(Error::Storage(storage::Error::Unavailable(folder)))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The saved settings, approved or not.
     pub(crate) fn login(&self, name: &str) -> Result<Option<Login>> {
         let contents = match self.storage.settings().read(&file(name)?) {
@@ -315,10 +326,12 @@ impl Saved {
     pub(crate) fn remove(&self, name: &str) -> Result<bool> {
         let file = file(name)?;
         let _lock = self.storage.lock(FOLDER, LOCK_WAIT)?;
+        // First, because it fails while the settings folder can't be reached.
+        // What was typed for the login then stays usable.
+        let existed = self.storage.settings().remove(&file)?;
         let approval = approval_entry(name);
         let approved = self.entries.contains(&approval)?;
         self.entries.remove(&approval)?;
-        let existed = self.storage.settings().remove(&file)?;
         self.forget_unused_session()?;
         Ok(existed || approved)
     }
@@ -342,6 +355,8 @@ impl Saved {
                             return Ok(());
                         }
                     }
+                    // This login may use it.
+                    Err(Error::Storage(storage::Error::Unavailable(_))) => return Ok(()),
                     Ok(_) | Err(Error::Unreadable(_) | Error::Storage(_)) => {}
                     Err(error) => return Err(error),
                 }

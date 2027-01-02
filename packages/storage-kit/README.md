@@ -6,7 +6,8 @@ Windows, and read and write its files there safely.
 `canonic-storage-kit` separates files by how long they matter and whether they
 can leave the computer: settings, data, state, cache and runtime files. Files
 are replaced in one step, kept in the user's own folders and protected by locks
-between processes.
+between processes. Settings can move to a folder that iCloud Drive, Dropbox or
+another service syncs.
 
 ## Add the library
 
@@ -36,6 +37,8 @@ On macOS this writes
 
 - [Quick start](docs/getting-started.md) saves and reads a file, and changes it
   while another process may be using it.
+- [Let people move their settings](docs/moving-settings.md) adds a command for
+  keeping settings in a synced folder.
 - [Folders](docs/folders.md) lists every location and what belongs in it.
 - [Files and locks](docs/files.md) covers names, limits, links and errors.
 

@@ -113,8 +113,9 @@ fn a_chosen_root_holds_every_folder_and_nothing_is_created_early() {
     }
     assert_eq!(storage.settings().read("bank.json").unwrap(), None);
     assert_eq!(names(storage.settings(), ""), [""; 0]);
-    assert!(!storage.settings().remove("bank.json").unwrap());
+    assert!(!storage.data().remove("bank.json").unwrap());
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    assert!(!storage.settings().remove("bank.json").unwrap());
 
     let runtime = storage.runtime().prepare().unwrap();
     assert!(runtime.is_dir());

@@ -1,6 +1,6 @@
 //! Which folder holds each kind of file on each platform.
 
-use crate::{Error, Folder, Lock, Result, name};
+use crate::{Error, Folder, Lock, Result, Settings, lock::LOCKS, name};
 use std::{path::Path, time::Duration};
 
 /// One application's per-user folders.
@@ -9,7 +9,7 @@ use std::{path::Path, time::Duration};
 /// first written to it.
 #[derive(Clone, Debug)]
 pub struct Storage {
-    settings: Folder,
+    settings: Settings,
     data: Folder,
     state: Folder,
     cache: Folder,
@@ -40,19 +40,21 @@ impl Storage {
     /// disconnected, check that the drive is there first.
     pub fn under(root: impl AsRef<Path>) -> Self {
         let root = root.as_ref();
+        let state = Folder::new(root.join("state"));
         Self {
-            settings: Folder::new(root.join("settings")),
+            settings: Settings::new(Folder::new(root.join("settings")), state.clone()),
             data: Folder::new(root.join("data")),
-            state: Folder::new(root.join("state")),
+            state,
             cache: Folder::new(root.join("cache")),
             runtime: Folder::new(root.join("run")),
         }
     }
 
     /// Choices the user made and would want on another computer. Keep secrets
-    /// and machine-specific paths out: this folder may be synced.
+    /// and machine-specific paths out: the user can move settings to a folder
+    /// that is synced.
     #[must_use]
-    pub fn settings(&self) -> &Folder {
+    pub fn settings(&self) -> &Settings {
         &self.settings
     }
 
@@ -98,7 +100,7 @@ impl Storage {
         let name = name::segment(name)?;
         // No file name starts with `.`, so an application cannot delete a lock
         // that another process holds.
-        Lock::acquire(&self.state.create(".locks")?, name, wait)
+        Lock::acquire(&self.state.create(LOCKS)?, name, wait)
     }
 
     fn with_separate_settings(self) -> Result<Self> {
@@ -124,24 +126,28 @@ impl Storage {
 
     #[cfg(windows)]
     fn of_user(app: &str) -> Option<Self> {
+        let local = Self::under(dirs::data_local_dir()?.join(app));
+        let settings = Folder::new(dirs::config_dir()?.join(app));
         Some(Self {
-            settings: Folder::new(dirs::config_dir()?.join(app)),
-            ..Self::under(dirs::data_local_dir()?.join(app))
+            settings: Settings::new(settings, local.state.clone()),
+            ..local
         })
     }
 
     #[cfg(not(any(target_os = "macos", windows)))]
     fn of_user(app: &str) -> Option<Self> {
-        let state = dirs::state_dir()?.join(app);
+        let state = Folder::new(dirs::state_dir()?.join(app));
+        let settings = Folder::new(dirs::config_dir()?.join(app));
         Some(Self {
-            settings: Folder::new(dirs::config_dir()?.join(app)),
+            settings: Settings::new(settings, state.clone()),
             data: Folder::new(dirs::data_local_dir()?.join(app)),
             cache: Folder::new(dirs::cache_dir()?.join(app)),
             // No session folder without a login session, such as in a container.
             runtime: Folder::new(
-                dirs::runtime_dir().map_or_else(|| state.join(".run"), |base| base.join(app)),
+                dirs::runtime_dir()
+                    .map_or_else(|| state.path().join(".run"), |base| base.join(app)),
             ),
-            state: Folder::new(state),
+            state,
         })
     }
 }

@@ -40,16 +40,18 @@ inside `root` on every platform.
 
 ## Keep settings somewhere else
 
-The settings folder can be a link to another folder, such as one in a synced
-drive or a Git repository. Storage Kit follows that link, and a link higher up
-the path. If the destination is missing, for example because a drive isn't
-connected, reads and writes return `Error::Unavailable`. Report it to the user
-instead of continuing with default settings.
+People can move settings to a folder that is synced between their computers, or
+to a Git repository. [Let people move their settings](moving-settings.md)
+explains the command and what happens while that folder can't be reached.
 
-Storage Kit notices a missing place only through a link. A `Storage::under` root
-on a drive that isn't connected looks like a first use, and so does a link to an
-empty mount point. Link to a folder inside the drive, or check that the
-root is there before you use it.
+Any folder can also be a link to another one. Storage Kit follows that link, and
+a link higher up the path. If the destination is missing, for example because a
+drive isn't connected, reads and writes return `Error::Unavailable`. Report it
+to the user instead of continuing as if nothing was saved.
+
+A link to an empty mount point, and a `Storage::under` root on a drive that isn't
+connected, both look like a first use. Link to a folder inside the drive, or
+check that the root is there before you use it.
 
 On Windows, files inherit the permissions of the folder they are in. Keep a
 linked folder or your own root somewhere only the user can read.
