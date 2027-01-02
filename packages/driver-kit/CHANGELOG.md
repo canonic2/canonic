@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Read logs and inspect processes on macOS with `desktop::diagnostics`: live and
+  past log messages, crash and hang reports, CPU and memory use, open files,
+  stack samples, leaks, heap and memory graphs, `lldb` commands and Instruments
+  traces. Enable the new `diagnostics` feature to use it.
+- Run a tool whose exit status carries a result with
+  `host::process::run_accepting`.
 - **Breaking:** `cdp::events::EventItem::Gap` carries a `scope: GapScope` field,
   `EventItem::CompactedEvent` carries oversized WebSocket frames with their
   original `payload_encoded_bytes`, and `har::SocketEvent::Frame` takes

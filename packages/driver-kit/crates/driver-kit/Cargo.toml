@@ -23,8 +23,9 @@ device = ["dep:canonic-driver-kit-device"]
 android = ["dep:canonic-driver-kit-android", "host", "device"]
 ios = ["dep:canonic-driver-kit-ios", "host", "device", "media", "native"]
 desktop = ["dep:canonic-driver-kit-desktop"]
+diagnostics = ["desktop", "canonic-driver-kit-desktop/diagnostics"]
 program = ["dep:canonic-driver-kit-program", "host", "media"]
-full = ["browser", "android", "ios", "desktop", "program", "mcp"]
+full = ["browser", "android", "ios", "desktop", "diagnostics", "program", "mcp"]
 
 [dependencies]
 canonic-driver-kit-android = { workspace = true, optional = true }

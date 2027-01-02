@@ -10,9 +10,15 @@ description = "Authorized desktop application sessions, observations and backgro
 
 [dependencies]
 canonic-driver-kit-core.workspace = true
+canonic-driver-kit-host = { workspace = true, optional = true }
 data-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["io-util", "process", "rt"] }
+
+[features]
+diagnostics = ["dep:canonic-driver-kit-host", "dep:tempfile", "dep:tokio"]
 
 [lints.rust]
 unsafe_code = "forbid"

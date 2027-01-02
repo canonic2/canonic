@@ -1,8 +1,11 @@
 //! One authorized application per session. A host selects the adapter, target,
 //! launch policy and evidence destination. Input never uses the global desktop.
+//! The `diagnostics` feature adds logs and process inspection outside sessions.
 mod observation;
 mod session;
 
+#[cfg(feature = "diagnostics")]
+pub mod diagnostics;
 pub mod native;
 
 use canonic_driver_kit_core::error::{Error, Result};
