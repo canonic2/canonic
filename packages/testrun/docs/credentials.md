@@ -86,9 +86,10 @@ shop`, and report each one. These three commands work in scripts, and accept
 ## Use the same logins on another computer
 
 Testrun's settings folder holds the site and the item's ID for each login. It
-holds no password. If you copy the folder to another computer, `list` shows
-those logins as `not set up on this computer`. Run `testrun credential add`
-with the name to review one and approve it there.
+holds no password. [Move the settings](storage.md) to a synced folder to share
+them. On another computer, `list` shows those logins as
+`not set up on this computer`. Run `testrun credential add` with the name to
+review one and approve it there.
 
 You also need to approve a login again after someone edits its settings file.
 This keeps an edited file from sending your password to another site.

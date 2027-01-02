@@ -1007,6 +1007,9 @@ pub(super) enum Command {
     /// Save website logins by name. Passwords stay in your password manager or system store.
     #[command(subcommand)]
     Credential(canonic_connection_kit::setup::Command),
+    /// Choose where your settings are kept, such as a folder that iCloud Drive or Dropbox syncs.
+    #[command(subcommand)]
+    Storage(canonic_storage_kit::command::Command),
     /// Check local development signing and choose the default XCTest signing team.
     #[command(subcommand)]
     Signing(SigningCommand),

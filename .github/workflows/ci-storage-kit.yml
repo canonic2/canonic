@@ -12,6 +12,7 @@ on:
       - '.github/scripts/*release_notes.py'
       - 'LICENSE'
       - 'packages/storage-kit/**'
+      - 'packages/tui-kit/**'
   workflow_dispatch:
 
 permissions:

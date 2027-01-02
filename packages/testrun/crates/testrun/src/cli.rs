@@ -10,6 +10,7 @@ mod init;
 mod presentation;
 mod projects;
 mod setup;
+mod storage;
 mod suites;
 
 pub use application::{execute, run};

@@ -4,6 +4,10 @@
 databases, logs and large files, get the path from `Folder::prepare` and open
 them yourself.
 
+`Settings`, which `storage.settings()` returns, has the same `read`, `write`,
+`replace`, `remove` and `list`. It has no `prepare`, because settings
+[can move](moving-settings.md).
+
 ## Names
 
 A name is relative to its folder and uses `/` between parts on every platform,
@@ -79,7 +83,7 @@ loop {
 
 The folder itself may be a link. A symbolic link inside it returns
 `Error::Linked`, because replacing a linked file would detach it from its
-destination. To keep settings elsewhere, [link the whole folder](folders.md#keep-settings-somewhere-else).
+destination. To keep settings elsewhere, [move them](moving-settings.md).
 
 ## Locks
 
@@ -99,10 +103,13 @@ computers.
 | `SharedSettings` | The environment puts another folder inside the settings folder | Ask the user to change `XDG_CONFIG_HOME` |
 | `InvalidName` | The name wouldn't work on every platform | Choose another name |
 | `InvalidLimit` | A page limit is 0 or more than 100 | Use 1 to 100 |
-| `Unavailable` | The folder, or one above it, links to somewhere that is missing | Ask the user to reconnect or sign in to it |
+| `Unavailable` | The folder links to somewhere that is missing, or settings moved to a folder that can't be reached | Ask the user to reconnect or sign in to it |
+| `InvalidFolder` | Settings can't move to this folder | Use an absolute path outside the application's own folders |
+| `Different` | Both folders have a different version of these settings. Nothing moved | Ask which version to keep and pass a `Prefer` |
+| `Damaged` | The record of where settings moved can't be read | Show the message, which names the file to delete |
 | `Linked` | A file or folder inside is a link | Ask the user to link the whole folder instead |
 | `NotFile`, `NotFolder` | Something else has that name | Name the path in your message |
 | `TooLarge` | The contents exceed 16 MiB | Open the file yourself |
 | `Changed` | The file changed since it was read | Read it again and repeat the change |
-| `Busy` | Another process held the lock for the whole wait | Try again later |
+| `Busy` | Another process held the lock, or was changing settings, for the whole wait | Try again later |
 | `Io` | The system refused the operation | Show the path and the cause |

@@ -57,6 +57,7 @@ Use the [MCP catalog](mcp.md#tool-catalog) for tool names and schemas.
 | `setup` | Register, repair or remove Testrun's agent integration (`mcp setup` runs the same flow) |
 | `mcp serve`, `mcp setup` | Run the MCP server, or manage its agent registration |
 | `credential add\|list\|test\|remove` | Save and check [website logins](credentials.md) |
+| `storage show\|move\|conflicts` | Keep settings in a [folder your computers share](storage.md) |
 | `signing setup` | Choose the default XCTest signing team |
 | `task stop` | End the host task and keep connected devices available to other clients |
 | `manager status\|blockers\|retry\|operation show\|stop\|drain` | Inspect and recover the background manager |

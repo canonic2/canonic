@@ -18,11 +18,18 @@ pub(super) fn run(mut command: Command, machine: bool) -> Result<()> {
     let reply = logins::saved()
         .and_then(|saved| setup::run(command, &saved, &Windows, terminal))
         .map_err(|error| failure(&error))?;
-    let data = data(&reply, &pages)?;
+    let mut data = data(&reply, &pages)?;
+    let note = super::storage::offline_note();
+    if let Some(note) = &note {
+        data["note"] = json!(note);
+    }
     if machine {
         return presentation::print_result(data, true, "Logins");
     }
     presentation::text(&reply.text(), &data)?;
+    if let Some(note) = note {
+        presentation::line(&note)?;
+    }
     match reply {
         Reply::Several { failed, .. } if failed > 0 => Err(presentation::batch_failed()),
         _ => Ok(()),

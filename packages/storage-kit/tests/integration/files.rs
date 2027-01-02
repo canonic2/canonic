@@ -247,7 +247,8 @@ mod unix {
         let settings = storage.settings();
         let outside = root.path().join("outside.json");
         fs::write(&outside, "outside").unwrap();
-        let link = settings.prepare().unwrap().join("bank.json");
+        fs::create_dir_all(settings.path()).unwrap();
+        let link = settings.path().join("bank.json");
         symlink(&outside, &link).unwrap();
         symlink(root.path(), settings.path().join("credentials")).unwrap();
         assert!(matches!(settings.read("bank.json"), Err(Error::Linked(_))));

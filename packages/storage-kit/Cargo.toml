@@ -9,8 +9,15 @@ description = "Standard per-user folders and safe private files for desktop and 
 repository = "https://github.com/canonic2/canonic"
 include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
+[features]
+# The `storage` command for an application's own command line.
+command = ["dep:canonic-tui-kit", "dep:clap", "dep:serde"]
+
 [dependencies]
+canonic-tui-kit = { path = "../tui-kit", version = "0.9.0", optional = true }
+clap = { version = "4.6", features = ["derive"], optional = true }
 dirs = "7.0"
+serde = { version = "1.0", features = ["derive"], optional = true }
 tempfile = "3.27"
 thiserror = "2.0"
 
@@ -21,6 +28,9 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Safe `fsync`: std's sync_all issues F_FULLFSYNC there.
 rustix = { version = "1.1", features = ["fs"] }
+
+[package.metadata.docs.rs]
+all-features = true
 
 [[test]]
 name = "integration"

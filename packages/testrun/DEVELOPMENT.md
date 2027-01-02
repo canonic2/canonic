@@ -43,6 +43,8 @@ retain and analyze. Reuse these adapters for manual and scheduled execution.
 [Connection Kit](../connection-kit/README.md)
 supplies in-memory account bindings for HTTP and MCP, and the `credential`
 command, which keeps website logins in the system credential store.
+[Storage Kit](../storage-kit/README.md) supplies the `storage` command, which
+moves the login settings to a shared folder.
 
 Use `cargo test --locked -p canonic-testrun --lib goal::workflow::tests`
 for the focused host tests with Node.js, Python 3, PTYs and loopback

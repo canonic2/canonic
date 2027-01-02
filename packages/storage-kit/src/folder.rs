@@ -69,20 +69,10 @@ impl Folder {
         let Some(path) = self.find_file(name)? else {
             return self.nothing(None);
         };
-        let file = match without_following(OpenOptions::new().read(true)).open(&path) {
-            Ok(file) => file,
-            Err(error) if missing(&error) => return self.nothing(None),
-            Err(error) => return Err(at(&path)(error)),
-        };
-        let mut contents = Vec::new();
-        // One byte past the limit shows that the file is larger.
-        file.take(MAX_FILE_BYTES + 1)
-            .read_to_end(&mut contents)
-            .map_err(at(&path))?;
-        if contents.len() as u64 > MAX_FILE_BYTES {
-            return Err(Error::TooLarge(path));
+        match read_file(&path)? {
+            Some(contents) => Ok(Some(contents)),
+            None => self.nothing(None),
         }
-        Ok(Some(contents))
     }
 
     /// Write a file, replacing any existing contents.
@@ -96,7 +86,8 @@ impl Folder {
     /// Returns [`Error::Unavailable`], [`Error::Linked`], [`Error::NotFile`],
     /// [`Error::NotFolder`], [`Error::TooLarge`] and filesystem errors.
     pub fn write(&self, name: &str, contents: &[u8]) -> Result<()> {
-        let (path, staged) = self.stage(name, contents)?;
+        let (folders, file) = split(name)?;
+        let (path, staged) = self.stage(folders, file, contents)?;
         publish(staged, &path, || Ok(()))
     }
 
@@ -112,7 +103,8 @@ impl Folder {
     /// Returns [`Error::Changed`] when the file holds something else, and every
     /// error of [`Folder::write`].
     pub fn replace(&self, name: &str, contents: &[u8], expected: Option<&[u8]>) -> Result<()> {
-        let (path, staged) = self.stage(name, contents)?;
+        let (folders, file) = split(name)?;
+        let (path, staged) = self.stage(folders, file, contents)?;
         publish(staged, &path, || {
             if self.read(name)?.as_deref() == expected {
                 Ok(())
@@ -131,13 +123,10 @@ impl Folder {
         let Some(path) = self.find_file(name)? else {
             return self.nothing(false);
         };
-        match fs::remove_file(&path) {
-            Ok(()) => {
-                flush_folder_of(&path);
-                Ok(true)
-            }
-            Err(error) if missing(&error) => self.nothing(false),
-            Err(error) => Err(at(&path)(error)),
+        if remove_file(&path)? {
+            Ok(true)
+        } else {
+            self.nothing(false)
         }
     }
 
@@ -152,23 +141,109 @@ impl Folder {
     /// Returns [`Error::Unavailable`], [`Error::Linked`], [`Error::NotFolder`]
     /// and filesystem errors.
     pub fn list(&self, folder: &str, after: Option<&str>, limit: PageLimit) -> Result<Page> {
+        let mut names = Collector::new(after, limit)?;
+        self.collect(folder, &mut names, |_| Ok(true))?;
+        Ok(names.finish())
+    }
+
+    /// Add the names [`Folder::list`] returns, if `include` accepts the whole
+    /// name of the file.
+    pub(crate) fn collect(
+        &self,
+        folder: &str,
+        names: &mut Collector<'_>,
+        include: impl Fn(&str) -> Result<bool>,
+    ) -> Result<()> {
         if !folder.is_empty() {
             name::path(folder)?;
         }
-        let mut names = Collector::new(after.map(name::segment).transpose()?, limit);
         let Some(path) = self.find(folder)? else {
-            return self.nothing(names.finish());
+            return self.nothing(());
         };
         for entry in fs::read_dir(&path).map_err(at(&path))? {
             let entry = entry.map_err(at(&path))?;
             if let Ok(name) = entry.file_name().into_string()
                 && name::is_segment(&name)
                 && entry.file_type().map_err(at(&path))?.is_file()
+                && include(&join(folder, &name))?
             {
                 names.add(name);
             }
         }
-        Ok(names.finish())
+        Ok(())
+    }
+
+    /// Whether a file exists.
+    pub(crate) fn holds(&self, name: &str) -> Result<bool> {
+        let found = self.find_file(name)?.is_some();
+        self.nothing(found)
+    }
+
+    /// Every file in this folder and the ones inside it that the library could
+    /// have written, in alphabetical order.
+    ///
+    /// # Errors
+    /// Returns [`Error::Linked`] for a link with such a name, because its
+    /// destination would be left out.
+    pub(crate) fn all(&self) -> Result<Vec<String>> {
+        let mut files = Vec::new();
+        self.walk(|name, path| {
+            if name::path(name).is_ok() && file_exists(path)? {
+                files.push(name.to_owned());
+            }
+            Ok(())
+        })?;
+        files.sort();
+        Ok(files)
+    }
+
+    /// Visit the name and path of everything that isn't a folder, in this
+    /// folder and the ones the library could have made. Names the library
+    /// wouldn't write are included.
+    pub(crate) fn walk(&self, mut visit: impl FnMut(&str, &Path) -> Result<()>) -> Result<()> {
+        let mut folders = vec![String::new()];
+        while let Some(folder) = folders.pop() {
+            let Some(path) = self.find(&folder)? else {
+                continue;
+            };
+            for entry in fs::read_dir(&path).map_err(at(&path))? {
+                let entry = entry.map_err(at(&path))?;
+                let Ok(file) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let name = join(&folder, &file);
+                if !entry.file_type().map_err(at(&path))?.is_dir() {
+                    visit(&name, &entry.path())?;
+                } else if name::path(&name).is_ok() {
+                    folders.push(name);
+                }
+            }
+        }
+        self.nothing(())
+    }
+
+    /// Read one of the library's own files. Their names start with a dot, so no
+    /// application can read, list or replace them.
+    pub(crate) fn read_own(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let path = self.path.join(name);
+        if self.exists()? && file_exists(&path)? {
+            read_file(&path)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn write_own(&self, name: &str, contents: &[u8]) -> Result<()> {
+        let (path, staged) = self.stage("", name, contents)?;
+        publish(staged, &path, || Ok(()))
+    }
+
+    pub(crate) fn remove_own(&self, name: &str) -> Result<()> {
+        let path = self.path.join(name);
+        if self.exists()? && file_exists(&path)? {
+            remove_file(&path)?;
+        }
+        Ok(())
     }
 
     /// Create each folder in the trusted name `folders` and return the last
@@ -231,10 +306,14 @@ impl Folder {
     }
 
     /// Write the contents beside their destination, without publishing them.
-    fn stage(&self, name: &str, contents: &[u8]) -> Result<(PathBuf, NamedTempFile)> {
-        let (folders, file) = split(name)?;
+    fn stage(
+        &self,
+        folders: &str,
+        file: &str,
+        contents: &[u8],
+    ) -> Result<(PathBuf, NamedTempFile)> {
         if contents.len() as u64 > MAX_FILE_BYTES {
-            return Err(Error::TooLarge(self.path.join(name)));
+            return Err(Error::TooLarge(self.path.join(folders).join(file)));
         }
         let folder = self.create(folders)?;
         let path = folder.join(file);
@@ -253,11 +332,50 @@ impl Folder {
     }
 }
 
+/// Read a whole file, or `None` when it is gone.
+pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    let file = match without_following(OpenOptions::new().read(true)).open(path) {
+        Ok(file) => file,
+        Err(error) if missing(&error) => return Ok(None),
+        Err(error) => return Err(at(path)(error)),
+    };
+    let mut contents = Vec::new();
+    // One byte past the limit shows that the file is larger.
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut contents)
+        .map_err(at(path))?;
+    if contents.len() as u64 > MAX_FILE_BYTES {
+        return Err(Error::TooLarge(path.to_path_buf()));
+    }
+    Ok(Some(contents))
+}
+
+/// Delete a file and return whether it was there.
+pub(crate) fn remove_file(path: &Path) -> Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            flush_folder_of(path);
+            Ok(true)
+        }
+        Err(error) if missing(&error) => Ok(false),
+        Err(error) => Err(at(path)(error)),
+    }
+}
+
 /// Check a file name and split it into its folders, which may be `""`, and its
 /// last part.
 fn split(name: &str) -> Result<(&str, &str)> {
     let name = name::path(name)?;
     Ok(name.rsplit_once('/').unwrap_or(("", name)))
+}
+
+/// The name of `file` inside `folder`, which may be `""`.
+fn join(folder: &str, file: &str) -> String {
+    if folder.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{folder}/{file}")
+    }
 }
 
 /// Tell a folder that was never created from one that cannot be reached: a

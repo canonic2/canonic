@@ -14,6 +14,7 @@
 
 - Save a website login by name with `testrun credential add`. It finds your password managers, searches 1Password and Bitwarden for the site, and keeps a typed password in Keychain, Credential Manager or the system keyring. It signs in once in a browser window before saving. `credential list`, `test` and `remove` manage saved logins, and no command shows a password.
 - **Breaking:** `drivers::sign_in::Login` has a `withhold` field, a callback that receives the password before it is entered. Use `None` to keep the previous behavior.
+- Share your login settings between computers with `testrun storage move`. It moves them to iCloud Drive, Dropbox, Google Drive, OneDrive or another folder. Passwords and approvals stay on each computer.
 
 ## 0.32.0
 

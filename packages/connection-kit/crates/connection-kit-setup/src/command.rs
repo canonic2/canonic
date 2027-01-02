@@ -98,6 +98,7 @@ fn answer(
             saved.check_name(&name)?;
             // Only a person can approve where a password is sent.
             let ask = ask.ok_or_else(|| Error::NeedsTerminal(saved.add_command(&name)))?;
+            saved.check_reachable()?;
             let tools = installed(std::env::var_os("PATH").as_deref());
             add::run(ask, saved, browser, &tools, &name, site.as_deref())
         }

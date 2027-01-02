@@ -1,6 +1,6 @@
 //! Bounded pages of file names.
 
-use crate::{Error, Result};
+use crate::{Error, Result, name};
 use std::collections::BTreeSet;
 
 /// How many names one [`Page`] may hold: 1 through 100, and 50 by default.
@@ -48,12 +48,12 @@ pub(crate) struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    pub(crate) fn new(after: Option<&'a str>, limit: PageLimit) -> Self {
-        Self {
-            after,
+    pub(crate) fn new(after: Option<&'a str>, limit: PageLimit) -> Result<Self> {
+        Ok(Self {
+            after: after.map(name::segment).transpose()?,
             limit: limit.0,
             names: BTreeSet::new(),
-        }
+        })
     }
 
     pub(crate) fn add(&mut self, name: String) {
