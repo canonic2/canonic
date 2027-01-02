@@ -86,7 +86,7 @@ mod helper {
         SurfaceId, access, application, click, json, refused,
     };
     use canonic_driver_kit::{
-        desktop::{Cursor, Motion, Packet, Pointer, SoundSource},
+        desktop::{Cursor, Motion, Packet, Pointer, Reach, SoundSource},
         video::Frame,
     };
     use serde_json::Value;
@@ -321,6 +321,43 @@ mod helper {
             let last = path.last().unwrap();
             assert!((last[1] - end[0]).hypot(last[2] - end[1]) < 0.001);
         }
+    }
+
+    #[test]
+    fn desktop_reach_is_opt_in_and_needs_isolated_input() {
+        let helper = Helper::new();
+        let shared = access(application(), Delivery::Shared, Capture::None);
+        let mut session = helper.open("shared-reach", shared);
+        let error = session.set_reach(Reach::Window).unwrap_err();
+        assert_eq!(error.code, "PERMISSION_DENIED");
+        session.close().unwrap();
+
+        let work = access(application(), Delivery::Isolated, Capture::None);
+        let mut session = helper.open("reach", work);
+        session.surfaces(1, None).unwrap();
+        session.input(&click([0.5, 0.5])).unwrap();
+        session.set_reach(Reach::Window).unwrap();
+        // A system without the private calls leaves the controller usable.
+        let error = session.set_reach(Reach::Active).unwrap_err();
+        assert_eq!(error.code, "CAPABILITY_UNAVAILABLE");
+        session.input(&click([0.5, 0.5])).unwrap();
+        session.close().unwrap();
+
+        let requests = helper.requests("reach");
+        let levels: Vec<_> = requests[2..7]
+            .iter()
+            .map(|r| (r["op"].as_str().unwrap(), r["level"].as_str()))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                ("surfaces", None),
+                ("input", None),
+                ("reach", Some("window")),
+                ("reach", Some("active")),
+                ("input", None),
+            ]
+        );
     }
 
     #[test]

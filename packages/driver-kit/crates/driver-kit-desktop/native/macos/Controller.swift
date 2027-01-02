@@ -217,6 +217,8 @@ final class Controller {
     var place: CGPoint?
     /// Until this time, isolated input is blamed when its application activates.
     var blame = 0.0
+    /// Private ways to reach a background window, when the host asked for them.
+    var background: Background?
 
     func open(_ message: Object) throws -> Bool {
         guard lease == nil, let access = message["access"] as? Object,
@@ -315,8 +317,7 @@ final class Controller {
     // MARK: Input
 
     /// Post to one process, or to the whole desktop with shared delivery.
-    func post(_ event: CGEvent?, to pid: pid_t?) throws {
-        guard let event else { throw Refusal("INPUT_UNCERTAIN") }
+    func post(_ event: CGEvent, to pid: pid_t?) throws {
         if delivery == "isolated" { blame = .infinity }
         if let pid {
             event.postToPid(pid)
@@ -351,22 +352,77 @@ final class Controller {
         return hit
     }
 
+    /// Create an event without posting it. Refuses as stale when its window is gone.
     func mouse(_ type: CGEventType, _ point: CGPoint, _ button: CGMouseButton, window: UInt32,
-               clicks: Int64 = 0, modifiers: CGEventFlags = []) -> CGEvent? {
-        let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
-                            mouseButton: button)
-        event?.flags = modifiers
-        event?.setIntegerValueField(.mouseEventClickState, value: clicks)
-        address(event, to: window)
+               clicks: Int64 = 0, modifiers: CGEventFlags = []) throws -> CGEvent {
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
+                                  mouseButton: button) else { throw Refusal("INPUT_UNCERTAIN") }
+        event.flags = modifiers
+        event.setIntegerValueField(.mouseEventClickState, value: clicks)
+        guard address(event, to: window) else { throw Refusal("STALE_ELEMENT") }
         return event
     }
 
-    /// Events posted to a process skip the system's hit test, so name the window.
-    func address(_ event: CGEvent?, to window: UInt32) {
-        guard delivery == "isolated" else { return }
-        event?.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
-        event?.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,
-                                    value: Int64(window))
+    /// Events posted to a process skip the system's hit test, so name the window. Fails
+    /// when the host's level needs a position in a window that is gone.
+    func address(_ event: CGEvent, to window: UInt32) -> Bool {
+        guard delivery == "isolated" else { return true }
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+                                   value: Int64(window))
+        return background?.locate(event, in: window) ?? true
+    }
+
+    // MARK: Background
+
+    func reach(_ level: Any?) throws -> Bool {
+        guard delivery == "isolated" else { throw Refusal("PERMISSION_DENIED") }
+        switch level as? String {
+        case "basic": background = nil
+        case "window", "active":
+            guard let found = Background(activates: level as? String == "active") else {
+                throw Refusal("CAPABILITY_UNAVAILABLE")
+            }
+            background = found
+        default: throw Refusal("INVALID_ARGUMENT")
+        }
+        return true
+    }
+
+    /// Whether to tell the application that it is active. In front, it already knows.
+    func asleep(_ pid: pid_t?) throws -> Bool {
+        guard let background, background.activates, let pid else { return false }
+        let front = frontmost() == pid
+        if activated { throw Refusal("PRESENTATION_VIOLATION") }
+        return !front
+    }
+
+    /// Let the application believe it is active until this action ends.
+    func wake(_ window: UInt32, _ pid: pid_t?, pressing: Bool) throws {
+        guard let background, let pid else { return }
+        func settle(_ seconds: Double) throws {
+            if wait(seconds, { self.activated }) { throw Refusal("PRESENTATION_VIOLATION") }
+        }
+        blame = .infinity
+        guard background.wake(window, of: pid) else { throw Refusal("INCONCLUSIVE") }
+        try settle(0.04)
+        guard pressing else { return }
+        // The first press in an inactive window only activates it. Spend one far outside.
+        guard let frame = bounds(of: window) else { throw Refusal("STALE_ELEMENT") }
+        let outside = CGPoint(x: frame.minX - 10_000, y: frame.minY - 10_000)
+        let down = try mouse(.leftMouseDown, outside, .left, window: window, clicks: 1)
+        let up = try mouse(.leftMouseUp, outside, .left, window: window, clicks: 1)
+        try post(down, to: pid)
+        try post(up, to: pid)
+        try settle(0.08)
+    }
+
+    /// Undo `wake` once the application had time to handle the action, unless the operator
+    /// brought it to the front meanwhile.
+    func rest(_ pid: pid_t?) -> Bool {
+        guard let background, background.awake else { return true }
+        _ = wait(0.1) { self.activated }
+        return background.rest(telling: frontmost() != pid)
     }
 
     // MARK: Pointer
@@ -436,21 +492,31 @@ final class Controller {
         if activated { throw Refusal("PRESENTATION_VIOLATION") }
     }
 
-    /// Bring the pointer to an action's first point. After a planned movement, leave
-    /// `seconds` for the action, check the target again and move no further: hovering
-    /// can open or move a window, and nothing was pressed yet.
+    /// Bring the pointer to an action's first point, and wake the application for anything
+    /// but a hover. After each of the two, leave `seconds` for the action, check the target
+    /// again and move no further: either can open or move a window, and nothing was pressed
+    /// in this one yet.
     func approach(_ path: [[Double]], _ action: Object, at point: CGPoint, window: UInt32, _ pid: pid_t?,
-                  needing seconds: Double = 0.3) throws {
+                  needing seconds: Double = 0.3, pressing button: CGMouseButton? = nil) throws {
         if path.isEmpty {
             cursor?.rise(above: window)
             show(point)
             try post(mouse(.mouseMoved, point, .left, window: window), to: delivery == "isolated" ? pid : nil)
-            return
+        } else {
+            try travel(path, over: window, pid, posting: true)
         }
-        try travel(path, over: window, pid, posting: true)
-        guard uptime() + seconds < deadline else { throw Refusal("INCONCLUSIVE") }
-        let surface = try self.surface(action["surface"], pid)
-        guard try self.window(at: point, on: surface, pid) == window else { throw Refusal("TARGET_OBSCURED") }
+        func check(_ seconds: Double) throws {
+            guard uptime() + seconds < deadline else { throw Refusal("INCONCLUSIVE") }
+            let surface = try self.surface(action["surface"], pid)
+            guard try self.window(at: point, on: surface, pid) == window else { throw Refusal("TARGET_OBSCURED") }
+        }
+        let hover = action["kind"] as? String == "move"
+        let waking = try !hover && asleep(pid)
+        if !path.isEmpty || waking { try check(seconds + (waking ? 0.25 : 0)) }
+        if waking {
+            try wake(window, pid, pressing: button == .left)
+            try check(seconds)
+        }
     }
 
     func pointer(_ action: Object, _ kind: String, _ path: [[Double]], _ pid: pid_t?) throws {
@@ -473,17 +539,21 @@ final class Controller {
             try approach(path, action, at: start, window: window, pid)
         case "click":
             let held = flags(action["modifiers"] as? UInt32 ?? 0)
-            try approach(path, action, at: start, window: window, pid)
+            try approach(path, action, at: start, window: window, pid, pressing: button)
             for click in 1...(action["count"] as? Int64 ?? 1) {
                 // The previous click can close this window and uncover another application.
                 if click > 1, (try? self.window(at: start, on: surface, pid)) != window {
                     throw Refusal("INPUT_UNCERTAIN")
                 }
-                // Create the release first so a press can never be left without one.
-                guard let release = mouse(up, start, button, window: window, clicks: click, modifiers: held) else {
-                    throw Refusal("INPUT_UNCERTAIN")
+                // Create both first so a press can never be left without its release.
+                let press, release: CGEvent
+                do {
+                    press = try mouse(down, start, button, window: window, clicks: click, modifiers: held)
+                    release = try mouse(up, start, button, window: window, clicks: click, modifiers: held)
+                } catch {
+                    throw click > 1 ? Refusal("INPUT_UNCERTAIN") : error
                 }
-                try post(mouse(down, start, button, window: window, clicks: click, modifiers: held), to: target)
+                try post(press, to: target)
                 pause(0.02)
                 try post(release, to: target)
                 pause(0.03)
@@ -500,11 +570,11 @@ final class Controller {
             guard (0...32).allSatisfy({ inside(along(Double($0) / 32), pid) }) else {
                 throw Refusal("TARGET_OBSCURED")
             }
-            guard let release = mouse(up, end, button, window: window, clicks: 1) else {
-                throw Refusal("INPUT_UNCERTAIN")
-            }
-            try approach(path, action, at: start, window: window, pid, needing: duration / 1000 + 0.3)
-            try post(mouse(down, start, button, window: window, clicks: 1), to: target)
+            try approach(path, action, at: start, window: window, pid, needing: duration / 1000 + 0.3,
+                         pressing: button)
+            let press = try mouse(down, start, button, window: window, clicks: 1)
+            let release = try mouse(up, end, button, window: window, clicks: 1)
+            try post(press, to: target)
             let began = uptime()
             var reached = start
             var complete = false
@@ -521,6 +591,8 @@ final class Controller {
             }
             // Always release, at the last point that was still allowed.
             release.location = reached
+            // Even a window that is gone by now must not leave the button pressed.
+            _ = address(release, to: window)
             try post(release, to: target)
             if !complete { throw Refusal("INPUT_UNCERTAIN") }
         case "scroll":
@@ -528,11 +600,13 @@ final class Controller {
                 throw Refusal("INVALID_ARGUMENT")
             }
             try approach(path, action, at: start, window: window, pid)
-            let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
-                                wheel1: -dy, wheel2: -dx, wheel3: 0)
-            event?.location = start
-            event?.flags = []
-            address(event, to: window)
+            guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                                      wheel1: -dy, wheel2: -dx, wheel3: 0) else {
+                throw Refusal("INPUT_UNCERTAIN")
+            }
+            event.location = start
+            event.flags = []
+            guard address(event, to: window) else { throw Refusal("STALE_ELEMENT") }
             try post(event, to: target)
         default: throw Refusal("INVALID_ARGUMENT")
         }
@@ -704,14 +778,24 @@ final class Controller {
 
     func input(_ message: Object, _ pid: pid_t?) throws -> Bool {
         guard delivery != "none" else { throw Refusal("PERMISSION_DENIED") }
-        guard let action = message["action"] as? Object, let kind = action["kind"] as? String,
-              let path = message["path"] as? [[Double]] else {
+        guard let action = message["action"] as? Object, let path = message["path"] as? [[Double]] else {
             throw Refusal("INVALID_ARGUMENT")
         }
         if activated { throw Refusal("PRESENTATION_VIOLATION") }
         deadline = uptime() + budget
         // Posting an event opens the window. A refused action leaves it alone.
         defer { if blame == .infinity { blame = uptime() + 1 } }
+        let outcome = Result { try act(action, path, pid) }
+        // An action that failed can leave the application awake too, and that matters more.
+        let rested = rest(pid)
+        if delivery == "isolated", wait(0.05, { self.activated }) { throw Refusal("PRESENTATION_VIOLATION") }
+        if !rested { throw Refusal("INPUT_UNCERTAIN") }
+        try outcome.get()
+        return true
+    }
+
+    func act(_ action: Object, _ path: [[Double]], _ pid: pid_t?) throws {
+        guard let kind = action["kind"] as? String else { throw Refusal("INVALID_ARGUMENT") }
         switch kind {
         case "key":
             guard let usage = action["usage"] as? UInt32, let code = keys[usage],
@@ -725,8 +809,6 @@ final class Controller {
         case "press": try press(action, path, pid)
         default: try pointer(action, kind, path, pid)
         }
-        if delivery == "isolated", wait(0.05, { self.activated }) { throw Refusal("PRESENTATION_VIOLATION") }
-        return true
     }
 
     // MARK: Pixels
@@ -863,6 +945,7 @@ final class Controller {
             listed = try displays() + windows(of: pid)
             return listed.map { $0.object }
         case "pointer": return try present(message["cursor"], pid)
+        case "reach": return try reach(message["level"])
         case "locate": return position.map { [[$0.x, $0.y]] } ?? []
         case "input": return try input(message, pid)
         case "screenshot": return try screenshot(message["surface"], pid)

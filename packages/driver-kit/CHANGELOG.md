@@ -17,6 +17,8 @@
   sound when you grant them. Grant one application or the whole desktop.
   For one application, input can leave the operator's pointer and keyboard
   alone. `Input::Press` also works in background apps that ignore clicks.
+  `Controller::set_reach` with `Reach::Active` makes clicks, drags and scrolling
+  reach those apps too, through private macOS calls that are off by default.
   `Controller::set_pointer` adds natural movement between actions and a drawn
   cursor with your own color and label. See
   [Control a desktop](docs/desktop-control.md).

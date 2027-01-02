@@ -3,8 +3,8 @@ use super::{
     selector,
 };
 use canonic_driver_kit::desktop::{
-    Access, Button, Capture, Controller, Cursor, Delivery, Input, Motion, Packet, Pointer, Scope,
-    Sound, SurfaceId,
+    Access, Button, Capture, Controller, Cursor, Delivery, Input, Motion, Packet, Pointer, Reach,
+    Scope, Sound, SurfaceId,
     native::{MACOS_AGENT, MACOS_CONTROLLER, MACOS_OWNER},
 };
 use std::{
@@ -313,6 +313,7 @@ fn desktop_live_controller_clicks_and_records_one_background_application() {
         .record(window, &file, Duration::from_secs(30))
         .unwrap();
     let stream = controller.stream(window).unwrap();
+    controller.set_reach(Reach::Active).unwrap();
     controller
         .input(&Input::Click {
             surface: window,
