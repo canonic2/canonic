@@ -153,6 +153,11 @@ impl Worker {
         self.shared.control.input_current(id)?;
         use Action as A;
         self.observation_ready(id, deadline)?;
+        // A move with its own steps already says how to get there.
+        let planned = matches!(action, A::TouchTap { .. } | A::MouseMove { steps: 2.., .. });
+        if let Some(point) = action.point().filter(|_| !planned) {
+            self.travel(id, page, point, deadline).await?;
+        }
         match action {
             A::KeyDown { key } => self.input_key(id, page, &key, true, deadline).await,
             A::KeyUp { key } => self.input_key(id, page, &key, false, deadline).await,
@@ -350,7 +355,7 @@ impl Worker {
         clippy::too_many_arguments,
         reason = "One native mouse event includes its button and wheel phases"
     )]
-    async fn mouse_event(
+    pub(super) async fn mouse_event(
         &mut self,
         id: Uuid,
         page: Reference,
@@ -400,7 +405,17 @@ impl Worker {
         Ok(())
     }
     async fn input_delay(&mut self, id: Uuid, millis: u64, deadline: Instant) -> Result<(), Error> {
-        let until = (Instant::now() + Duration::from_millis(millis)).min(deadline);
+        self.input_pause(id, Instant::now() + Duration::from_millis(millis), deadline)
+            .await
+    }
+    /// Wait between two inputs, but stop when this one is no longer allowed.
+    pub(super) async fn input_pause(
+        &mut self,
+        id: Uuid,
+        until: Instant,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let until = until.min(deadline);
         while Instant::now() < until {
             self.controller_current(id, true)?;
             self.observation_ready(id, deadline)?;

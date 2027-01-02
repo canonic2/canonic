@@ -3,7 +3,7 @@ use super::investigation::owned_page;
 use super::navigation::{isolated_frame_scope, isolated_scope};
 use super::*;
 
-async fn reply_to(peer: &mut Peer, method: &str, result: Value) {
+pub(super) async fn reply_to(peer: &mut Peer, method: &str, result: Value) {
     let request = command(peer, method).await;
     reply(peer, &request, result).await;
 }
@@ -310,7 +310,7 @@ async fn click_then_fail_verification(navigates: bool) -> (Result<Value, Error>,
     (action.await.unwrap(), peer)
 }
 
-fn navigated(frame: &str, parent: Option<&str>) -> Value {
+pub(super) fn navigated(frame: &str, parent: Option<&str>) -> Value {
     let mut document = json!({"id":frame,"loaderId":"loader-next",
         "url":"https://example.com/next","domainAndRegistry":"example.com",
         "securityOrigin":"https://example.com","mimeType":"text/html",
@@ -324,24 +324,30 @@ fn navigated(frame: &str, parent: Option<&str>) -> Value {
 }
 
 /// Answers the lookups that find where to click.
-async fn expect_pointer_target(peer: &mut Peer) {
+pub(super) async fn expect_pointer_target(peer: &mut Peer) {
     reply_to(
         peer,
         "Runtime.evaluate",
         json!({"result":{"type":"object","subtype":"node","objectId":"Acme-link"}}),
     )
     .await;
+    expect_pointer_point(peer, 40).await;
+}
+
+/// Answers the checks and measurements of a found element centered on `x`.
+pub(super) async fn expect_pointer_point(peer: &mut Peer, x: i32) {
+    let (left, right) = (x - 10, x + 10);
     reply_to(peer, "DOM.scrollIntoViewIfNeeded", json!({})).await;
     reply_to(
         peer,
         "Runtime.callFunctionOn",
-        json!({"result":{"type":"object","value":{"pointer":true,"x":40,"y":60}}}),
+        json!({"result":{"type":"object","value":{"pointer":true,"x":x,"y":60}}}),
     )
     .await;
     reply_to(
         peer,
         "DOM.getContentQuads",
-        json!({"quads":[[30,50,50,50,50,70,30,70]]}),
+        json!({"quads":[[left,50,right,50,right,70,left,70]]}),
     )
     .await;
     let layout = json!({"pageX":0,"pageY":0,"clientWidth":1280,"clientHeight":720});

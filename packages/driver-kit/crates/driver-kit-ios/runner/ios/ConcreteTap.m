@@ -100,6 +100,10 @@ static BOOL Signature(NSMethodSignature *signature, const char *result,
     return YES;
 }
 
+BOOL SBHasMethod(Class type, SEL selector, const char *result, NSArray<NSString *> *arguments) {
+    return Signature([type instanceMethodSignatureForSelector:selector], result, arguments);
+}
+
 static BOOL SnapshotSignature(id snapshot) {
     return Signature([snapshot methodSignatureForSelector:@selector(frame)], @encode(CGRect),
                      @[]) &&
@@ -247,20 +251,36 @@ BOOL SBCheckTapVisibility(NSObject *application, CGRect appFrame, CGPoint point,
 
 NSDictionary *SBConcreteTap(CGPoint point, NSObject *application, NSTimeInterval timeout,
                             BOOL (^admit)(NSError **), NSError **error) {
-    BOOL dispatched = NO;
-    NSTimeInterval begin = NSProcessInfo.processInfo.systemUptime;
+    id path = nil;
     @try {
         Class pathClass = NSClassFromString(@"XCPointerEventPath");
-        Class recordClass = NSClassFromString(@"XCSynthesizedEventRecord");
-        id device = XCUIDevice.sharedDevice;
-        if (!isfinite(point.x) || !isfinite(point.y) || timeout <= 0 || timeout > 5 || !pathClass ||
-            !recordClass ||
+        if (!isfinite(point.x) || !isfinite(point.y) || !pathClass ||
             !Signature(
                 [pathClass
                     instanceMethodSignatureForSelector:@selector(initForTouchAtPoint:offset:)],
                 "@", @[ @(@encode(CGPoint)), @"d" ]) ||
             !Signature([pathClass instanceMethodSignatureForSelector:@selector(liftUpAtOffset:)],
-                       "v", @[ @"d" ]) ||
+                       "v", @[ @"d" ])) {
+            *error = Failure(1, @"Concrete touch API is unavailable or incompatible");
+            return nil;
+        }
+        path = [(id<SBPath>)[pathClass alloc] initForTouchAtPoint:point offset:0];
+        [(id<SBPath>)path liftUpAtOffset:0.05];
+    } @catch (NSException *exception) {
+        *error = Failure(1, @"Concrete event preparation raised an exception");
+        return nil;
+    }
+    return SBSynthesize(path, application, timeout, admit, error);
+}
+
+NSDictionary *SBSynthesize(id path, NSObject *application, NSTimeInterval timeout,
+                           BOOL (^admit)(NSError **), NSError **error) {
+    BOOL dispatched = NO;
+    NSTimeInterval begin = NSProcessInfo.processInfo.systemUptime;
+    @try {
+        Class recordClass = NSClassFromString(@"XCSynthesizedEventRecord");
+        id device = XCUIDevice.sharedDevice;
+        if (!path || timeout <= 0 || timeout > 20 || !recordClass ||
             !Signature(
                 [recordClass
                     instanceMethodSignatureForSelector:@selector(
@@ -272,7 +292,7 @@ NSDictionary *SBConcreteTap(CGPoint point, NSObject *application, NSTimeInterval
             !Signature([device methodSignatureForSelector:@selector(eventSynthesizer)], "@", @[]) ||
             !Signature([application methodSignatureForSelector:@selector(interfaceOrientation)],
                        "q", @[])) {
-            *error = Failure(1, @"Concrete touch API is unavailable or incompatible");
+            *error = Failure(1, @"Event synthesis API is unavailable or incompatible");
             return nil;
         }
         id synthesizer = [(id<SBDevice>)device eventSynthesizer];
@@ -288,18 +308,16 @@ NSDictionary *SBConcreteTap(CGPoint point, NSObject *application, NSTimeInterval
             *error = Failure(1, @"Interface orientation is unavailable");
             return nil;
         }
-        id<SBPath> path = [(id<SBPath>)[pathClass alloc] initForTouchAtPoint:point offset:0];
-        [path liftUpAtOffset:0.05];
-        id<SBRecord> record = [(id<SBRecord>)[recordClass alloc] initWithName:@"Testrun tap"
+        id<SBRecord> record = [(id<SBRecord>)[recordClass alloc] initWithName:@"Testrun input"
                                                          interfaceOrientation:orientation];
-        if (!path || !record) {
+        if (!record) {
             *error = Failure(1, @"Concrete event construction failed");
             return nil;
         }
         [record addPointerEventPath:path];
         if (!admit(error)) {
             if (!*error)
-                *error = Failure(3, @"Tap admission refused");
+                *error = Failure(3, @"Input admission refused");
             return nil;
         }
         if ([(id<SBApplication>)application interfaceOrientation] != orientation) {
@@ -326,14 +344,14 @@ NSDictionary *SBConcreteTap(CGPoint point, NSObject *application, NSTimeInterval
             @synchronized(completionLock) {
                 if (done) {
                     if (!success || callbackError) {
-                        *error = Failure(2, @"Touch callback failed; outcome unknown");
+                        *error = Failure(2, @"Input callback failed; outcome unknown");
                         return nil;
                     }
                     break;
                 }
                 if (NSProcessInfo.processInfo.systemUptime >= built + timeout) {
                     done = YES;
-                    *error = Failure(2, @"Touch callback timed out; outcome unknown");
+                    *error = Failure(2, @"Input callback timed out; outcome unknown");
                     return nil;
                 }
             }
@@ -347,7 +365,7 @@ NSDictionary *SBConcreteTap(CGPoint point, NSObject *application, NSTimeInterval
     } @catch (NSException *exception) {
         // Exception text can contain application data. Retain only the dispatch stage.
         *error = Failure(dispatched ? 2 : 1,
-                         dispatched ? @"Touch synthesis raised an exception; outcome unknown"
+                         dispatched ? @"Input synthesis raised an exception; outcome unknown"
                                     : @"Concrete event preparation raised an exception");
         return nil;
     }

@@ -63,6 +63,7 @@ mod http;
 mod input;
 mod network;
 mod page;
+mod pointer_travel;
 mod preview;
 mod read_url;
 mod recording;

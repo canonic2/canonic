@@ -90,6 +90,8 @@ final class TestrunRunnerTests: SBRunnerIssueCase, @unchecked Sendable {
         case "tap", "long_press", "swipe":
             return try performGesture(
                 action, arguments: arguments, admitted: admitted, geometryReady: geometryReady)
+        case "pointer":
+            return try playPointer(arguments)
         case "type_text":
             return try typeText(arguments)
         case "app_launch":

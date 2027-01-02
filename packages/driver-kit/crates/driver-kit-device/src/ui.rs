@@ -1,6 +1,6 @@
 //! Bounded accessibility queries and geometry checks, independent of native I/O.
 use canonic_driver_kit_core::error::{Error, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod query;
 pub mod semantic;
@@ -58,7 +58,7 @@ pub fn normalize_roles(node: &mut Value) {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Point {
     pub x: f64,
@@ -98,7 +98,7 @@ impl Point {
         Ok([self.x, self.y])
     }
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Display {
     pub display_id: String,

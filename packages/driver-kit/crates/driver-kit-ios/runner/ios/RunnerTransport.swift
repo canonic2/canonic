@@ -163,7 +163,8 @@ extension TestrunRunnerTests {
                 throw Failure(code: "UNAUTHORIZED", message: "Runner session authentication failed")
             }
             let mutations: Set<String> = [
-                "tap", "long_press", "swipe", "type_text", "app_launch", "app_terminate",
+                "tap", "long_press", "swipe", "pointer", "type_text", "app_launch",
+                "app_terminate",
             ]
             var commandId: String?
             if mutations.contains(action) {

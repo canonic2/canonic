@@ -8,6 +8,8 @@ pub mod error;
 pub mod grants;
 pub mod hex;
 pub mod keyboard;
+pub mod motion;
+pub mod mouse;
 pub mod presentation;
 pub mod target;
 pub mod video;

@@ -262,6 +262,7 @@ impl<'a, B: Backend> Session<'a, B> {
             from,
             to,
             duration_ms: 300,
+            natural: false,
         })
         .await
     }

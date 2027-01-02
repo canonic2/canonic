@@ -35,7 +35,7 @@ pub fn capabilities(engine: Engine, host_supported: bool) -> Value {
             "mediaFixtures":{"available":host_supported,"scope":"owned-browser-launch","microphoneFormats":["wav"],"cameraFormats":["y4m","mjpeg"],"maxBytesPerFile":MAX_MEDIA_FIXTURE_BYTES},
             "clipboardScope":{"text":host_supported,"origin":"explicit-current-page-origin","scope":"system-text-clipboard","maxBytes":16384,"permissionLifetime":"owned-context"},
             "events":{"available":host_supported,"scope":"owned-context","cursor":"explicit-before-trigger","capacity":512,"metadataOnly":true,"types":super::activity::EVENT_NAMES,"pageless":["service_worker_created"]},
-            "creationOptions":["device","acceptDownloads","hasTouch","viewport","deviceScaleFactor","screen","isMobile","userAgent","locale","timezoneId","javaScriptEnabled","bypassCSP","ignoreHTTPSErrors","offline","colorScheme","reducedMotion","forcedColors","contrast","geolocation","permissions","serviceWorkers","baseURL","recordHar","storageState"],
+            "creationOptions":["device","acceptDownloads","hasTouch","pointerMotion","viewport","deviceScaleFactor","screen","isMobile","userAgent","locale","timezoneId","javaScriptEnabled","bypassCSP","ignoreHTTPSErrors","offline","colorScheme","reducedMotion","forcedColors","contrast","geolocation","permissions","serviceWorkers","baseURL","recordHar","storageState"],
             "navigation":{"available":host_supported,"httpResponseMetadata":true,"sameDocument":true,"history":true,"milestones":["commit","domcontentloaded","load","networkidle"]},
             "sharedApi":{"verbs":["connect","act","observe","status","cancel","disconnect","control_status","control_acquire","control_release"],"explicitBrowserTarget":true,"asynchronous":true,"orderedBatches":host_supported,"viewerControl":host_supported,"maxActions":8},
             "persistent":host_supported,"remoteAttachment":host_supported,"pageInteraction":host_supported,"capture":false,"diagnostics":false,
@@ -297,7 +297,7 @@ pub fn capabilities(engine: Engine, host_supported: bool) -> Value {
         "connectionModes":{"profiles":["retained","borrowed"],"attachment":["loopback-ws","wss"],"adoptIsolatedContext":false,"installedAcceptance":"pending"}});
     let workflows = json!({
         "sharedApi":{"verbs":["connect","act","observe","status","cancel","disconnect","control_status","control_acquire","control_release"],"explicitBrowserTarget":true,"asynchronous":true,"actionId":"operation-uuid","orderedBatches":available,"maxActions":8,"implicitObservation":false,"viewerControl":available},
-        "settings":{"available":available,"context":["offline","geolocation","permissions_grant","permissions_clear"],"devices":super::devices::names(),"throttling":{"available":false,"reason":"chrome-only-cdp-emulation"},"creationOptions":["device","viewport","deviceScaleFactor","acceptDownloads","hasTouch","screen","isMobile","userAgent","locale","timezoneId","javaScriptEnabled","bypassCSP","ignoreHTTPSErrors","offline","colorScheme","reducedMotion","forcedColors","contrast","geolocation","permissions","serviceWorkers","baseURL","recordHar","storageState"],"mobileEmulation":available && engine==Engine::Webkit,"mediaEmulation":available,"permissionNames":super::settings::permissions(engine),"scope":"owned-isolated-context","permissionOrigin":"explicit-ascii-http-origin","restoration":"close-owned-context"},
+        "settings":{"available":available,"context":["offline","geolocation","permissions_grant","permissions_clear"],"devices":super::devices::names(),"throttling":{"available":false,"reason":"chrome-only-cdp-emulation"},"creationOptions":["device","viewport","deviceScaleFactor","acceptDownloads","hasTouch","pointerMotion","screen","isMobile","userAgent","locale","timezoneId","javaScriptEnabled","bypassCSP","ignoreHTTPSErrors","offline","colorScheme","reducedMotion","forcedColors","contrast","geolocation","permissions","serviceWorkers","baseURL","recordHar","storageState"],"mobileEmulation":available && engine==Engine::Webkit,"mediaEmulation":available,"permissionNames":super::settings::permissions(engine),"scope":"owned-isolated-context","permissionOrigin":"explicit-ascii-http-origin","restoration":"close-owned-context"},
         "storage":{"available":available,"format":"playwright-storage-state-v1","scope":"owned-context-and-connection","maxSnapshots":16,"maxBytesPerSnapshot":1048576,"privateFileImport":available,"cookies":available,"localStorage":available,"indexedDB":available,"opfs":available && engine==Engine::Firefox,"sessionStorage":false,"virtualCredentials":available,"virtualCredentialRestore":"explicit-installAuthenticator","restore":"explicit-destructive-replacement","restoreModes":["replace"],"ordinaryResults":"private-artifact-metadata-only"},
         "credentials":super::credentials::capabilities(available, false),
         "authentication":super::authentication::capabilities(available),
@@ -448,6 +448,10 @@ pub struct ContextOptions {
     pub accept_downloads: bool,
     #[serde(default)]
     pub has_touch: bool,
+    /// Host-owned: how the mouse travels between actions. Each natural movement
+    /// takes up to 1.2 seconds. By default nothing waits.
+    #[serde(default, skip_serializing_if = "crate::motion::Motion::is_direct")]
+    pub pointer_motion: crate::motion::Motion,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<Viewport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -592,6 +596,7 @@ impl Default for ContextOptions {
             device_scale_factor: 1.0,
             accept_downloads: false,
             has_touch: false,
+            pointer_motion: crate::motion::Motion::Direct,
             screen: None,
             is_mobile: None,
             user_agent: None,
@@ -723,6 +728,7 @@ impl ContextOptions {
         // Testrun resolves relative URLs itself so both adapters share one rule.
         options.as_object_mut().unwrap().remove("baseURL");
         options.as_object_mut().unwrap().remove("recordHar");
+        options.as_object_mut().unwrap().remove("pointerMotion");
         options
     }
 }
@@ -1083,6 +1089,10 @@ fn context_schema() -> Value {
         (
             "isMobile",
             json!({"type":"boolean","description":"Mobile viewport emulation on Chrome and WebKit; true is refused on Firefox. Touch is selected separately."}),
+        ),
+        (
+            "pointerMotion",
+            json!({"enum":["direct","natural"],"default":"direct","description":"natural moves the mouse to each target as a person would, in up to 1.2 seconds per movement"}),
         ),
         (
             "userAgent",
@@ -1820,6 +1830,19 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+    #[test]
+    fn natural_movement_is_opt_in_and_never_reaches_the_browser() {
+        let default = ContextOptions::default();
+        assert!(default.pointer_motion.is_direct());
+        let sent = serde_json::to_value(&default).unwrap();
+        assert!(sent.get("pointerMotion").is_none());
+        let launch = json!({"engine":"firefox","mode":"headless","context":{
+            "viewport":{"width":640,"height":480},"deviceScaleFactor":1,"pointerMotion":"natural"}});
+        crate::schema::validate(&schemas()["launch"], &launch).unwrap();
+        let options: ContextOptions = serde_json::from_value(launch["context"].clone()).unwrap();
+        assert!(!options.pointer_motion.is_direct());
+        assert!(options.wire().get("pointerMotion").is_none());
     }
     #[cfg(target_os = "linux")]
     #[test]

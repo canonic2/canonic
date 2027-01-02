@@ -18,8 +18,8 @@ use std::{
 };
 
 pub use controller::{
-    Access, Button, Capture, Clip, Controller, Delivery, Input, Packet, Scope, Sound, SoundSource,
-    Stream, Surface, SurfaceId, Surfaces,
+    Access, Button, Capture, Clip, Controller, Cursor, Delivery, Input, Motion, Packet, Pointer,
+    Scope, Sound, SoundSource, Stream, Surface, SurfaceId, Surfaces,
 };
 pub use observation::{Control, Snapshot};
 pub use session::Session;

@@ -956,8 +956,12 @@ static int keys_client(id<SBSimulatorObject> client, const SBStroke *strokes, si
 
 // Coordinates are normalized in the full display's top-left space. The selected
 // Xcode 26 interface uses six C parameters, including the by-value CGSize.
-static int gesture_client(id<SBSimulatorObject> client, double x, double y, double endX,
-                          double endY, unsigned int durationMs, BOOL (^valid)(void)) {
+// Each step is the seconds since the finger went down, then its point.
+typedef struct {
+    double after, x, y;
+} SBTouchStep;
+static int touch_client(id<SBSimulatorObject> client, const SBTouchStep *steps, size_t count,
+                        BOOL (^valid)(void)) {
     @autoreleasepool {
         @try {
             if (!client || ![(id)client respondsToSelector:@selector(sendWithMessage:freeWhenDone:
@@ -969,8 +973,11 @@ static int gesture_client(id<SBSimulatorObject> client, double x, double y, doub
                 (MouseBuilder)dlsym(RTLD_DEFAULT, "IndigoHIDMessageForMouseNSEvent");
             if (!build)
                 return 3;
-            CGPoint point = CGPointMake(x, y), delta = CGPointZero;
+            if (!count)
+                return 3;
+            CGPoint point = CGPointMake(steps[0].x, steps[0].y), delta = CGPointZero;
             if (!valid()) return 7;
+            NSTimeInterval began = NSProcessInfo.processInfo.systemUptime;
             int result = send_message(
                 client, build(&point, &delta, 0x32, NSEventTypeLeftMouseDown, CGSizeMake(1, 1), 0));
             if (result) {
@@ -979,19 +986,24 @@ static int gesture_client(id<SBSimulatorObject> client, double x, double y, doub
                                                  CGSizeMake(1, 1), 0));
                 return result;
             }
-            unsigned int steps = MAX(1, durationMs / 16);
-            for (unsigned int step = 1; step <= steps; step++) {
-                [NSThread sleepForTimeInterval:(double)durationMs / steps / 1000.0];
+            for (size_t step = 1; step < count; step++) {
+                NSTimeInterval wait =
+                    began + steps[step].after - NSProcessInfo.processInfo.systemUptime;
+                if (wait > 0)
+                    [NSThread sleepForTimeInterval:wait];
                 if (!valid())
                     return 7;
-                point = CGPointMake(x + (endX - x) * step / steps, y + (endY - y) * step / steps);
-                if (step < steps && (x != endX || y != endY)) {
-                    result =
-                        send_message(client, build(&point, &delta, 0x32, NSEventTypeLeftMouseDown,
-                                                   CGSizeMake(1, 1), 0));
-                    if (result)
-                        break;
-                }
+                point = CGPointMake(steps[step].x, steps[step].y);
+                // The finger lifts at the last point.
+                if (step + 1 == count)
+                    break;
+                // When late, go on from where the finger should be by now.
+                if (began + steps[step + 1].after <= NSProcessInfo.processInfo.systemUptime)
+                    continue;
+                result = send_message(client, build(&point, &delta, 0x32, NSEventTypeLeftMouseDown,
+                                                    CGSizeMake(1, 1), 0));
+                if (result)
+                    break;
             }
             if (!valid())
                 return 7;
@@ -1099,10 +1111,9 @@ void *sb_simulator_input_open(const char *developer, const char *uuid) {
         }
     }
 }
-int sb_simulator_input_gesture(void *handle, double x, double y, double endX, double endY,
-                               unsigned int duration) {
+int sb_simulator_input_touch(void *handle, const SBTouchStep *steps, size_t count) {
     SBInput *input = (__bridge SBInput *)handle;
-    return gesture_client(input.client, x, y, endX, endY, duration, ^BOOL {
+    return touch_client(input.client, steps, count, ^BOOL {
         return input_valid(input);
     });
 }

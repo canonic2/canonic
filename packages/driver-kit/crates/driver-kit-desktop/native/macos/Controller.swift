@@ -67,7 +67,9 @@ func windows(of pid: pid_t?) throws -> [Surface] {
     }
     let cursor = Int(CGWindowLevelForKey(.cursorWindow))
     return list.compactMap { info in
+        // The drawn cursor belongs to this process and is no target.
         guard let owner = info[kCGWindowOwnerPID as String] as? pid_t, pid == nil || owner == pid,
+              owner != getpid(),
               let id = info[kCGWindowNumber as String] as? UInt32,
               (info[kCGWindowLayer as String] as? Int ?? 0) < cursor,
               (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
@@ -202,12 +204,17 @@ final class Controller {
     /// Set once for an application scope. Without it, the scope is the whole desktop.
     var binding: (app: NSRunningApplication, bundle: Bundle)?
     var budget = 0.0
+    /// When the current input must be over, so the manager still hears about it.
+    var deadline = 0.0
     var listed: [Surface] = []
     var recorder: Recorder?
     var streamer: Streamer?
     var source: CGEventSource?
     var observer: NSObjectProtocol?
     var activated = false
+    var cursor: Cursor?
+    /// Where isolated input last pointed. Shared input uses the operator's pointer.
+    var place: CGPoint?
     /// Until this time, isolated input is blamed when its application activates.
     var blame = 0.0
 
@@ -362,7 +369,91 @@ final class Controller {
                                     value: Int64(window))
     }
 
-    func pointer(_ action: Object, _ kind: String, _ pid: pid_t?) throws {
+    // MARK: Pointer
+
+    /// Where the next movement starts, or nothing before the first isolated action.
+    var position: CGPoint? { delivery == "shared" ? CGEvent(source: nil)?.location : place }
+
+    /// Draw, change or remove the cursor. It appears at once, so a recording can include it.
+    func present(_ value: Any?, _ pid: pid_t?) throws -> Bool {
+        guard delivery != "none" else { throw Refusal("PERMISSION_DENIED") }
+        guard let look = value as? Object else {
+            guard value == nil || value is NSNull else { throw Refusal("INVALID_ARGUMENT") }
+            cursor?.hide()
+            cursor = nil
+            return true
+        }
+        guard let color = look["color"] as? [Int], color.count == 3, let label = look["label"] as? String,
+              let captured = look["captured"] as? Bool else { throw Refusal("INVALID_ARGUMENT") }
+        if let cursor {
+            cursor.dress(color, label, captured: captured)
+            return true
+        }
+        let front = try windows(of: pid).first
+        let drawn = Cursor()
+        drawn.dress(color, label, captured: captured)
+        cursor = drawn
+        // Captures include only what is already on screen, so show it even before any window.
+        let area = front?.rect ?? CGDisplayBounds(CGMainDisplayID())
+        show(position ?? CGPoint(x: area.midX, y: area.midY))
+        drawn.rise(above: front?.id ?? 0)
+        return true
+    }
+
+    func show(_ point: CGPoint) {
+        place = point
+        cursor?.move(to: point)
+    }
+
+    /// Follow a planned path. Without `posting`, only the drawn cursor moves.
+    func travel(_ path: [[Double]], over window: UInt32, _ pid: pid_t?, posting: Bool) throws {
+        guard path.allSatisfy({ $0.count == 3 }) else { throw Refusal("INVALID_ARGUMENT") }
+        cursor?.rise(above: window)
+        let isolated = delivery == "isolated"
+        func area() throws -> CGRect? { try windows(of: pid).first { $0.id == window }?.rect }
+        let known = posting && isolated ? try area() : nil
+        let began = uptime()
+        for (index, step) in path.enumerated() {
+            let due = began + step[0]
+            while uptime() < due { RunLoop.main.run(until: Date().addingTimeInterval(due - uptime())) }
+            if activated { throw Refusal("PRESENTATION_VIOLATION") }
+            guard uptime() < deadline else { throw Refusal("INCONCLUSIVE") }
+            // When late, go on from where the pointer should be by now.
+            if index + 1 < path.count, uptime() >= began + path[index + 1][0] { continue }
+            let point = CGPoint(x: step[1], y: step[2])
+            if posting, isolated {
+                // The application has no reason to see a pointer outside its window.
+                guard let current = try area(), current == known else { throw Refusal("STALE_ELEMENT") }
+                if current.contains(point) {
+                    try post(mouse(.mouseMoved, point, .left, window: window), to: pid)
+                }
+            } else if posting {
+                try post(mouse(.mouseMoved, point, .left, window: window), to: nil)
+            }
+            show(point)
+        }
+        tick()
+        if activated { throw Refusal("PRESENTATION_VIOLATION") }
+    }
+
+    /// Bring the pointer to an action's first point. After a planned movement, leave
+    /// `seconds` for the action, check the target again and move no further: hovering
+    /// can open or move a window, and nothing was pressed yet.
+    func approach(_ path: [[Double]], _ action: Object, at point: CGPoint, window: UInt32, _ pid: pid_t?,
+                  needing seconds: Double = 0.3) throws {
+        if path.isEmpty {
+            cursor?.rise(above: window)
+            show(point)
+            try post(mouse(.mouseMoved, point, .left, window: window), to: delivery == "isolated" ? pid : nil)
+            return
+        }
+        try travel(path, over: window, pid, posting: true)
+        guard uptime() + seconds < deadline else { throw Refusal("INCONCLUSIVE") }
+        let surface = try self.surface(action["surface"], pid)
+        guard try self.window(at: point, on: surface, pid) == window else { throw Refusal("TARGET_OBSCURED") }
+    }
+
+    func pointer(_ action: Object, _ kind: String, _ path: [[Double]], _ pid: pid_t?) throws {
         let surface = try self.surface(action["surface"], pid)
         guard let at = (action["at"] ?? action["from"]) as? [Double], at.count == 2 else {
             throw Refusal("INVALID_ARGUMENT")
@@ -379,10 +470,10 @@ final class Controller {
         let target = delivery == "isolated" ? pid : nil
         switch kind {
         case "move":
-            try post(mouse(.mouseMoved, start, .left, window: window), to: target)
+            try approach(path, action, at: start, window: window, pid)
         case "click":
             let held = flags(action["modifiers"] as? UInt32 ?? 0)
-            try post(mouse(.mouseMoved, start, .left, window: window), to: target)
+            try approach(path, action, at: start, window: window, pid)
             for click in 1...(action["count"] as? Int64 ?? 1) {
                 // The previous click can close this window and uncover another application.
                 if click > 1, (try? self.window(at: start, on: surface, pid)) != window {
@@ -412,18 +503,19 @@ final class Controller {
             guard let release = mouse(up, end, button, window: window, clicks: 1) else {
                 throw Refusal("INPUT_UNCERTAIN")
             }
-            try post(mouse(.mouseMoved, start, .left, window: window), to: target)
+            try approach(path, action, at: start, window: window, pid, needing: duration / 1000 + 0.3)
             try post(mouse(down, start, button, window: window, clicks: 1), to: target)
             let began = uptime()
             var reached = start
             var complete = false
-            while !complete && uptime() - began < budget {
+            while !complete && uptime() < deadline {
                 pause(0.016)
                 let t = min(1, (uptime() - began) / max(0.05, duration / 1000))
                 let next = along(t)
                 guard inside(next, pid),
                       (try? post(mouse(dragged, next, button, window: window, clicks: 1), to: target)) != nil
                 else { break }
+                show(next)
                 reached = next
                 complete = t == 1
             }
@@ -435,7 +527,7 @@ final class Controller {
             guard let dx = action["dx"] as? Int32, let dy = action["dy"] as? Int32 else {
                 throw Refusal("INVALID_ARGUMENT")
             }
-            try post(mouse(.mouseMoved, start, .left, window: window), to: target)
+            try approach(path, action, at: start, window: window, pid)
             let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                 wheel1: -dy, wheel2: -dx, wheel3: 0)
             event?.location = start
@@ -493,12 +585,17 @@ final class Controller {
 
     /// Press the control under a point without any pointer. Applications that
     /// ignore posted clicks in the background still answer accessibility.
-    func press(_ action: Object, _ pid: pid_t?) throws {
+    func press(_ action: Object, _ path: [[Double]], _ pid: pid_t?) throws {
         // The system-wide element sets the limit for every element. Zero restores it.
         let everything = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(everything, 0.5)
         defer { AXUIElementSetMessagingTimeout(everything, 0) }
         let end = uptime() + budget * 0.8
+        if cursor != nil {
+            let (point, window) = try target(action, pid)
+            try travel(path, over: window.id, pid, posting: false)
+            show(point)
+        }
         // Browsers build their controls when something first asks for one.
         let until = uptime() + min(2, budget / 4)
         repeat {
@@ -605,12 +702,14 @@ final class Controller {
         return rect
     }
 
-    func input(_ value: Any?, _ pid: pid_t?) throws -> Bool {
+    func input(_ message: Object, _ pid: pid_t?) throws -> Bool {
         guard delivery != "none" else { throw Refusal("PERMISSION_DENIED") }
-        guard let action = value as? Object, let kind = action["kind"] as? String else {
+        guard let action = message["action"] as? Object, let kind = action["kind"] as? String,
+              let path = message["path"] as? [[Double]] else {
             throw Refusal("INVALID_ARGUMENT")
         }
         if activated { throw Refusal("PRESENTATION_VIOLATION") }
+        deadline = uptime() + budget
         // Posting an event opens the window. A refused action leaves it alone.
         defer { if blame == .infinity { blame = uptime() + 1 } }
         switch kind {
@@ -623,8 +722,8 @@ final class Controller {
             guard let text = action["text"] as? String else { throw Refusal("INVALID_ARGUMENT") }
             try type(text, pid)
         case "focus": try focus(try surface(action["surface"], pid))
-        case "press": try press(action, pid)
-        default: try pointer(action, kind, pid)
+        case "press": try press(action, path, pid)
+        default: try pointer(action, kind, path, pid)
         }
         if delivery == "isolated", wait(0.05, { self.activated }) { throw Refusal("PRESENTATION_VIOLATION") }
         return true
@@ -647,11 +746,18 @@ final class Controller {
         guard let display = content.displays.first(where: { $0.displayID == surface.id }) else {
             throw Refusal("STALE_ELEMENT")
         }
-        guard let pid else { return SCContentFilter(display: display, excludingWindows: []) }
+        let drawn = content.windows.filter {
+            $0.windowID == cursor?.id && $0.owningApplication?.processID == getpid()
+        }
+        let visible = cursor?.captured ?? false
+        guard let pid else { return SCContentFilter(display: display, excludingWindows: visible ? [] : drawn) }
         guard let owner = content.applications.first(where: { $0.processID == pid }) else {
             throw Refusal("INCONCLUSIVE")
         }
-        return SCContentFilter(display: display, including: [owner], exceptingWindows: [])
+        // A window of another application is an exception that adds it. The system would also
+        // add the sound it attributes to that application, which this grant doesn't cover.
+        return SCContentFilter(display: display, including: [owner],
+                               exceptingWindows: visible && !sound.system ? drawn : [])
     }
 
     func configuration(_ surface: Surface, scale: Double) -> SCStreamConfiguration {
@@ -756,7 +862,9 @@ final class Controller {
         case "surfaces":
             listed = try displays() + windows(of: pid)
             return listed.map { $0.object }
-        case "input": return try input(message["action"], pid)
+        case "pointer": return try present(message["cursor"], pid)
+        case "locate": return position.map { [[$0.x, $0.y]] } ?? []
+        case "input": return try input(message, pid)
         case "screenshot": return try screenshot(message["surface"], pid)
         case "record": return try record(message, pid)
         case "stream": return try stream(message, pid)

@@ -14,6 +14,7 @@ pub const FILES: &[(&str, &str)] = &[
         "FocusedInput.m",
         include_str!("../runner/ios/FocusedInput.m"),
     ),
+    ("PointerPath.m", include_str!("../runner/ios/PointerPath.m")),
     (
         "RunnerInput.swift",
         include_str!("../runner/ios/RunnerInput.swift"),
@@ -29,6 +30,10 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "RunnerObservations.swift",
         include_str!("../runner/ios/RunnerObservations.swift"),
+    ),
+    (
+        "RunnerPointer.swift",
+        include_str!("../runner/ios/RunnerPointer.swift"),
     ),
     (
         "RunnerQuiescence.h",
