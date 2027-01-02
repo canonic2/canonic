@@ -491,6 +491,86 @@ final class Controller {
         }
     }
 
+    /// Press the control under a point without any pointer. Applications that
+    /// ignore posted clicks in the background still answer accessibility.
+    func press(_ action: Object, _ pid: pid_t?) throws {
+        // The system-wide element sets the limit for every element. Zero restores it.
+        let everything = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(everything, 0.5)
+        defer { AXUIElementSetMessagingTimeout(everything, 0) }
+        let end = uptime() + budget * 0.8
+        // Browsers build their controls when something first asks for one.
+        let until = uptime() + min(2, budget / 4)
+        repeat {
+            let (point, window) = try target(action, pid)
+            if let owner = window.pid, let control = self.control(at: point, of: owner, until) {
+                // Looking took time, and windows can move or open meanwhile.
+                guard try target(action, pid).window.id == window.id else { throw Refusal("TARGET_OBSCURED") }
+                // The previous action can still activate the application.
+                tick()
+                if activated { throw Refusal("PRESENTATION_VIOLATION") }
+                let left = end - uptime()
+                guard left > 0.5 else { throw Refusal("INCONCLUSIVE") }
+                // An application can hold its answer while the control's menu or dialog is open.
+                AXUIElementSetMessagingTimeout(control, Float(min(5, left)))
+                if delivery == "isolated" { blame = .infinity }
+                guard AXUIElementPerformAction(control, "AXPress" as CFString) == .success else {
+                    throw Refusal("INPUT_UNCERTAIN")
+                }
+                return
+            }
+            tick()
+            if activated { throw Refusal("PRESENTATION_VIOLATION") }
+        } while uptime() < until
+        throw Refusal("ELEMENT_NOT_FOUND")
+    }
+
+    /// The point to press and the application's front window there. An application
+    /// resolves a point to its own windows, whatever else covers them.
+    func target(_ action: Object, _ pid: pid_t?) throws -> (point: CGPoint, window: Surface) {
+        let surface = try self.surface(action["surface"], pid)
+        guard let at = action["at"] as? [Double], at.count == 2 else { throw Refusal("INVALID_ARGUMENT") }
+        let exact = surface.point(at)
+        // Accessibility takes single precision, so check the same rounded point.
+        let point = CGPoint(x: CGFloat(Float(exact.x)), y: CGFloat(Float(exact.y)))
+        guard let window = try windows(of: surface.pid ?? pid).first(where: { $0.rect.contains(point) }),
+              surface.kind == "display" || window.id == surface.id else { throw Refusal("TARGET_OBSCURED") }
+        return (point, window)
+    }
+
+    /// The innermost control around a point, unless it is disabled. Climb only past
+    /// elements that answered, because skipping one could press what is around it.
+    func control(at point: CGPoint, of owner: pid_t, _ until: Double) -> AXUIElement? {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(owner), Float(point.x),
+                                               Float(point.y), &hit) == .success else { return nil }
+        let containers = ["AXApplication", "AXWindow", "AXSheet", "AXDrawer", "AXMenu", "AXMenuBar"]
+        // A label or an icon can sit a few levels inside its button or link.
+        for _ in 0..<8 {
+            var process: pid_t = 0
+            var actions: CFArray?
+            guard uptime() < until, let element = hit,
+                  AXUIElementGetPid(element, &process) == .success, process == owner,
+                  let role = attribute(element, "AXRole") as? String, !containers.contains(role),
+                  frame(element)?.contains(point) == true,
+                  AXUIElementCopyActionNames(element, &actions) == .success,
+                  let names = actions as? [String] else { return nil }
+            if names.contains("AXPress") {
+                var enabled: CFTypeRef?
+                switch AXUIElementCopyAttributeValue(element, "AXEnabled" as CFString, &enabled) {
+                case .success: return enabled as? Bool == true ? element : nil
+                // Some controls have no such state.
+                case .attributeUnsupported, .noValue: return element
+                default: return nil
+                }
+            }
+            guard let parent = attribute(element, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID()
+            else { return nil }
+            hit = (parent as! AXUIElement)
+        }
+        return nil
+    }
+
     func focus(_ surface: Surface) throws {
         guard delivery == "shared", let pid = surface.pid else { throw Refusal("PERMISSION_DENIED") }
         let element = AXUIElementCreateApplication(pid)
@@ -543,6 +623,7 @@ final class Controller {
             guard let text = action["text"] as? String else { throw Refusal("INVALID_ARGUMENT") }
             try type(text, pid)
         case "focus": try focus(try surface(action["surface"], pid))
+        case "press": try press(action, pid)
         default: try pointer(action, kind, pid)
         }
         if delivery == "isolated", wait(0.05, { self.activated }) { throw Refusal("PRESENTATION_VIOLATION") }

@@ -147,6 +147,13 @@ mod helper {
         }
     }
 
+    fn press(at: [f64; 2]) -> Input {
+        Input::Press {
+            surface: SurfaceId::Window(7),
+            at,
+        }
+    }
+
     #[test]
     fn desktop_controller_keeps_ungranted_and_invalid_requests_from_the_helper() {
         let helper = Helper::new();
@@ -154,6 +161,10 @@ mod helper {
         let mut session = helper.open("watch", watch);
         assert_eq!(
             session.input(&click([0.5, 0.5])).unwrap_err().code,
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            session.input(&press([0.5, 0.5])).unwrap_err().code,
             "PERMISSION_DENIED"
         );
         let file = helper.0.join("clip.mp4");
@@ -184,6 +195,7 @@ mod helper {
         for input in [
             click([1.1, 0.5]),
             click([f64::NAN, 0.5]),
+            press([0.5, -0.1]),
             Input::Text {
                 text: String::new(),
             },
@@ -216,6 +228,7 @@ mod helper {
                 .unwrap();
         }
         session.input(&held(vec!["shift".into()])).unwrap();
+        session.input(&press([0.5, 0.5])).unwrap();
         // Dropping releases the helper as an explicit close does.
         drop(session);
         assert_eq!(
@@ -231,6 +244,7 @@ mod helper {
                     "kind":"click", "surface":{"kind":"window","id":7}, "at":[0.5,0.5],
                     "button":"left", "count":1, "modifiers":1
                 }),
+                json!({"kind":"press", "surface":{"kind":"window","id":7}, "at":[0.5,0.5]}),
                 json!("close"),
             ]
         );
@@ -245,6 +259,10 @@ mod helper {
         assert_eq!(
             session.input(&click([0.5, 0.5])).unwrap_err().code,
             "TARGET_OBSCURED"
+        );
+        assert_eq!(
+            session.input(&press([0.5, 0.5])).unwrap_err().code,
+            "ELEMENT_NOT_FOUND"
         );
         assert!(session.surfaces(1, None).is_ok());
         session.close().unwrap();

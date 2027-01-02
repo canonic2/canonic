@@ -30,12 +30,15 @@ it. See [Add sound](#add-sound).
 and other apps receive nothing. Keystrokes work in most apps. Some apps,
 including many that draw web content, ignore clicks and scrolling while they
 are in the background, and the call still succeeds, so check the effect of each
-action. An app can also bring itself to the front when it receives a key, as
+action. To press a button or link in those apps, send `Press` instead of
+`Click`. An app can also bring itself to the front when it receives input, as
 Firefox can when you type an address. That ends input with
-`PRESENTATION_VIOLATION`. Use `Shared` for those apps. A controller never
-switches to `Shared` by itself. macOS can't give a second pointer to the whole desktop, so
-`Desktop` with `Isolated` is refused there. Run the desktop in a virtual
-machine when you need that.
+`PRESENTATION_VIOLATION`. Use `Shared` when neither works. A controller never
+switches to `Shared` by itself.
+
+macOS can't give a second pointer to the whole desktop, so `Desktop` with
+`Isolated` is refused there. Run the desktop in a virtual machine when you need
+that.
 
 `Shared` uses the operator's pointer and keyboard. With `Application` scope,
 each click and each step of a drag first checks that the app's window would
@@ -117,6 +120,7 @@ over them.
 | --- | --- |
 | `Move` | Moves the pointer |
 | `Click` | `left`, `right` or `middle`, one to three clicks, with optional modifiers |
+| `Press` | Presses the button, link or other control at that point through macOS accessibility. Never uses the pointer, even with `Shared` |
 | `Drag` | Stays on one surface, for up to 10 seconds and half the native timeout |
 | `Scroll` | Pixels. Positive values move right and toward the end of the content |
 | `Key` | A named key, a printable ASCII character or `f1` to `f12`, with `shift`, `control`, `alt` or `meta`. Uses US key positions |
@@ -198,6 +202,7 @@ It needs `capture: Capture::Recording`.
 | Code | What to do |
 | --- | --- |
 | `STALE_ELEMENT` | List the surfaces again |
+| `ELEMENT_NOT_FOUND` | `Press` found no enabled control at that point. Pick another point, or send `Click` |
 | `TARGET_OBSCURED` | The point or drag path isn't over the app's window. Pick another one, or send `Focus` if you have `Shared` |
 | `TARGET_NOT_FOCUSED` | Send `Focus`, then type again |
 | `PERMISSION_DENIED` | The grant or the system permission doesn't cover the call |
