@@ -8,30 +8,41 @@ mod tests;
 
 use agents::Agents;
 
-use super::Loaded;
-use super::arguments::{Inputs, Values};
-use super::syntax::{self, Goal, Step, StepKind, SyntaxError};
+use super::arguments::{Inputs, Mask, Secrets};
 use canonic_connection_kit::{
     Access, Account, Authentication, Connections, Operation,
     store::{Memory, Secret},
 };
-use canonic_workflow_kit::{Capability, Map, Run, Target, Value, Workflow};
+use canonic_workflow_kit::{Capability, Error as SyntaxError, Map, Run, Target, Value, Workflow};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
 pub(super) struct Prepared {
-    plan: Workflow,
+    pub(super) source: String,
+    pub(super) plan: Workflow,
+    pub(super) mask: Mask,
     arguments: Map<String, Value>,
     pub(super) scripts: BTreeMap<String, String>,
-    pub(super) values: Values,
+    pub(super) secrets: Secrets,
     pub(super) connections: Arc<Connections>,
     /// Bound only for a workflow that asks an agent.
     pub(super) agents: Option<Agents>,
 }
 
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared").finish_non_exhaustive()
+    }
+}
+
 impl Prepared {
+    pub(super) fn section(&self) -> Option<String> {
+        let name = self.plan.name();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
     pub(super) fn start(&self) -> Result<Run<'_>, SyntaxError> {
         // Keep the host's supported set explicit. Future effects must opt in.
         use Capability::{
@@ -42,9 +53,7 @@ impl Prepared {
             Run, Node, Python, Shell, Mcp, Http, Browser, Device, Terminal, Approve, Review,
             Snapshot, File, Fixture, Secrets, Agent,
         ]);
-        self.plan
-            .start(self.arguments.clone(), &grants)
-            .map_err(syntax_error)
+        self.plan.start(self.arguments.clone(), &grants)
     }
 
     fn check(&mut self, root: &Path) -> Result<(), SyntaxError> {
@@ -89,7 +98,7 @@ impl Prepared {
                         .map_err(|e| fail(&e))?;
                 }
                 Target::Snapshot(name) => {
-                    syntax::snapshot_name(name).map_err(|message| fail(&message))?;
+                    super::snapshot_name(name).map_err(|message| fail(&message))?;
                 }
                 Target::Drive {
                     driver,
@@ -120,13 +129,6 @@ fn project_file(root: &Path, relative: &str) -> Option<String> {
         .read_to_string(&mut source)
         .ok()?;
     (source.len() <= LIMIT as usize).then_some(source)
-}
-
-fn syntax_error(e: canonic_workflow_kit::Error) -> SyntaxError {
-    SyntaxError {
-        line: e.line,
-        message: e.message,
-    }
 }
 
 fn declaration(message: impl Into<String>) -> SyntaxError {
@@ -186,8 +188,8 @@ fn bindings(plan: &Workflow, inputs: &Inputs) -> Result<(Connections, Vec<String
     Ok((connections, tokens))
 }
 
-pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Loaded, SyntaxError> {
-    let plan = Workflow::parse(&source).map_err(syntax_error)?;
+pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Prepared, SyntaxError> {
+    let plan = Workflow::parse(&source)?;
     let arguments = plan
         .inputs()
         .keys()
@@ -198,7 +200,7 @@ pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Loade
                 .map(|v| (name.clone(), v.clone()))
         })
         .collect();
-    let arguments = plan.arguments(&arguments).map_err(syntax_error)?;
+    let arguments = plan.arguments(&arguments)?;
     let names: BTreeSet<_> = plan
         .secrets()
         .iter()
@@ -207,36 +209,9 @@ pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Loade
     if names.len() != plan.secrets().len() {
         return Err(declaration("Two secrets name the same test variable"));
     }
-    let values = Values::resolve(
-        BTreeMap::new(),
-        plan.secrets().iter().cloned().collect(),
-        inputs,
-    )
-    .map_err(declaration)?;
+    let secrets = Secrets::resolve(plan.secrets().iter().cloned(), inputs).map_err(declaration)?;
     let (connections, tokens) = bindings(&plan, inputs)?;
-    let goal = Goal {
-        tags: plan.tags().to_vec(),
-        headings: if plan.name().is_empty() {
-            Vec::new()
-        } else {
-            vec![(1, plan.name().to_owned())]
-        },
-        mask: values.mask_with(&tokens),
-        steps: plan
-            .fixtures()
-            .iter()
-            .map(|name| Step {
-                line: 1,
-                conditions: Vec::new(),
-                negated: false,
-                kind: StepKind::Use {
-                    fixture: name.clone(),
-                    parameters: Vec::new(),
-                },
-            })
-            .collect(),
-        ..Goal::default()
-    };
+    let mask = secrets.mask_with(&tokens);
     let agents = plan
         .required()
         .contains(&Capability::Agent)
@@ -246,15 +221,13 @@ pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Loade
     let mut workflow = Prepared {
         plan,
         arguments,
-        values,
+        source,
+        mask,
+        secrets,
         connections: Arc::new(connections),
         agents,
         scripts: BTreeMap::new(),
     };
     workflow.check(root)?;
-    Ok(Loaded {
-        source,
-        goal,
-        workflow: Some(workflow),
-    })
+    Ok(workflow)
 }

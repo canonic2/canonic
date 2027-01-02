@@ -331,11 +331,7 @@ pub(crate) struct Store {
 impl Store {
     /// The store for the goal at `goal`.
     pub(crate) fn for_goal(goal: &Path, update: bool) -> Self {
-        let name = if crate::goal::yaml(goal) {
-            goal.file_name()
-        } else {
-            goal.file_stem()
-        };
+        let name = goal.file_name();
         let dir = goal
             .parent()
             .unwrap_or(Path::new("."))
@@ -549,7 +545,7 @@ mod tests {
     #[test]
     fn writes_pending_and_accepts() {
         let dir = tempfile::tempdir().unwrap();
-        let goal = dir.path().join("init.md");
+        let goal = dir.path().join("init.yaml");
         let store = Store::for_goal(&goal, false);
         assert!(matches!(
             store.check("help", "usage\n").unwrap(),

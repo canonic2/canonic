@@ -3,7 +3,6 @@ mod drive;
 pub(super) mod files;
 
 use super::{Failure, Kind, Launch, Review, Runner};
-use crate::goal::workflow::Prepared;
 use canonic_workflow_kit::runner::{
     Error, Host, Outcome, Work, connections,
     programs::{Program, Report},
@@ -33,7 +32,6 @@ pub(super) enum Job {
 
 struct Suite<'a, 'b> {
     runner: &'a mut Runner<'b>,
-    plan: &'a Prepared,
     reviews: &'a mut Vec<Review>,
 }
 
@@ -62,10 +60,10 @@ impl Host for Suite<'_, '_> {
         let limit = Instant::from_std(runner.deadline);
         let deadline = deadline.unwrap_or(limit).min(limit);
         for (name, alias) in &request.secret_env {
-            let secret = self
-                .plan
-                .values
-                .get(&format!("secrets.{alias}"))
+            let secret = runner
+                .goal
+                .secrets
+                .get(alias)
                 .map_err(|e| runner.failure(line, e))?;
             request.env.insert(name.clone(), secret);
         }
@@ -74,7 +72,7 @@ impl Host for Suite<'_, '_> {
                 let program = Program::prepare(
                     request.action,
                     &runner.context().root_path,
-                    &self.plan.scripts,
+                    &runner.goal.scripts,
                 )
                 .map_err(|error| runner.failure(line, error))?;
                 let launch = runner
@@ -89,8 +87,8 @@ impl Host for Suite<'_, '_> {
                 prompt,
                 input,
             } => {
-                let question = self
-                    .plan
+                let question = runner
+                    .goal
                     .agents
                     .as_ref()
                     .and_then(|agents| agents.question(&agent, &prompt, &input, request.output))
@@ -104,7 +102,7 @@ impl Host for Suite<'_, '_> {
                 method,
                 body,
             } => {
-                let accounts = self.plan.connections.clone();
+                let accounts = runner.goal.connections.clone();
                 Ok(Work::Pending(Box::pin(async move {
                     Job::Receipt(
                         connections::http(accounts, connection, &method, body, deadline, cancelled)
@@ -117,9 +115,9 @@ impl Host for Suite<'_, '_> {
                 Ok(Work::Stop)
             }
             _ => {
-                runner.step_deadline = Some(deadline.into_std());
+                runner.step_deadline = deadline.into_std();
                 runner
-                    .action(self.plan, request, self.reviews, deadline)
+                    .action(request, self.reviews, deadline)
                     .await
                     .map(Work::Complete)
             }
@@ -135,22 +133,22 @@ impl Runner<'_> {
     /// Returns false at an approval boundary. Nothing after that step was tested.
     pub(super) async fn run_workflow(
         &mut self,
-        plan: &Prepared,
         reviews: &mut Vec<Review>,
         programs: &mut Programs,
     ) -> Result<bool, Box<Failure>> {
-        let run = plan.start().map_err(|e| self.failure(e.line, e.message))?;
+        let run = self
+            .goal
+            .start()
+            .map_err(|e| self.failure(e.line, e.message))?;
         let result = programs
             .drive(
                 run,
                 &mut Suite {
                     runner: self,
-                    plan,
                     reviews,
                 },
             )
             .await;
-        self.step_deadline = None;
         match result {
             Ok(Outcome::Complete(_)) => Ok(true),
             Ok(Outcome::Stopped) => Ok(false),
@@ -186,7 +184,6 @@ impl Runner<'_> {
         } = report.map_err(|e| self.failure(line, e.message))?;
         self.leftovers.append(&mut outcome.leftovers);
         self.finish_command(line, &argv, outcome)?;
-        self.exit_checked = true;
         self.check_violations()?;
         Ok(completion)
     }
@@ -203,7 +200,7 @@ impl Runner<'_> {
     fn review(&self, reviews: &mut Vec<Review>, text: &str) {
         reviews.push(Review {
             line: self.line,
-            section: self.goal.section(self.line).map(str::to_owned),
+            section: self.goal.section(),
             text: self.shown(text),
             screenshot: self.evidence.screenshots.last().map(|s| s.name.clone()),
         });
@@ -211,7 +208,6 @@ impl Runner<'_> {
 
     async fn action(
         &mut self,
-        plan: &Prepared,
         request: Dispatch,
         reviews: &mut Vec<Review>,
         deadline: Instant,
@@ -288,9 +284,14 @@ impl Runner<'_> {
                 tool,
                 arguments,
             } => {
-                return Ok(
-                    connections::mcp(&plan.connections, &alias, &tool, arguments, deadline).await,
-                );
+                return Ok(connections::mcp(
+                    &self.goal.connections,
+                    &alias,
+                    &tool,
+                    arguments,
+                    deadline,
+                )
+                .await);
             }
             Action::Http { .. }
             | Action::Run { .. }

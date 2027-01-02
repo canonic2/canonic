@@ -66,58 +66,48 @@ fn serve() -> String {
     format!("http://{address}/")
 }
 
-const GOAL: &str = r#"---
-args:
-  engine: chrome
-  url:
----
-
-# Every browser event step works
-
-```txt file=avatar.txt
-Acme
-```
-
-```goal
-open browser.${{ engine }} ${{ url }}
-click button 'Open receipt'
-expect text Opened
-popup as first
-expect heading Receipt
-close
-on browser
-save field Order as ORDER
-fill Copy ${ORDER}
-expect field Copy has A-42
-
-click button Delete
-dialog 'delete acme' accept
-expect text Deleted
-
-click button Rename
-dialog '/^Rename/' accept 'Acme 2'
-expect text 'Acme 2'
-
-upload Avatar file avatar.txt
-expect text 'avatar.txt:5'
-
-download link Export to out/export.csv
-file out/export.csv contains '1,Acme'
-
-click link Receipt
-popup as receipt
-expect heading Receipt
-save url as RECEIPT
-screenshot receipt
-close
-on browser
-goto ${RECEIPT}
-expect heading Receipt
-```
-
-```review screenshot=receipt
-Does the receipt show its heading?
-```
+const GOAL: &str = r#"version: 1
+name: Browser events
+inputs:
+  engine: {type: string, default: chrome}
+  url: {type: string}
+steps:
+  - {id: avatar, file: avatar.txt, contents: "Acme\n"}
+  - id: open
+    browser: open
+    with: {engine: 'browser.${{ inputs.engine }}', url: '${{ inputs.url }}'}
+  - {id: launch, browser: click, with: {element: {role: button, name: Open receipt}}}
+  - {id: opened, browser: expect, with: {element: {role: text, name: Opened}}}
+  - {id: first, browser: popup, with: {name: first}}
+  - {id: heading, browser: expect, with: {element: {role: heading, name: Receipt}}}
+  - {id: close_first, browser: close}
+  - {id: main, browser: on, with: {name: browser}}
+  - {id: order, browser: read, with: {element: {role: field, name: Order}}}
+  - id: copy
+    browser: fill
+    with: {element: {role: field, name: Copy}, value: '${{ steps.order.result }}'}
+  - {id: copied, browser: read, with: {element: {role: field, name: Copy}}}
+  - {id: equal, assert: 'steps.copied.result == "A-42"'}
+  - {id: delete, browser: click, with: {element: {role: button, name: Delete}}}
+  - {id: confirm, browser: dialog, with: {contains: delete acme, accept: true}}
+  - {id: deleted, browser: expect, with: {element: {role: text, name: Deleted}}}
+  - {id: rename, browser: click, with: {element: {role: button, name: Rename}}}
+  - {id: prompt, browser: dialog, with: {contains: Rename, accept: true, prompt: Acme 2}}
+  - {id: renamed, browser: expect, with: {element: {role: text, name: Acme 2}}}
+  - {id: upload, browser: upload, with: {element: {role: field, name: Avatar}, paths: [avatar.txt]}}
+  - {id: uploaded, browser: expect, with: {element: {role: text, name: 'avatar.txt:5'}}}
+  - {id: download, browser: download, with: {element: {role: link, name: Export}, path: out/export.csv}}
+  - {id: verify, run: [/usr/bin/grep, -F, '1,Acme', out/export.csv]}
+  - {id: click, browser: click, with: {element: {role: link, name: Receipt}}}
+  - {id: receipt, browser: popup, with: {name: receipt}}
+  - {id: visible, browser: expect, with: {element: {role: heading, name: Receipt}}}
+  - {id: address, browser: url}
+  - {id: capture, browser: screenshot, with: {name: receipt}}
+  - {id: close_receipt, browser: close}
+  - {id: back, browser: on, with: {name: browser}}
+  - {id: navigate, browser: goto, with: {url: '${{ steps.address.result }}'}}
+  - {id: check, browser: expect, with: {element: {role: heading, name: Receipt}}}
+  - {id: question, review: Does the receipt show its heading?}
 "#;
 
 #[tokio::test]
@@ -134,7 +124,7 @@ async fn installed_goal_browser_event_steps() {
         "version: 2\nprojects:\n  acme:\n    root: .\n    kind: cli\n",
     )
     .unwrap();
-    std::fs::write(project.join("goals/events.md"), GOAL).unwrap();
+    std::fs::write(project.join("goals/events.yml"), GOAL).unwrap();
     let url = format!("url={}", serve());
     for engine in ["chrome", "firefox", "webkit"] {
         let engine_arg = format!("engine={engine}");

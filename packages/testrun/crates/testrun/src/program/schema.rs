@@ -156,7 +156,7 @@ pub(crate) fn branch(name: &str) -> Option<Value> {
         "disconnect" => object(
             json!({
                 "targetId":target(),
-                "saveGoal":{"type":"string","minLength":1,"description":"Write the session as a Markdown goal at this .md path (relative to the project root); never overwrites"},
+                "saveGoal":{"type":"string","minLength":1,"description":"Write the session as a workflow at this .yml or .yaml path (relative to the project root); never overwrites"},
                 "keepRoot":{"type":"boolean","default":false,"description":"Keep the run root for inspection"},
             }),
             &["targetId"],

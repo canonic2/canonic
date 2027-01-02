@@ -449,7 +449,7 @@ fn tail(bytes: &[u8]) -> String {
 
 /// Writes an inline file below `work`, creating parent directories.
 pub(crate) fn write_inline(work: &Path, path: &str, contents: &str) -> Result<()> {
-    if !crate::goal::syntax::safe_relative_path(path) {
+    if !crate::goal::safe_relative_path(path) {
         return Err(Error::invalid(format!(
             "Inline file `{path}` must stay inside the run root"
         )));

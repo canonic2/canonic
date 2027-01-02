@@ -1,0 +1,51 @@
+version: 1
+name: Flutter controls and relaunch
+tags: [mobile, flutter, smoke]
+description: "Build and install the fixture first. Pass its platform-specific app ID: Android com.example.acme.acme_diagnostics, iOS com.example.acme.acmeDiagnostics. Leave uncaught-error mode disabled."
+inputs:
+  device: {type: string}
+  app: {type: string}
+permissions: [device]
+steps:
+  - id: launch
+    device: open
+    with: {target: '${{ inputs.device }}', app: '${{ inputs.app }}'}
+  - id: ready
+    device: expect
+    with: {element: {role: text, name: Acme ready}}
+    timeout_ms: 20000
+  - id: mode
+    set: {role: testid, name: acme-corrected}
+  - id: toggle
+    device: tap
+    with: {element: '${{ steps.mode.result }}'}
+  - id: enabled
+    device: expect
+    with: {element: '${{ steps.mode.result }}', state: 'on'}
+  - id: scroll
+    device: scroll_to
+    with: {direction: down, element: {role: button, name: reset}}
+  - id: reset
+    device: tap
+    with: {element: {role: button, name: reset}}
+  - id: cleared
+    device: expect
+    with: {element: {role: text, name: 'Acme reset'}}
+    timeout_ms: 10000
+  - id: picture
+    device: screenshot
+    with: {name: controls}
+  - id: restart
+    device: relaunch
+  - id: restarted
+    device: expect
+    with: {element: {role: text, name: Acme ready}}
+    timeout_ms: 20000
+  - id: disabled
+    device: expect
+    with: {element: '${{ steps.mode.result }}', state: 'off'}
+  - id: evidence
+    device: screenshot
+    with: {name: relaunched}
+  - id: done
+    device: close

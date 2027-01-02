@@ -1,0 +1,35 @@
+version: 1
+name: CLI output, files and failure
+tags: [cli, smoke]
+use: [source]
+permissions: [fixture, run]
+inputs:
+  node: {type: string, default: node}
+steps:
+  - id: help
+    run: ['${{ inputs.node }}', main.mjs, --help]
+  - id: usage
+    set: "Acme CLI: greet NAME | write PATH TEXT | fail\n"
+  - id: greet
+    run: ['${{ inputs.node }}', main.mjs, greet, Ada Lovelace]
+  - id: greeting
+    set: "Hello Ada Lovelace\n"
+  - id: write
+    run: ['${{ inputs.node }}', main.mjs, write, contact.txt, Acme contact]
+  - id: read
+    run: ['${{ inputs.node }}', -p, 'require("node:fs").readFileSync("contact.txt","utf8").trimEnd()']
+  - id: contact
+    set: "Acme contact\n"
+  - id: fail
+    run: ['${{ inputs.node }}', main.mjs, fail]
+    expect_exit: 2
+  - id: error
+    set: "Acme requested failure\n"
+  - id: check_help
+    assert: 'steps.help.result.stdout == steps.usage.result'
+  - id: check_greeting
+    assert: 'steps.greet.result.stdout == steps.greeting.result'
+  - id: check_file
+    assert: 'steps.read.result.stdout == steps.contact.result'
+  - id: check_error
+    assert: 'steps.fail.result.stderr == steps.error.result'

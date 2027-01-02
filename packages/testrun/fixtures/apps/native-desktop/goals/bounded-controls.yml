@@ -1,0 +1,13 @@
+version: 1
+name: Bounded desktop control model
+tags: [desktop, controls]
+inputs:
+  controls: {type: string}
+permissions: [run]
+steps:
+  - id: model
+    run: ['${{ inputs.controls }}']
+  - id: ready
+    set: "Acme desktop controls ready\n"
+  - id: check
+    assert: 'steps.model.result.stdout == steps.ready.result'

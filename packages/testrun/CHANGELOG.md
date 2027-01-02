@@ -4,6 +4,7 @@
 
 ### Workflows
 
+- **Breaking change.** Suites now run only Workflow Kit `.yml` and `.yaml` files. Directory scans ignore other extensions, and explicit selections require YAML. Give `--save-goal` or `saveGoal` a new YAML path to save a session.
 - Ask an agent for judgment with an `agent` step, and check its answer with an `output` schema. Name the test agent in `TESTRUN_AGENT`. Agents run without tools and see only the step's instructions, prompt and data.
 - Check any step's result in detail with `output`, a subset of JSON Schema.
 

@@ -5,19 +5,17 @@
 //! it disconnects only a connection it made.
 
 use super::browser::{Screenshot, seconds};
-use super::{Runner, Step0, expand};
-use crate::goal::element::Element;
+use super::{Runner, Step0};
 use canonic_driver_kit::device::{Action, Refusal, describe, describe_matches, nodes};
+use canonic_driver_kit::element::Element;
 pub(super) type Devices = super::device_session::Devices<crate::drivers::Device>;
 use crate::goal::page::{Direction, State, mobile_key};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// Default bound of one `expect`, and of finding what a step acts on.
-const EXPECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Swipes `scroll to` makes before it gives up.
+/// Swipes `scroll_to` makes before it gives up.
 const MAX_SCROLLS: usize = 12;
-const NARROW: &str = "Say what holds the one you mean, such as `in row 'NAME'`, or add `nth N`";
+use crate::goal::page::NARROW;
 
 impl Runner<'_> {
     pub(super) async fn open_app(
@@ -28,19 +26,16 @@ impl Runner<'_> {
         install: Option<&str>,
         name: &str,
     ) -> Step0 {
-        let vars = self.vars().await;
-        let target = expand(target, &vars);
-        let app = expand(app, &vars);
-        let install = install.map(|path| self.project.root.join(expand(path, &vars)));
+        let install = install.map(|path| self.project.root.join(path));
         self.evidence.programs.push(json!({
             "line":line,"kind":"app","target":target,"app":app,
             "install":install.as_ref().map(|path| path.to_string_lossy().into_owned()),
         }));
         self.free_name(line, name).await?;
         self.browsers.select_program();
-        let remaining = self.remaining();
+        let remaining = self.driver_timeout();
         self.devices
-            .open(name, &target, &app, install.as_deref(), remaining)
+            .open(name, target, app, install.as_deref(), remaining)
             .await
             .map_err(|refusal| {
                 let message = match refusal.code.as_str() {
@@ -88,7 +83,7 @@ impl Runner<'_> {
 
     pub(super) async fn tap(&mut self, line: usize, element: &Element) -> Step0 {
         let mobile = element.mobile().map_err(|e| self.failure(line, e))?;
-        let timeout = self.driver_timeout(EXPECT_TIMEOUT);
+        let timeout = self.driver_timeout();
         let deadline = Instant::now() + timeout;
         self.devices
             .tap(&mobile, deadline)
@@ -98,11 +93,10 @@ impl Runner<'_> {
 
     pub(super) async fn type_into(&mut self, line: usize, element: &Element, value: &str) -> Step0 {
         let mobile = element.mobile().map_err(|e| self.failure(line, e))?;
-        let value = expand(value, &self.vars().await);
-        let timeout = self.driver_timeout(EXPECT_TIMEOUT);
+        let timeout = self.driver_timeout();
         let deadline = Instant::now() + timeout;
         self.devices
-            .fill(&mobile, value, deadline)
+            .fill(&mobile, value.to_owned(), deadline)
             .await
             .map_err(|e| self.element_failure(line, "fill", element, Some(timeout), e))
     }
@@ -143,7 +137,7 @@ impl Runner<'_> {
                 &mobile,
                 direction,
                 MAX_SCROLLS,
-                Instant::now() + self.remaining(),
+                Instant::now() + self.driver_timeout(),
             )
             .await
             .map_err(|e| self.element_failure(line, "scroll to", element, None, e))
@@ -154,20 +148,15 @@ impl Runner<'_> {
         line: usize,
         element: &Element,
         state: &State,
-        within: Option<Duration>,
     ) -> Step0 {
         let mobile = element
             .mobile()
             .map_err(|message| self.failure(line, message))?;
-        let wanted = match state {
-            State::Value(value) => State::Value(expand(value, &self.vars().await)),
-            other => other.clone(),
-        };
-        let timeout = self.driver_timeout(within.unwrap_or(EXPECT_TIMEOUT));
+        let timeout = self.driver_timeout();
         let deadline = Instant::now() + timeout;
         let (matches, met) = self
             .devices
-            .expect(&mobile, &wanted, deadline)
+            .expect(&mobile, state, deadline)
             .await
             .map_err(|e| self.mobile_failure(line, format!("verify {element}"), e))?;
         if met {
@@ -205,21 +194,20 @@ impl Runner<'_> {
     }
 
     pub(super) async fn open_link(&mut self, line: usize, url: &str) -> Step0 {
-        let url = expand(url, &self.vars().await);
-        let opened = self.devices.act(Action::OpenUrl(url.clone())).await;
+        let opened = self.devices.act(Action::OpenUrl(url.to_owned())).await;
         opened.map_err(|refusal| {
             let message = format!("Cannot open {url}: {}", refusal.message);
             self.failure(line, refusal.qualify(message))
         })
     }
 
-    /// The value of a field, or the label of anything else, for `save`.
+    /// Read a field value or element label.
     pub(super) async fn device_value(
         &mut self,
         line: usize,
         element: &Element,
     ) -> Result<String, Box<super::Failure>> {
-        let timeout = self.driver_timeout(EXPECT_TIMEOUT);
+        let timeout = self.driver_timeout();
         let mobile = element.mobile().map_err(|e| self.failure(line, e))?;
         self.devices
             .read(&mobile, Instant::now() + timeout)
@@ -271,9 +259,8 @@ fn mismatch(element: &Element, matches: &[Value], timeout: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::goal::element::Kind;
-    use crate::goal::syntax::words;
     use canonic_driver_kit::device::{Screen, checked, enabled, find};
+    use canonic_driver_kit::element::Selector;
 
     fn node(role: &str, label: &str, frame: [f64; 4], children: Vec<Value>) -> Value {
         json!({
@@ -318,8 +305,14 @@ mod tests {
         }
     }
 
-    fn found(text: &str) -> Vec<String> {
-        let element = crate::goal::element::parse(&words(text), Kind::Own).unwrap();
+    fn element(value: Value) -> Element {
+        serde_json::from_value::<Selector>(value)
+            .unwrap()
+            .element()
+            .unwrap()
+    }
+    fn found(value: Value) -> Vec<String> {
+        let element = element(value);
         find(&screen(), &element.mobile().unwrap())
             .unwrap()
             .iter()
@@ -329,28 +322,37 @@ mod tests {
 
     #[test]
     fn finds_elements_by_role_label_and_container() {
-        assert_eq!(found("button Remove").len(), 2);
-        assert_eq!(found("button Remove in row 'Jo'"), ["button 'Remove'"]);
-        assert_eq!(found("button Remove nth 2"), ["button 'Remove'"]);
+        assert_eq!(found(json!({"role":"button","name":"Remove"})).len(), 2);
         assert_eq!(
-            found("checkbox 'Corrected mode'"),
+            found(json!({"role":"button","name":"Remove","within":[{"role":"row","name":"Jo"}]})),
+            ["button 'Remove'"]
+        );
+        assert_eq!(
+            found(json!({"role":"button","name":"Remove","nth":2})),
+            ["button 'Remove'"]
+        );
+        assert_eq!(
+            found(json!({"role":"checkbox","name":"Corrected mode"})),
             ["switch 'Corrected mode'"]
         );
-        // The row repeats its text's label; the text is what a person reads.
-        assert_eq!(found("text sam"), ["text 'Sam Rivera'"]);
-        assert_eq!(found("'Jo Park'"), ["text 'Jo Park'"]);
-        assert_eq!(found("row 'Jo Park'"), ["Cell 'Jo Park'"]);
-        // Off the screen, so a person can't see it.
-        assert!(found("button Hidden").is_empty());
+        assert_eq!(
+            found(json!({"role":"text","name":"sam"})),
+            ["text 'Sam Rivera'"]
+        );
+        assert_eq!(
+            found(json!({"role":"row","name":"Jo Park"})),
+            ["Cell 'Jo Park'"]
+        );
+        assert!(found(json!({"role":"button","name":"Hidden"})).is_empty());
     }
 
     #[test]
     fn truncated_text_outside_the_requested_row_does_not_block_a_match() {
         let mut view = screen();
-        let element = crate::goal::element::parse(&words("button Remove in row 'Jo'"), Kind::Own)
-            .unwrap()
-            .mobile()
-            .unwrap();
+        let element =
+            element(json!({"role":"button","name":"Remove","within":[{"role":"row","name":"Jo"}]}))
+                .mobile()
+                .unwrap();
         let other = &mut view.root["children"][0]["children"][1];
         other["label"] = json!("Re");
         other["labelTruncated"] = json!(true);
@@ -363,8 +365,7 @@ mod tests {
 
     #[test]
     fn a_phone_has_no_frames() {
-        let element =
-            crate::goal::element::parse(&words("button Save in frame Pay"), Kind::Own).unwrap();
+        let element = element(json!({"role":"button","name":"Save","frame":"Pay"}));
         assert!(element.mobile().unwrap_err().contains("no frames"));
     }
 

@@ -316,7 +316,7 @@ pub enum Action {
     },
     /// Release the --target device, or the only connected one, for every client.
     Disconnect {
-        /// Program targets: save the session as a Markdown goal at this .md path; never overwrites.
+        /// Program targets: save the session as a workflow at this .yml or .yaml path; never overwrites.
         #[arg(long, value_name = "PATH")]
         save_goal: Option<String>,
         /// Program targets: keep the run root for inspection.

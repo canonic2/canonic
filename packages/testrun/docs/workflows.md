@@ -1,9 +1,8 @@
 # Test with YAML workflows
 
-Write a workflow when a test needs structured inputs, results from scripts
-or several steps that depend on each other. Testrun discovers `.yml` and
-`.yaml` workflows in `goals/` alongside [Markdown goals](cli-targets.md#write-goals-in-markdown).
-Keep unrelated YAML outside your goal paths. Both formats run through
+Testrun runs version 1 Workflow Kit files. Put one workflow in each
+`.yml` or `.yaml` file under `goals/`. Keep unrelated YAML outside
+your goal paths. Run workflows with
 `testrun suite run` and the `suite_run` MCP tool.
 
 Use trusted projects and test accounts. An isolated working directory
@@ -339,7 +338,6 @@ exit code with `steps.name.ok` and `steps.name.error`. Denials, unknown
 outcomes and invalid results stop the run. Use `snapshot: name` with
 `value` for [snapshot comparison](cli-targets.md#snapshots). A workflow
 named `labels.yml` keeps its snapshots under `snapshots/labels.yml/`.
-A neighboring `labels.md` uses `snapshots/labels/`.
 
 `review` records a question and continues. `approve` records a question
 and stops the goal at that point. Testrun cannot grant approval or resume
