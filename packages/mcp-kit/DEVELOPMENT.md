@@ -1,5 +1,8 @@
 # Development
 
+See [Rust kit checks](../../.github/CONTRIBUTING.md#rust-kit-checks) for tool
+installation and CI coverage.
+
 This page covers contributing to the library itself. Run the commands below
 from `packages/mcp-kit`.
 
@@ -15,6 +18,7 @@ nextest, doctests, rustdoc and cargo-deny.
 | Doctests | `cargo test --doc --locked --all-features` |
 | API docs | `cargo doc --locked --all-features --no-deps --document-private-items` |
 | Dependencies | `cargo deny check` |
+| Archive contents | `cargo package --list --locked` |
 | Coverage report | `cargo llvm-cov nextest --locked --all-features --html` (writes `target/llvm-cov/`) |
 | Apps example's inline script and host bridge | `node --test examples/apps/status.test.mjs` (Node built-in tests; no browser or network) |
 | Release build | `cargo build --release --locked --all-features` |

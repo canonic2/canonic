@@ -46,9 +46,11 @@ Pull requests start as drafts. Once ready, they move through `in review` and
 either `changes requested` or `review passed`. `fixes verified` means the fixes
 are ready for an independent review of the updated commit.
 
-Rust pull requests run CI on Linux and Windows. For macOS coverage before
-merge, maintainers can run the affected product's CI workflow on the branch
-from GitHub Actions. Release checks on `main` require macOS tests to pass.
+CI uses the changed paths on each pull request, including requests that
+target another branch in a stack. Rust checks run on Linux and Windows x64.
+For macOS and Windows ARM64 coverage before merge, maintainers can dispatch
+the affected product's CI workflow on the branch. Releases require a
+successful run on the release commit on `main`.
 
 ## AI tools
 
@@ -65,6 +67,33 @@ Cargo from the package's own directory, for example:
 ```sh
 cd packages/agent-kit
 cargo nextest run --locked --all-features
+```
+
+## Rust kit checks
+
+Run Cargo in the kit directory so rustup uses its pinned nightly, rustfmt,
+Clippy and LLVM tools. Install the additional tools you need there.
+
+```sh
+cargo install --locked cargo-nextest@0.9.146 cargo-deny@0.20.2 cargo-llvm-cov@0.9.1
+cargo install --locked cargo-sweep
+```
+
+Choose checks individually from the kit's `DEVELOPMENT.md`. Linux CI checks
+formatting, Clippy, tests, documentation examples and archive contents.
+Windows runs Clippy and native tests. Nextest continues after failures and
+stops slow tests after four 30-second intervals. See [Driver Kit](../packages/driver-kit/DEVELOPMENT.md#build-and-verify)
+for its native prerequisites, lint groups and Windows test selection.
+Use cargo-deny for dependency policy, cargo-llvm-cov for local coverage and
+cargo-sweep only when the build directory is idle.
+
+When adding a kit, include its CI and release workflows, Cargo Dependabot
+entry, scheduled advisory checks and publication list. Add a CI path for
+each local kit in a consumer's `Cargo.lock`, including transitive dependencies.
+Run the parity check from the repository root with Python 3.11 or later.
+
+```sh
+python3 -B -m unittest discover -s .github/scripts -p test_kit_parity.py
 ```
 
 ## Feedback

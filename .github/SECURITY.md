@@ -31,7 +31,7 @@ We fix security issues in the latest release of each product.
 | Hub | Latest release |
 | Testrun | Latest release |
 | Workbench | Latest release of the VS Code extension |
-| Libraries (Agent, MCP, Registry, Supervisor and TUI Kits, Lattice) | Latest commit on `main` |
+| Libraries (Rust kits and Lattice) | Latest commit on `main` |
 
 ## Scope
 

@@ -1,5 +1,8 @@
 # Development
 
+See [Rust kit checks](../../.github/CONTRIBUTING.md#rust-kit-checks) for tool
+installation and CI coverage.
+
 Rust nightly-2026-11-09 (rustc 1.102) and edition 2024 are pinned. Cargo.lock pins dependencies. Run
 these commands from `packages/supervisor-kit/`, where rustup selects the pinned
 toolchain.
@@ -14,8 +17,12 @@ toolchain.
 | `cargo test --doc --locked --all-features` | Compile documentation examples |
 | `cargo doc --locked --all-features --no-deps --document-private-items` | Generate local rustdoc HTML |
 | `cargo deny check` | cargo-deny advisory, license and source checks |
+| `cargo package --list --locked` | Inspect the crate archive contents |
 | `cargo llvm-cov nextest --locked --all-features --html` | LLVM coverage through cargo-llvm-cov and nextest |
 | `cargo sweep --time 3` | Delete build output unused for more than three days (from cargo-sweep) |
+
+Nextest continues after failures and reports slow tests every 30 seconds.
+It stops a test after four intervals.
 
 Run `cargo sweep` on its own, to free space, while no build or test run uses
 `target/`.

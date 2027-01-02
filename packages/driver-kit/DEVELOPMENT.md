@@ -1,5 +1,8 @@
 # Develop Driver Kit
 
+See [Rust kit checks](../../.github/CONTRIBUTING.md#rust-kit-checks) for tool
+installation and CI coverage.
+
 Run Cargo here in `packages/driver-kit/`. Use rustup with the toolchain
 pinned in `rust-toolchain.toml`, rustfmt, Clippy and cargo-nextest. Keep
 `Cargo.lock` current and use the package's `.cargo/config.toml`.
@@ -112,7 +115,18 @@ independently.
 | `cargo test --doc --locked --workspace` | Run Rust documentation examples |
 | `cargo doc --locked --workspace --no-deps --document-private-items` | Build local API documentation |
 | `cargo deny check` | Check advisories, sources and licenses |
+| `cargo llvm-cov nextest --locked --workspace --html` | Generate an HTML coverage report |
 | `cargo package --list --locked --workspace` | Inspect each member's archive contents |
 | `cargo sweep --time 3` | Remove build output unused for more than three days |
+
+Driver Kit checks all workspace members with their default features. The
+native crates have platform-specific dependencies. Windows lints the whole
+workspace and runs the facade, Windows browser profile and terminal tests.
+Linux and macOS run the full workspace test suite.
+
+The workspace enables Clippy's `all` and `too_many_lines` lints and denies
+implicit unsafe operations in unsafe functions. The facade, core, device
+and desktop crates also enable `pedantic` and `unwrap_used` and forbid unsafe
+code. Cargo denies warnings for every crate.
 
 The manual starts at [docs/README.md](docs/README.md).
