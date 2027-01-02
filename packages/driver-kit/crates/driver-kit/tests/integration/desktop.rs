@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
 #[cfg(target_os = "macos")]
 mod macos;
 

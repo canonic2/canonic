@@ -350,6 +350,24 @@ pub async fn run_diagnostic(
     )
     .await
 }
+/// Run a tool whose exit status can carry a result, and return that status.
+/// Statuses other than 0 and `accepted` fail as in `run_diagnostic`. A tool that
+/// writes many warnings still succeeds: only the first 16 KiB are kept.
+pub async fn run_accepting(
+    program: impl AsRef<Path>,
+    args: &[&str],
+    accepted: &[i32],
+    deadline: Duration,
+    max_bytes: usize,
+) -> Result<(i32, Output)> {
+    let mut status = 0;
+    let sink = Sink::Accept {
+        accepted,
+        status: &mut status,
+    };
+    let output = run_owned(program, args, &[], deadline, max_bytes, sink, None).await?;
+    Ok((status, output))
+}
 /// Bounded app-tool diagnostics with an explicitly constructed environment.
 pub async fn run_diagnostic_environment(
     program: impl AsRef<Path>,
@@ -464,10 +482,15 @@ pub fn summary(text: &str) -> String {
     }
     text
 }
-enum Sink {
+enum Sink<'a> {
     /// Keeps what was read when this future, or the deadline, ends the sample.
     Sample(std::pin::Pin<Box<dyn Future<Output = ()> + Send>>),
     StartAck(Box<dyn FnOnce() + Send>),
+    /// Records an accepted exit status, and drops excess standard error.
+    Accept {
+        accepted: &'a [i32],
+        status: &'a mut i32,
+    },
     Pipe {
         diagnostics: bool,
     },
@@ -486,7 +509,7 @@ async fn run_owned(
     input: &[u8],
     deadline: Duration,
     max_bytes: usize,
-    sink: Sink,
+    sink: Sink<'_>,
     environment: Option<&std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>>,
 ) -> Result<Output> {
     let mut command = Command::new(program.as_ref());
@@ -496,7 +519,13 @@ async fn run_owned(
     }
     let mut start_ack = None;
     let mut stop = None;
+    let mut accept = None;
     let diagnostics = match sink {
+        Sink::Accept { accepted, status } => {
+            accept = Some((accepted, status));
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            true
+        }
         Sink::Sample(stopped) => {
             stop = Some(stopped);
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -521,6 +550,7 @@ async fn run_owned(
         }
     };
     let sampling = stop.is_some();
+    let drain = accept.is_some();
     #[cfg(unix)]
     command.process_group(0);
     let mut child = spawn_command(&mut command).await.map_err(|error| {
@@ -616,7 +646,14 @@ async fn run_owned(
                     }
                     bytes.extend_from_slice(received);
                 }
-                if bytes.len() > 16384 {
+                if bytes.len() > 16384 && drain {
+                    bytes.truncate(16384);
+                    tokio::io::copy(stderr.get_mut(), &mut tokio::io::sink())
+                        .await
+                        .map_err(|_| {
+                            Error::new("PLATFORM_IO", "Cannot read platform diagnostic")
+                        })?;
+                } else if bytes.len() > 16384 {
                     return Err(Error::new(
                         "OUTPUT_LIMIT",
                         "Platform diagnostic exceeded its limit",
@@ -626,7 +663,11 @@ async fn run_owned(
             Ok::<_, Error>(bytes)
         };
         let (_, (status, bytes), errors) = tokio::try_join!(writing, reading, errors)?;
-        if !status.success() && !sample_stopped {
+        if let (Some((accepted, result)), Some(code)) = (accept, status.code())
+            && accepted.contains(&code)
+        {
+            *result = code;
+        } else if !status.success() && !sample_stopped {
             let mut details = serde_json::json!({"exitCode":status.code()});
             if diagnostics {
                 details["diagnostic"] = serde_json::json!(summary(&format!(
@@ -1020,6 +1061,27 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn accepted_statuses_are_results_and_others_still_fail() {
+        // The warnings are longer than a diagnostic may be.
+        let run = async |status: i32| {
+            let script = format!(
+                "echo report; echo problem >&2; head -c 200000 /dev/zero >&2; exit {status}"
+            );
+            let args = ["-c", &script];
+            run_accepting("/bin/sh", &args, &[1, 54], Duration::from_secs(5), 100).await
+        };
+        for status in [0, 1, 54] {
+            let (returned, output) = run(status).await.unwrap();
+            assert_eq!((returned, output.bytes), (status, b"report\n".to_vec()));
+        }
+        let error = run(2).await.err().unwrap();
+        assert_eq!(error.code, "PLATFORM_FAILED");
+        let details = error.details.unwrap();
+        assert_eq!(details["exitCode"], 2);
+        assert!(details["diagnostic"].as_str().unwrap().contains("problem"));
     }
     #[tokio::test]
     async fn bounds_output_and_deadline() {

@@ -90,11 +90,15 @@ Choose commands for the behavior under development.
 
 ```sh
 cargo nextest run --locked -p canonic-driver-kit --test integration desktop
+cargo nextest run --locked -p canonic-driver-kit --features diagnostics --test integration desktop::diagnostics
 cargo nextest run --locked -p canonic-driver-kit-device --lib ui::semantic
 cargo nextest run --locked -p canonic-driver-kit-program --lib terminal::tests
 cargo nextest run --locked -p canonic-driver-kit-browser --lib
 cargo nextest run --locked -p canonic-driver-kit-browser-network --lib routing
 ```
+
+On macOS, the `diagnostics` tests need Xcode and an administrator account. They
+build a small program and inspect only that.
 
 Building `canonic-driver-kit-android` requires JDK 17+ and Android SDK platform
 36 with Build Tools 36.0.0 (`ANDROID_HOME`). Building `canonic-driver-kit-browser-media`
