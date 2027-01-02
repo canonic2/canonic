@@ -18,7 +18,7 @@ repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
 canonic-agent-kit-sessions = { path = "../agent-kit/crates/agent-kit-sessions", version = "0.20.0" }
-canonic-connection-kit = { path = "../connection-kit/crates/connection-kit", version = "0.1.0", default-features = false }
+canonic-connection-kit = { path = "../connection-kit/crates/connection-kit", version = "0.2.0", default-features = false }
 canonic-driver-kit-program = { path = "../driver-kit/crates/driver-kit-program", version = "0.4.0" }
 canonic-driver-kit-selectors = { path = "../driver-kit/crates/driver-kit-selectors", version = "0.4.0" }
 canonic-workflow-kit-core = { path = "crates/workflow-kit-core", version = "=0.1.0" }

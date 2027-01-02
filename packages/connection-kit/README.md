@@ -14,7 +14,7 @@ Use Rust 1.102 or newer. Add the dependency to your `Cargo.toml`.
 
 ```toml
 [dependencies]
-canonic-connection-kit = "0.1.0"
+canonic-connection-kit = "0.2.0"
 ```
 
 Bind a read-only example account with no credentials. This example checks

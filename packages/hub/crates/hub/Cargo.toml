@@ -18,9 +18,9 @@ path = "src/bin/hub-proxy-connector.rs"
 
 [dependencies]
 canonic-cli-update = { path = "../../../cli-update" }
-canonic-connection-kit-oauth = { path = "../../../connection-kit/crates/connection-kit-oauth", version = "0.1.0" }
-canonic-connection-kit-providers = { path = "../../../connection-kit/crates/connection-kit-providers", version = "0.1.0" }
-canonic-connection-kit-store = { path = "../../../connection-kit/crates/connection-kit-store", version = "0.1.0" }
+canonic-connection-kit-oauth = { path = "../../../connection-kit/crates/connection-kit-oauth", version = "0.2.0" }
+canonic-connection-kit-providers = { path = "../../../connection-kit/crates/connection-kit-providers", version = "0.2.0" }
+canonic-connection-kit-store = { path = "../../../connection-kit/crates/connection-kit-store", version = "0.2.0" }
 canonic-hub-foundation = { path = "../hub-foundation", features = ["mcp-errors"] }
 canonic-hub-checkout = { path = "../hub-checkout" }
 canonic-hub-execution = { path = "../hub-execution" }
@@ -77,7 +77,7 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networ
 dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] }
 
 [dev-dependencies]
-canonic-connection-kit-store = { path = "../../../connection-kit/crates/connection-kit-store", version = "0.1.0", features = ["test-support"] }
+canonic-connection-kit-store = { path = "../../../connection-kit/crates/connection-kit-store", version = "0.2.0", features = ["test-support"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 canonic-hub-foundation = { path = "../hub-foundation", features = ["test-support"] }
 canonic-hub-execution = { path = "../hub-execution", features = ["test-support"] }

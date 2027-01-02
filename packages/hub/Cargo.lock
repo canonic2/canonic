@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit-oauth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit-providers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "canonic-connection-kit-oauth",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-connection-kit-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "core-foundation 0.10.1",
  "dbus-secret-service",
