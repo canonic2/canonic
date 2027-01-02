@@ -35,6 +35,40 @@ pub(super) fn output(
     environment: &[(&str, &str)],
     deadline: Instant,
 ) -> Result<Zeroizing<Vec<u8>>> {
+    let (status, bytes) = execute(executable, arguments, home, environment, deadline)?;
+    if !status.success() {
+        return Err(unavailable());
+    }
+    Ok(bytes)
+}
+
+/// Only `LastPass` status defines exit 1 as signed out. Other non-zero
+/// results remain transport failures.
+pub(super) fn lastpass_status(executable: &Path, home: &Path, deadline: Instant) -> Result<()> {
+    let (status, _) = execute(
+        executable,
+        &["status", "--quiet"],
+        Some(home),
+        &[],
+        deadline,
+    )?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err(error(
+            "secret_sign_in_required",
+            "sign in to the approved LastPass profile",
+        )),
+        _ => Err(unavailable()),
+    }
+}
+
+fn execute(
+    executable: &Path,
+    arguments: &[&str],
+    home: Option<&Path>,
+    environment: &[(&str, &str)],
+    deadline: Instant,
+) -> Result<(std::process::ExitStatus, Zeroizing<Vec<u8>>)> {
     super::check_deadline(deadline)?;
     let executable = executable
         .is_absolute()
@@ -97,10 +131,7 @@ pub(super) fn output(
     loop {
         if let Some(status) = running.try_wait().map_err(|_| unavailable())? {
             child.0 = None;
-            if !status.success() {
-                return Err(unavailable());
-            }
-            return Ok(bytes);
+            return Ok((status, bytes));
         }
         wait(deadline)?;
     }

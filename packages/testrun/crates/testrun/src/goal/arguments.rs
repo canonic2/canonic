@@ -113,12 +113,23 @@ impl Secrets {
 }
 
 /// Replaces secrets in text that leaves the run.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Mask(Vec<String>);
+impl std::fmt::Debug for Mask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Mask(<redacted>)")
+    }
+}
 
 impl Mask {
     fn new<'a>(secrets: impl Iterator<Item = &'a String>) -> Self {
-        let mut spellings = Vec::new();
+        let mut mask = Self::default();
+        mask.include(secrets);
+        mask
+    }
+
+    pub(super) fn include<'a>(&mut self, secrets: impl Iterator<Item = &'a String>) {
+        let spellings = &mut self.0;
         for secret in secrets {
             spellings.push(secret.clone());
             // A program can trim the value, or print its lines apart, as a
@@ -150,7 +161,6 @@ impl Mask {
         // Longest first, so a secret that contains another is hidden whole.
         spellings.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         spellings.dedup();
-        Self(spellings)
     }
 
     pub(crate) fn is_empty(&self) -> bool {

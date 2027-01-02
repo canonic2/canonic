@@ -3,6 +3,19 @@ use crate::{Credential, Delivery, Mediator};
 use canonic_connection_kit_providers::Host;
 use std::{net::TcpListener, thread, time::Duration};
 
+#[cfg(target_os = "macos")]
+mod isolation;
+
+#[test]
+fn outcome_rejects_extra_data_and_truncation() {
+    assert_eq!(
+        read_outcome(&mut &[2][..]).expect("outcome"),
+        Outcome::SignedIn
+    );
+    assert!(read_outcome(&mut &[2, 1][..]).is_err());
+    assert!(read_outcome(&mut &[][..]).is_err());
+}
+
 struct Empty;
 impl Host for Empty {}
 

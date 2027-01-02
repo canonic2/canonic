@@ -43,7 +43,7 @@ impl Resolver for Keeper {
     }
 }
 
-fn validate(uid: &str, selected: &str) -> Result<()> {
+pub(super) fn validate(uid: &str, selected: &str) -> Result<()> {
     if uid.len() != 22
         || !uid
             .bytes()

@@ -18,8 +18,14 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+base64.workspace = true
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+ureq.workspace = true
 
 [lints]
 workspace = true

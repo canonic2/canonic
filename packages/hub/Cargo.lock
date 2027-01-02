@@ -849,6 +849,7 @@ dependencies = [
  "canonic-connection-kit-oauth",
  "keyring",
  "rustix",
+ "schemars",
  "security-framework 3.7.0",
  "serde",
  "serde_json",
@@ -953,6 +954,7 @@ name = "canonic-hub-configuration"
 version = "0.1.0"
 dependencies = [
  "canonic-agent-kit",
+ "canonic-connection-kit-providers",
  "jsonschema",
  "proptest",
  "schemars",

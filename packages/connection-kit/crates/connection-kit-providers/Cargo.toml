@@ -10,6 +10,7 @@ description = "Typed secret references and host-controlled provider adapters"
 
 [features]
 default = ["native"]
+schema = ["dep:schemars"]
 aws-api = ["dep:aws-credential-types", "dep:aws-sigv4"]
 keepass-db = ["dep:keepass"]
 keeper-sdk = ["dep:keeper-secrets-manager-core"]
@@ -22,6 +23,7 @@ aws-sigv4 = { workspace = true, optional = true }
 base64.workspace = true
 keepass = { workspace = true, optional = true }
 keeper-secrets-manager-core = { workspace = true, optional = true }
+schemars = {version = "1.2", optional = true}
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
@@ -42,6 +44,9 @@ keyring.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[dev-dependencies]
+keepass = { workspace = true, features = ["save_kdbx4"] }
 
 [lints]
 workspace = true

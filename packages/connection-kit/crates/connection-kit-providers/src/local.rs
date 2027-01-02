@@ -33,6 +33,33 @@ tool!(Bitwarden, "bitwarden", "keychain_session", session_entry: String, item: S
 tool!(LastPass, "lastpass", "cli_login", item: String, field: Field);
 tool!(Dashlane, "dashlane", "cli_login", item: String, field: Field);
 tool!(ProtonPass, "proton-pass", "cli_login", share: String, item: String, field: Field);
+tool!(ProtonOtp, "proton-pass-otp", "cli_login", share: String, item: String, field: String);
+
+impl Resolver for ProtonOtp {
+    fn resolve(&self, host: &dyn Host, deadline: Instant) -> Result<String> {
+        let field = id(&self.field)?;
+        let args = [
+            "item",
+            "totp",
+            "--share-id",
+            id(&self.share)?,
+            "--item-id",
+            id(&self.item)?,
+            "--field",
+            field,
+            "--output",
+            "json",
+        ];
+        let data = cli::json(
+            &self.executable,
+            &args,
+            Some(&home(host, ProtonPass::ID)?),
+            &[],
+            deadline,
+        )?;
+        super::otp(data[field].as_str().unwrap_or_default())
+    }
+}
 tool!(NordPass, "nordpass", "cli_login", item: String, field: Field);
 tool!(KeePass, "keepass", "key_file", database: PathBuf, key_file: PathBuf, entry: String, field: Field);
 tool!(Sops, "sops", "local_keys", file: PathBuf, keys: Vec<String>);

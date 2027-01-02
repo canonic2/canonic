@@ -44,6 +44,74 @@ use crate::program::config::CliProject;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn shared_connection_requires_an_exact_grant_and_defers_reads_until_execution() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let root = home.join("project");
+    fs::create_dir(&root).unwrap();
+    let tool = home.join("op");
+    fs::write(
+        &tool,
+        r#"#!/bin/sh
+set -eu
+[ "$*" = "read --no-newline --account work op://team/service/api" ]
+touch "$HOME/read"
+printf synthetic-bearer
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let file = root.join("testrun.credentials.yml");
+    let link = "connections:\n  billing: {kind: 1password, reference: 'op://team/service/api'}\n";
+    fs::write(&file, link).unwrap();
+    let source = "version: 1\nconnections: [billing]\nsteps:\n  - id: invoice\n    http: GET\n    connection: billing\n";
+    let grant = json!({"endpoint":"https://example.com/invoice","authentication":"bearer","access":{"http":["GET"]},"grant":{
+        "alias":"billing","project":root,"home":home,"provider":{"kind":"1password-cli","executable":tool,"account":"work","reference":"op://team/service/api"}
+    }});
+    let load = |value: &Value| {
+        super::load(
+            &root,
+            source.into(),
+            &Inputs::fixed(&[], &[("TESTRUN_CONNECTION_BILLING", &value.to_string())]),
+        )
+    };
+    for key in ["project", "home", "alias"] {
+        let mut changed = grant.clone();
+        changed["grant"][key] = match key {
+            "home" => json!(root),
+            "project" => json!(home),
+            _ => json!("different"),
+        };
+        assert!(load(&changed).is_err());
+    }
+    let mut mixed = grant.clone();
+    mixed["token"] = json!("inline");
+    assert!(load(&mixed).is_err());
+    fs::write(&file, link.replace("service/api", "service/other")).unwrap();
+    assert!(load(&grant).is_err());
+    fs::write(&file, link).unwrap();
+    let mut loaded = load(&grant).unwrap();
+    assert!(!home.join("read").exists());
+    loaded
+        .grants
+        .resolve(&mut loaded.mask, Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(home.join("read").exists());
+    assert_eq!(
+        loaded.mask.apply("Bearer synthetic-bearer"),
+        "Bearer [SECRET]"
+    );
+    assert!(!format!("{:?}", loaded.mask).contains("synthetic-bearer"));
+}
+
 async fn goal(source: &str, env: &[(&str, &str)]) -> GoalResult {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -764,6 +832,14 @@ async fn guide_examples() {
     let guide = include_str!("../../../../../docs/workflows.md");
     for section in guide.split("\n```yaml\n").skip(1) {
         let (source, _) = section.split_once("\n```").unwrap();
+        if source.starts_with("# testrun.credentials.yml\n") {
+            std::fs::write(root.join("testrun.credentials.yml"), source).unwrap();
+            let links = crate::credential_links::Links::read(&root).unwrap();
+            assert!(links.connections["orders"].is_valid());
+            assert!(links.logins["checkout"].password.is_valid());
+            assert_eq!(links.logins["checkout"].origin, "https://shop.example.com");
+            continue;
+        }
         if source.starts_with("version: 2\n") {
             let setup = if cfg!(windows) {
                 source.replace("path: python3,", "path: python,")

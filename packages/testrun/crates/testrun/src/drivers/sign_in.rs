@@ -16,6 +16,60 @@ use std::{
 
 pub type Session = Browsers<Browser>;
 
+/// Pin a project login to independently approved provider bindings and origin.
+/// The caller chooses the canonical project, account and approved origin from
+/// trusted policy. Keep this broker on the controller. This never reads a vault.
+/// # Errors
+/// Refuses missing, invalid or altered links including changes in optional fields.
+pub fn bind_shared(
+    broker: &mut canonic_connection_kit::credentials::Broker,
+    project: &Path,
+    alias: &str,
+    approved_origin: &str,
+    credential: canonic_connection_kit::credentials::Credential,
+) -> Result<(), Refusal> {
+    use canonic_connection_kit::credentials::Credential;
+    let denied = || Refusal::new("ACCESS_DENIED");
+    let links = crate::credential_links::Links::read(project).ok_or_else(denied)?;
+    let login = links.logins.get(alias).ok_or_else(denied)?;
+    let Credential::Login {
+        username,
+        password,
+        otp,
+    } = &credential
+    else {
+        return Err(denied());
+    };
+    if login.origin != approved_origin
+        || !approved_origin.starts_with("https://")
+        || !login.password.matches(password)
+        || !same_optional(login.username.as_ref(), username.as_ref())
+        || !same_optional(login.otp.as_ref(), otp.as_ref())
+    {
+        return Err(denied());
+    }
+    broker
+        .bind(
+            alias,
+            credential,
+            Use::SignIn {
+                origin: approved_origin.to_owned(),
+            },
+        )
+        .map_err(|_| denied())
+}
+
+fn same_optional(
+    link: Option<&canonic_connection_kit::providers::shared::ProviderSource>,
+    approved: Option<&canonic_connection_kit::providers::Provider>,
+) -> bool {
+    match (link, approved) {
+        (None, None) => true,
+        (Some(link), Some(approved)) => link.matches(approved),
+        _ => false,
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests;
 

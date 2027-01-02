@@ -17,15 +17,7 @@ pub struct Suggestion {
     pub destinations: Vec<Destination>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ProviderSource {
-    Doppler {
-        project: String,
-        config: String,
-        key: String,
-    },
-}
+pub use canonic_connection_kit_providers::shared::ProviderSource;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -252,18 +244,11 @@ fn validate_suggestions(suggestions: &Suggestions) -> Result<(), (String, String
         if !identifier(name) {
             return Err((field, "invalid grant name".into()));
         }
-        let ProviderSource::Doppler {
-            project,
-            config,
-            key,
-        } = &suggestion.provider;
-        for (key, value) in [("project", project), ("config", config), ("key", key)] {
-            if !identifier(value) {
-                return Err((
-                    format!("{field}/provider/{key}"),
-                    "invalid Doppler identifier".into(),
-                ));
-            }
+        if !suggestion.provider.is_valid() {
+            return Err((
+                format!("{field}/provider"),
+                "invalid shared credential reference".into(),
+            ));
         }
         let destinations = &suggestion.destinations;
         if !(1..=512).contains(&destinations.len())
@@ -479,11 +464,32 @@ mod tests {
     #[test]
     fn suggestions_accept_sources_and_destinations_but_reject_authentication_and_local_overrides() {
         let base = "version: 2\nsecret_grants:\n  token:\n    provider: {kind: doppler, project: app, config: dev, key: TOKEN}\n    destinations: [{target: api, variable: TOKEN}]\n";
-        let parse = |base, local| Configuration::parse(base, local, &BTreeMap::new());
+        let parse =
+            |base: &str, local: Option<&str>| Configuration::parse(base, local, &BTreeMap::new());
         assert_eq!(
             parse(base, None).unwrap().recipe.secret_grants["token"].destinations[0].target,
             "api"
         );
+        let with_link = |selector: &str| {
+            base.replace(
+                "kind: doppler, project: app, config: dev, key: TOKEN",
+                selector,
+            )
+        };
+        for link in [
+            "kind: 1password, reference: 'op://team/service/password'",
+            "kind: vault, mount: kv, path: team/service, field: password",
+            "kind: bitwarden, item: item-id, field: password",
+        ] {
+            assert!(parse(&with_link(link), None).is_ok(), "{link}");
+        }
+        for link in [
+            "kind: 1password, reference: 'op://team/service/password', executable: /bin/op",
+            "kind: vault, mount: kv, path: team/../service, field: password",
+            "kind: doppler, project: app, config: dev, key: TOKEN, token: password",
+        ] {
+            assert!(parse(&with_link(link), None).is_err());
+        }
         let auth = base.replace("key: TOKEN", "key: TOKEN, auth: {kind: cli_login}");
         assert!(parse(&auth, None).is_err());
         assert!(parse(base, Some("version: 2\nsecret_grants: {}\n")).is_err());

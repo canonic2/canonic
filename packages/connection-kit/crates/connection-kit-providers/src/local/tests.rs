@@ -34,6 +34,7 @@ case "$*" in
 'show --json --color=never selected') printf '[{"id":"selected","password":"fixture"}]' ;;
 'password id=selected -o json') printf '[{"id":"selected","login":"fixture"}]' ;;
 'item view --share-id team --item-id selected --field password --output human') echo fixture ;;
+'item totp --share-id team --item-id selected --field totp --output json') echo '{"totp":"001234"}' ;;
 'item get selected --field password') echo fixture ;;
 'show --quiet --no-password --key-file /keys/file --show-protected --attributes Password /vault.kdbx Group/Name') echo fixture ;;
 'decrypt --extract ["app"]["key"] /app.yaml') printf fixture ;;
@@ -68,6 +69,10 @@ esac
             "fixture",
         ),
         (
+            json!({"kind":"proton-pass-otp","item":"selected","field":"totp","share":"team"}),
+            "001234",
+        ),
+        (
             json!({"kind":"nordpass","item":"selected","field":"password"}),
             "fixture",
         ),
@@ -91,6 +96,48 @@ esac
             .expect("value");
         assert_eq!(secret.as_str(), expected, "{}", source.name());
     }
+}
+
+#[test]
+fn lastpass_sync_requires_an_authenticated_host_profile() {
+    use crate::directory::{Directory, Status};
+    let root = tempfile::tempdir().expect("fixture");
+    let profile = Profile(root.path().canonicalize().expect("home"));
+    let binary = profile.0.join("lpass");
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+case "$*" in
+'status --quiet') test -f "$HOME/session" ;;
+'ls --sync=now --format=%ai --color=never') cp "$HOME/remote" "$HOME/cache" ;;
+*) exit 2 ;;
+esac
+"#,
+    )
+    .expect("tool");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).expect("mode");
+    let directory = Directory::LastPass {
+        executable: &binary,
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        directory.status(&profile, until).expect("status"),
+        Status::SignedOut
+    );
+    assert!(directory.refresh(&profile, until).is_err());
+    assert!(!profile.0.join("cache").exists());
+    fs::write(profile.0.join("cache"), "old").expect("cached");
+    fs::write(profile.0.join("remote"), "rotated").expect("rotation");
+    fs::write(profile.0.join("session"), "").expect("sign in");
+    assert_eq!(
+        directory.status(&profile, until).expect("status"),
+        Status::Authenticated
+    );
+    directory.refresh(&profile, until).expect("refresh");
+    assert_eq!(
+        fs::read_to_string(profile.0.join("cache")).expect("fresh"),
+        "rotated"
+    );
 }
 
 #[test]

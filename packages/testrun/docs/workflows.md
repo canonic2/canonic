@@ -195,6 +195,62 @@ and replace hyphens with underscores. Testrun masks known secrets in text
 evidence. Keep sensitive values out of screenshots, files and transformed
 output.
 
+## Share a test account by reference
+
+Grant teammates access in the password manager. Commit a
+`testrun.credentials.yml` beside `testrun.yml` with a resource link for the
+workflow's `orders` connection. Choose stable IDs. Everyone can read these names.
+
+```yaml
+# testrun.credentials.yml
+connections:
+  orders: {kind: 1password, reference: 'op://team/orders/api_key'}
+logins:
+  checkout:
+    origin: https://shop.example.com
+    password: {kind: vault, mount: kv, path: tests/checkout, field: password}
+```
+
+On a trusted test host, set `TESTRUN_CONNECTION_ORDERS` to a JSON binding
+with a matching `grant`. Use absolute paths to the checkout, a separate
+vendor profile and the approved executable. The profile must already be
+signed in. Give the test identity only the access this workflow needs.
+
+```json
+{
+  "endpoint": "https://example.com/mcp",
+  "authentication": "bearer",
+  "access": {"mcp": ["list_orders"]},
+  "grant": {
+    "alias": "orders",
+    "project": "/work/orders",
+    "home": "/home/tester",
+    "provider": {
+      "kind": "1password-cli",
+      "executable": "/usr/local/bin/op",
+      "account": "work",
+      "reference": "op://team/orders/api_key"
+    }
+  }
+}
+```
+
+Use exactly one of `token` and `grant` for an authenticated connection.
+For Doppler use a project, config and key in the team file, for example
+`{kind: doppler, project: shop, config: test, key: API_KEY}`. The host binding
+also supplies `auth`. Native token entries use the
+`canonic-testrun-credentials` service. Validation checks the project, alias,
+resource and permitted operations. A run reads the provider into the
+workflow's in-memory account store and masks the value in text evidence.
+
+The optional `logins` map is for a trusted Rust controller. Call
+`drivers::sign_in::bind_shared` with the approved project, alias, HTTPS
+origin and login binding, then delegate to the private sign-in driver.
+The password and optional username and OTP must all match. A workflow
+connection does not sign in a browser. Run private sign-in on a separate
+controller when agents have a shell or access to the desktop. Never give
+an untrusted runner the controller's account, profile or host bindings.
+
 ## Ask an agent
 
 Use an `agent` step when a test needs judgment, such as sorting free text or

@@ -202,7 +202,7 @@ owned containers are cleaned up.
 
 ## Review a project-suggested grant
 
-For development, a project can suggest a Doppler source and list the destinations
+For development, a project can suggest a provider source and list the destinations
 that may receive it. Use the same `grant:NAME` in each target that needs the value.
 
 ```yaml
@@ -223,15 +223,48 @@ secret_grants:
       - {target: worker, variable: OPENAI_API_KEY}
 ```
 
-Run `hub secret approve app-openai --dry-run` in the registered checkout to
-inspect the project, Doppler source and destinations. Saving a suggestion requires
-a trusted approval host. For current setups, define a host-owned grant in
-`~/.hub/process-secrets.yml` and reference that grant without a project suggestion.
+Share the item or config with the team in the provider. Each developer or CI
+identity needs its own access. To select a different manager, replace just
+the `provider` line. For example, these lines identify one 1Password field
+and one Vault KV v2 field respectively.
 
-The preview's `--json` output names the registered `project_id` and the
-`approval_file` for that registration. A different project registered at the
-same path needs its own approval. Moving the same registration preserves its
-approval. Use the approval file path to revoke an existing approval.
+```yaml
+provider: {kind: 1password, reference: 'op://team/service/api_key'}
+```
+
+```yaml
+provider: {kind: vault, mount: kv, path: services/app, field: api_key}
+```
+
+Run `hub secret approve app-openai --dry-run --json` in the registered checkout.
+Review the project, source and every destination. This command previews the
+request. To approve it, a trusted host administrator provisions the exact
+`approval_file` from that output. For the Doppler example, replace the
+placeholder with the preview's `project_id` and use a host credential entry
+to which only the approved user has access.
+
+```json
+{
+  "project_id": "<registration id>",
+  "provider": {
+    "kind": "doppler", "project": "app", "config": "dev", "key": "OPENAI_API_KEY",
+    "auth": {"kind": "keychain", "entry": "app-dev"}
+  },
+  "destinations": [
+    {"target": "api", "variable": "OPENAI_API_KEY"},
+    {"target": "worker", "variable": "OPENAI_API_KEY"}
+  ]
+}
+```
+
+Keep the host directories and file owner-private (0700 and 0600 on Unix).
+For 1Password, the host can pin a Connect endpoint and token entry or an
+approved CLI binary and account. For Vault, the host supplies the endpoint,
+namespace and authentication. Keep all of this outside the repository.
+Run the preview again to confirm `approved`. A source change or expanded
+destination list requires another review. A new registration at the same
+path needs its own approval. Moving the same registration preserves it.
+Remove the approval file to revoke future use.
 
 Use `member` for a Compose destination, `file` and `variable` for a managed file
 entry, or `target: 'shell:PROFILE'` for a named shell. The file's `variable` is the

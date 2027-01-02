@@ -88,7 +88,11 @@ impl Resolver for Vault {
     }
 }
 
-fn vault_url(endpoint: &str, namespace: Option<&str>, segments: &[&str]) -> Result<url::Url> {
+pub(super) fn vault_url(
+    endpoint: &str,
+    namespace: Option<&str>,
+    segments: &[&str],
+) -> Result<url::Url> {
     let mut url = origin(endpoint, "Vault")?;
     if let Some(namespace) = namespace {
         path_segments(namespace)?;

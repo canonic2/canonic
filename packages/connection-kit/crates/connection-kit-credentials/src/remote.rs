@@ -183,10 +183,9 @@ impl Approval {
             Outcome::AwaitingUser => 1,
             Outcome::SignedIn => 2,
         };
-        channel
-            .write_all(&[reply])
-            .and_then(|()| channel.flush())
-            .map_err(|_| Unavailable)?;
+        channel.write_all(&[reply]).map_err(|_| Unavailable)?;
+        channel.conn.send_close_notify();
+        channel.flush().map_err(|_| Unavailable)?;
         Ok(outcome)
     }
 }
@@ -210,12 +209,21 @@ pub fn request(
         .map_err(|_| Unavailable)?;
     let client = ClientConnection::new(Arc::new(config), name).map_err(|_| Unavailable)?;
     let mut channel = StreamOwned::new(client, Transport { socket, deadline });
-    let mut reply = [0];
     channel
         .write_all(REQUEST)
         .and_then(|()| channel.flush())
-        .and_then(|()| channel.read_exact(&mut reply))
         .map_err(|_| Unavailable)?;
+    read_outcome(&mut channel)
+}
+
+// Require a clean TLS shutdown immediately after the outcome. The
+// transport deadline bounds both the reply and this final EOF check.
+fn read_outcome(channel: &mut impl Read) -> Result<Outcome, Unavailable> {
+    let mut reply = [0];
+    channel.read_exact(&mut reply).map_err(|_| Unavailable)?;
+    if channel.read(&mut [0]).map_err(|_| Unavailable)? != 0 {
+        return Err(Unavailable);
+    }
     match reply {
         [0] => Ok(Outcome::Denied),
         [1] => Ok(Outcome::AwaitingUser),
