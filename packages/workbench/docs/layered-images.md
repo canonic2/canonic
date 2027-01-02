@@ -330,7 +330,7 @@ layers below:
 | `opacity` | From 0 to 1 | `1` |
 | `blend` | How colours mix with the layers below | `normal` |
 | `hidden` | `true` keeps the layer in the file without drawing it | `false` |
-| `clip` | A shape, text, image or group that cuts the layer | none |
+| `clip` | A shape, text, image or group that cuts the layer, or [fades it or cuts a hole in it](#fade-a-layer-or-cut-a-hole-in-it) | none |
 
 `blend` takes the CSS blend modes: `normal`, `multiply`, `screen`, `overlay`,
 `darken`, `lighten`, `color-dodge`, `color-burn`, `hard-light`, `soft-light`,
@@ -775,6 +775,57 @@ The photo shows where the clip is opaque and fades where it is partly
 transparent. A clip can be a shape, text, an image with transparency or a
 group, and needs no `id`. Set its `hidden` to `true` to see the whole layer.
 
+### Fade a layer or cut a hole in it
+
+A clip can say how it shapes its layer, with two fields of its own. Both
+need `"version": 2` at the top of the file.
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `mask` | `alpha` shows the layer where the clip is opaque, whatever its colours. `luminance` shows it where the clip is light: all of it under white, none under black, half under mid grey | `alpha` |
+| `inverted` | `true` swaps the two: the layer shows where the clip would hide it | `false` |
+
+A `luminance` clip with a [gradient](#gradients) fades a layer
+out. This photo is whole at the top and gone at the bottom, since a linear
+gradient runs from the top down:
+
+```json
+{
+  "id": "photo",
+  "image": { "file": "road.jpg", "width": 1200, "height": 800 },
+  "clip": {
+    "mask": "luminance",
+    "shape": {
+      "rectangle": { "width": 1200, "height": 800 },
+      "fill": { "linear": { "stops": ["#ffffff", "#000000"] } }
+    }
+  }
+}
+```
+
+Where a `luminance` clip draws nothing, the layer is hidden, as under
+black. A clip that is partly transparent counts as darker by that much.
+
+An `inverted` clip cuts its shape out of the layer. This dims the whole
+artboard except a round spot:
+
+```json
+{
+  "id": "dim",
+  "colour": "#000000",
+  "opacity": 0.6,
+  "clip": {
+    "inverted": true,
+    "x": 600, "y": 400, "anchor": "center",
+    "shape": { "ellipse": { "width": 300, "height": 300 } }
+  }
+}
+```
+
+Only a clip takes `mask` and `inverted`. To change them later, use
+[`set`](#the-operations) on the layer with `clip` among the properties:
+`{"clip": {"inverted": true}}`.
+
 ## Keep several artboards in one file
 
 A campaign is rarely one picture: the same cover goes out square, wide and
@@ -1000,6 +1051,10 @@ Windows. The format gives the extension.
   file, since half of a centred line is outside, a 40 × 40 file when the
   line is `outside`, and a 32 × 32 file when it is `inside`. The layer
   keeps its own clip, opacity and transforms and those of its groups. A
+  clip cuts the file to its own edges too, with two exceptions: under an
+  [`inverted`](#fade-a-layer-or-cut-a-hole-in-it) clip the file keeps the
+  layer's whole box, and under a `luminance` clip it keeps the clip's box,
+  dark parts included, so either can have clear edges. A
   group is written with everything in it.
 - A **hidden** layer with settings is still written. That is how you keep
   the states of an icon in one file and ship each of them.
@@ -1196,7 +1251,9 @@ finds the layers that leave a property out. A default is not filled in:
 
 `--at` goes by the layers' boxes, inside the boxes of the clips over them, a
 clip's outline included. It lists a layer wherever its box is, even at a spot
-the layer leaves clear, such as outside a circle's edge. A group is listed
+the layer leaves clear, such as outside a circle's edge or inside the hole
+an [`inverted`](#fade-a-layer-or-cut-a-hole-in-it) clip cuts, which does
+not narrow its layer's box. A group is listed
 anywhere in the box around the layers it shows, between them too, after
 those layers. Clips are not listed: a clip shapes another layer and shows
 nothing itself.
@@ -1263,7 +1320,9 @@ workbench image compose covers/night-drive.json --layer title --scale 2 --out re
   artboard. A group is drawn with its layers, and a hidden layer is shown.
   The layer keeps its own clip and opacity and those of the groups it is in.
   The picture is the part of the artboard the layer covers, to the edge of
-  its shapes and of any line around them. A layer that
+  its shapes and of any line around them, within its clip. Under an
+  [`inverted`](#fade-a-layer-or-cut-a-hole-in-it) clip that is the layer's
+  whole box. A layer that
   covers nothing there, such as an empty group or a layer that lies wholly
   off the artboard, is refused. In a folder its
   file adds `+` and the layer's id: `review/night-drive+title.png` here, or
@@ -2167,7 +2226,7 @@ number: `"1"`, `1.5` and `null` are errors.
 | Version | What it adds |
 | --- | --- |
 | 1 | One `canvas` with its `layers`: images, colours, text, shapes, groups and clips |
-| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, [`fill`, several strokes](#fills-and-strokes) and a stroke's gradient, `opacity`, `align`, `cap`, `join`, `miter_limit`, `dash` and `dash_offset`, a shape's [`line`](#lines), [`polygon` and `star`](#polygons-and-stars), an ellipse's [`start`, `sweep` and `inner`](#slices-and-rings), a rectangle's [radius for each corner](#round-each-corner), and room for more layers |
+| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, [`fill`, several strokes](#fills-and-strokes) and a stroke's gradient, `opacity`, `align`, `cap`, `join`, `miter_limit`, `dash` and `dash_offset`, a shape's [`line`](#lines), [`polygon` and `star`](#polygons-and-stars), an ellipse's [`start`, `sweep` and `inner`](#slices-and-rings), a rectangle's [radius for each corner](#round-each-corner), a clip's [`mask` and `inverted`](#fade-a-layer-or-cut-a-hole-in-it), and room for more layers |
 
 Write the lowest version that covers what the file uses. A version 2 field
 in a file that says version 1, or says none, is an error that names the field
