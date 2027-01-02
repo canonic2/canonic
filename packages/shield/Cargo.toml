@@ -20,7 +20,7 @@ license-file = "../../LICENSE"
 assert_fs = "1.1"
 base64 = "0.23.1"
 blake3 = "1.8.2"
-canonic-agent-kit = { version = "0.20.0", path = "../agent-kit/crates/agent-kit" }
+canonic-agent-kit = { version = "0.21.0", path = "../agent-kit/crates/agent-kit" }
 canonic-mcp-kit = { version = "0.40.0", path = "../mcp-kit" }
 canonic-registry-kit = { version = "0.11.0", path = "../registry-kit" }
 clap = { version = "4.5", features = ["derive"] }

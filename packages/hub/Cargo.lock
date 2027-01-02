@@ -461,7 +461,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "canonic-agent-kit"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-acp",
  "canonic-agent-kit-claude",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-acp"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "canonic-agent-kit-files",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-claude"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-dispatch",
  "canonic-agent-kit-files",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-codex"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-context",
  "canonic-agent-kit-files",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-context"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-protocol",
  "serde",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-core"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "clap",
  "serde",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-dispatch"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-acp",
  "canonic-agent-kit-codex",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-files"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "nix 0.32.0",
  "serde",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-history"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-claude",
  "canonic-agent-kit-dispatch",
@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-lint"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-core",
  "memchr",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-mcp"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "canonic-agent-kit-files",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-opencode"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "canonic-agent-kit-acp",
@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-opencode-client"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "canonic-agent-kit-dispatch",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-opencode-config"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "canonic-agent-kit-files",
@@ -694,11 +694,11 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-plugins"
-version = "0.20.0"
+version = "0.21.0"
 
 [[package]]
 name = "canonic-agent-kit-protocol"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-core",
  "canonic-agent-kit-terminal",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-registration"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "canonic-agent-kit-core",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-relay"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-acp",
  "canonic-agent-kit-codex",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-skills"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-core",
  "serde",
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-t3"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-acp",
  "canonic-agent-kit-codex",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-terminal"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-files",
  "dirs",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-usage"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "canonic-agent-kit-registration",
  "clap",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-agent-kit-worktree"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "thiserror 2.0.24",
 ]

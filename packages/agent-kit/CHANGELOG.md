@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.21.0
 
-- Added `ClaudeCode::open_isolated` and `IsolatedConversation` for tool-free conversations that receive only the instructions and messages the application supplies. Follow-up questions reuse the same process.
+- **Breaking:** requires MCP Kit 0.40. The `Request`, `Requests`, and `Response` types in `relay` come from MCP Kit, so applications that also depend on it directly must use 0.40.
 - **Breaking:** Added `sessions::Error::Refused` for a request the provider rejected, such as a refused account or unknown model. Busy and overloaded providers still return `Error::Response`. Native turns no longer accept a result that carries an API error status.
+- Added `ClaudeCode::open_isolated` and `IsolatedConversation` for tool-free conversations that receive only the instructions and messages the application supplies. Follow-up questions reuse the same process.
+- Added `acp::Setup::antigravity_eager_mcp` and `acp::Setup::open_for_agent` so Antigravity ACP sessions (`>= 1.5.26`) can eagerly initialize named MCP servers before the first prompt and fall back to advertised transports on older peers.
+- Interactive OpenCode terminal launches now refuse an explicit `--model` argument (`agent_capability`), matching OpenCode 2's interactive command.
+- `mcp::Client::read_skill_file` and OpenCode MCP skill file reads now validate the skill manifest and file URI before requesting approval and invalidate stale snapshots after list-change notifications.
+- Split agent domains into 23 component workspace crates (`canonic-agent-kit-*`) re-exported behind the `canonic-agent-kit` facade, keeping public imports and feature names on `canonic-agent-kit`.
 
 ## 0.20.0
 
