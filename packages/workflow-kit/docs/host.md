@@ -38,8 +38,8 @@ fn check() -> Result<Value, Box<dyn std::error::Error>> {
    For drivers, `DriverArguments::sample` preserves literal fields while
    you supply valid examples for computed ones. An entirely computed object
    has no sample. Check the actual arguments again before acting.
-   Bind declared connections, secrets and fixtures. Resolve file references
-   under an authorized root and retain the checked content.
+   Bind declared connections, secrets, logins and fixtures. Resolve file
+   references under an authorized root and retain the checked content.
 3. Start the run. Use milliseconds from one monotonic clock throughout.
    Poll until `Waiting` or a terminal event. A dispatch includes a unique
    ticket within this run, source line, step ID and attempt. Timed actions
@@ -62,6 +62,12 @@ interpreter, also requires `run`. Fixture declarations require `fixture` and
 a secret binding requires `secrets`. Verify executable identity, file access
 and individual driver operations separately. The YAML file cannot supply
 permission to sign into an account.
+
+`browser: sign_in` requires `sign_in` as well as `browser`. Look up every name
+in `logins()` before the run starts, and stop with a message that says how to
+add a missing one. Take the site, the form and the password from your own
+settings, never from the workflow. Enter the password only on that site, and
+keep it out of arguments, results, errors and evidence.
 
 An approval has no deadline. Park the question while its owner is live.
 Pause the waiting branch's execution budget and keep independent work

@@ -4310,8 +4310,12 @@ A trusted host can use `testrun::drivers::sign_in::open` with a
 `Login`, engine, private directory and timeout. Initialize drivers first
 and keep the Connection Kit broker alive. Supply a host-approved journey,
 URL and principal with a sign-in grant for that exact origin. Use a
-dedicated test account. The host supplies provider resources. No personal
-credential lookup is enabled in suites or agent tools.
+dedicated test account. The host supplies provider resources. Agent tools
+can't look up personal credentials. Workflows can, through a
+[saved login](credentials.md).
+
+Set `withhold` to a callback that receives the password before it is entered,
+so your host can hide it in everything it reports, or to `None`.
 
 The Rust path opens a fresh headless browser. Its single-use callback runs
 after origin, document, sign-in screen and capture checks. It closes the

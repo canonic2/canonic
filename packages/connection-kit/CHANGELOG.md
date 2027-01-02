@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added `canonic-connection-kit-setup` and the optional `setup` feature. `setup::Command` gives a command-line application the `credential add`, `list`, `test` and `remove` commands, and `setup::Saved` supplies the approved logins. See [Let people save logins](https://github.com/canonic2/canonic/blob/main/packages/connection-kit/docs/setup.md).
+- Added `canonic-connection-kit-setup` and the optional `setup` feature. `setup::Command` gives a command-line application the `credential add`, `list`, `test` and `remove` commands, and `setup::Saved` supplies the approved logins. `credential add` signs in once through your application's `setup::Browser` before it saves a login. See [Let people save logins](https://github.com/canonic2/canonic/blob/main/packages/connection-kit/docs/setup.md).
 - Added `providers::search` to find 1Password and Bitwarden logins by site or text without returning a password.
 - Added `store::Entries` and `store::entries` for single named values in the system credential store. Values are limited to `store::ENTRY_BYTES`.
 - macOS store errors call an unnumbered item a stored entry instead of a session header.

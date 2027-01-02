@@ -12,6 +12,13 @@
 - **Breaking:** Hosts receive the new `Capability::Agent`, `Action::Agent` and
   `Target::Agent`, and each `Dispatch` has an `output`. `agent::Exchange` builds the question, decodes the answer and allows one
   correction.
+- Sign in to a website with `browser: sign_in` and a name from the new `logins`
+  list. The workflow holds no address, username or password.
+- **Breaking:** Hosts receive the new `Capability::SignIn` and
+  `drivers::Command::SignIn`. Check every name in `Workflow::logins` before
+  starting a run.
+- Fail a step whose result holds a secret by implementing
+  `runner::Host::exposes_secret`. Later steps never see that result.
 - Run an admitted plan with `canonic-workflow-kit-runner` or enable the
   `runner` feature for `canonic_workflow_kit::runner`. Hosts can share
   deadlines, cancellation, parallel work and optional adapters for agents,

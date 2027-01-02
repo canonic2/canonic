@@ -80,6 +80,7 @@ pub(crate) struct Effect {
 pub(crate) struct Resources<'a> {
     pub(crate) connections: &'a BTreeSet<String>,
     pub(crate) secrets: &'a BTreeSet<String>,
+    pub(crate) logins: &'a BTreeSet<String>,
     pub(crate) agents: &'a BTreeMap<String, Arc<AgentSource>>,
     pub(crate) required: &'a mut BTreeSet<Capability>,
     pub(crate) targets: &'a mut Vec<(usize, Target)>,
@@ -343,6 +344,23 @@ impl Effect {
             || matches!(&kind,Kind::Script(language,_,program) if program!=language.program())
         {
             resources.required.insert(Capability::Run);
+        }
+        // Opening pages doesn't allow using a saved password.
+        if matches!(&kind, Kind::Drive(Driver::Browser, op) if op == "sign_in") {
+            let login = literal(data.get("login").cloned().unwrap_or_default(), "login")?;
+            if !resources.logins.contains(&login) {
+                return Err(format!("undeclared login `{login}`"));
+            }
+            // The host's settings choose the site, never the workflow.
+            let known = |name: &str| matches!(name, "login" | "engine" | "name");
+            let mut fields = data
+                .as_object()
+                .into_iter()
+                .flat_map(|fields| fields.keys());
+            if let Some(other) = fields.find(|name| !known(name)) {
+                return Err(format!("`sign_in` doesn't accept `{other}`"));
+            }
+            resources.required.insert(Capability::SignIn);
         }
         let mut env = BTreeMap::new();
         let mut secrets = BTreeMap::new();

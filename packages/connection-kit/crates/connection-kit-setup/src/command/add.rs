@@ -1,32 +1,41 @@
 //! Guides a person from a name to a login that this computer may use.
 
-use super::{Ask, Parts, Reply, Row, WAIT, read};
+use super::{Ask, Parts, Reply, Row, WAIT, lend, read};
 use crate::{
-    Error, Login, Result, Saved, State,
-    login::{BITWARDEN_SESSION, Source, address},
+    Browser, Error, Login, Result, Saved, SignInPage, State,
+    login::{BITWARDEN_SESSION, Source, address, signed_in},
     manager::{Manager, STORE, Tool},
-    saved::Supply,
+    saved::{Approval, Supply},
 };
 use canonic_connection_kit_providers::{
     self as providers, Host,
     search::{Account, Bitwarden, Item, Match, OnePassword, Query, same_site, saved_host},
 };
 use canonic_tui_kit::picker::Choice;
-use std::{path::Path, sync::Arc, time::Instant};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use url::Url;
 use zeroize::Zeroizing;
 
-/// Settings the person still has to approve.
+/// How long one sign-in may take, including the password manager.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(180);
+
+/// Settings the person still has to approve and that still have to work.
 struct Draft {
     login: Login,
-    supply: Supply,
+    approval: Approval,
     /// What the password manager says about the item, when it can tell.
     item: Option<Item>,
+    page: SignInPage,
 }
 
 struct Setup<'a> {
     ask: &'a mut dyn Ask,
     saved: &'a Saved,
+    browser: &'a dyn Browser,
     tools: &'a [Tool],
     /// A new Bitwarden session key. It is saved only once the person has
     /// accepted the login.
@@ -36,6 +45,7 @@ struct Setup<'a> {
 pub(super) fn run(
     ask: &mut dyn Ask,
     saved: &Saved,
+    browser: &dyn Browser,
     tools: &[Tool],
     name: &str,
     site: Option<&str>,
@@ -49,6 +59,7 @@ pub(super) fn run(
     let mut setup = Setup {
         ask,
         saved,
+        browser,
         tools,
         session: None,
     };
@@ -65,36 +76,104 @@ pub(super) fn run(
                 }
                 return Ok(Reply::Saved(Row::new(name, &login, state)));
             } else {
-                setup.approve(login)?
+                setup.approve(&login)?
             }
         }
     };
-    let parts = match &draft.supply {
-        Supply::Typed { username, .. } => Parts {
-            username: username.is_some(),
-            code: false,
-        },
-        Supply::Program(program) => {
-            let credential = draft.login.credential(name, Some(program))?;
-            read(setup.host(), name, &draft.login, credential)?
-        }
-    };
+    let credential = draft.login.credential(name, draft.approval.program())?;
+    let host = setup.trial_host(&draft.approval);
+    let parts = read(host, name, &draft.login, credential)?;
+    if draft.login.form().username.is_some() && !parts.username {
+        let keeper = draft.login.source.keeper();
+        return Err(Error::Source(format!(
+            "the sign-in page asks for a username, and {keeper} has none for this login"
+        )));
+    }
+    // The password goes to the site only after this answer.
     let warning = draft.warning();
-    let review = draft.review(name, replaces, parts, warning.as_deref());
+    let app = saved.app_name();
+    let review = draft.review(name, replaces, parts, app, warning.as_deref());
     if warning.is_some() {
         let question = format!("Use this login on {} anyway?", draft.login.origin());
         setup.ask.confirm(&review, &question, "Use it anyway")?;
     } else {
-        setup.ask.confirm(&review, "Save this login?", "Save")?;
+        let question = "Sign in now and save this login?";
+        setup.ask.confirm(&review, question, "Sign in and save")?;
     }
+    let draft = setup.sign_in(name, draft)?;
     let session = setup.session.as_deref().map(String::as_str);
-    saved.save(name, &draft.login, draft.supply, session)?;
+    saved.save(name, &draft.login, &draft.approval, session)?;
     Ok(Reply::Saved(Row::new(name, &draft.login, State::Ready)))
 }
 
 impl Setup<'_> {
     fn host(&self) -> Arc<dyn Host> {
-        self.saved.host_with(self.session.clone())
+        self.saved.host_with(self.session.clone(), None)
+    }
+
+    /// Reads a login as if `approval` were saved already.
+    fn trial_host(&self, approval: &Approval) -> Arc<dyn Host> {
+        let approval = Some(approval.clone());
+        self.saved.host_with(self.session.clone(), approval)
+    }
+
+    /// Show the sign-in page to the person and find its form.
+    fn open(&mut self, address: &Url) -> Result<SignInPage> {
+        self.ask.say("Opening the sign-in page…")?;
+        let page = self.browser.open(address.as_str())?;
+        if page.form.is_valid() {
+            Ok(page)
+        } else {
+            let message = "the form on the sign-in page can't be used";
+            Err(Error::SignIn(message.into()))
+        }
+    }
+
+    /// Ask for text that tells the site from its sign-in page, unless `text`
+    /// does.
+    fn signed_in_text(&mut self, page: &SignInPage, text: Option<&str>) -> Result<String> {
+        let mut text = text.map(str::to_owned);
+        loop {
+            let typed = match text.take() {
+                Some(text) => text,
+                None => self
+                    .ask
+                    .text("Text the site shows only after you sign in, such as `Sign out`")?,
+            };
+            match signed_in(&typed) {
+                None => self.ask.say("Type a few words that the site shows.")?,
+                Some(text) if page.shows(text) => self.ask.say(&format!(
+                    "The sign-in page shows `{text}` too. Use text that appears after signing in."
+                ))?,
+                Some(text) => return Ok(text.to_owned()),
+            }
+        }
+    }
+
+    /// Sign in once in the open window, and settle how to recognize that it
+    /// worked.
+    fn sign_in(&mut self, name: &str, mut draft: Draft) -> Result<Draft> {
+        self.ask.say("Signing in…")?;
+        let credential = draft.login.credential(name, draft.approval.program())?;
+        let end = Instant::now() + SIGN_IN_WAIT;
+        let host = self.trial_host(&draft.approval);
+        let window = &mut draft.page.window;
+        let login = &draft.login;
+        let mut recognized = lend(host, name, login, credential, end, |grant| {
+            window.sign_in(login, grant)
+        })?;
+        while !recognized {
+            self.ask.say(&format!(
+                "The site doesn't show `{}`. Look at the browser window. If you are signed in, \
+                 type other text it shows. If you aren't, cancel.",
+                draft.login.signed_in()
+            ))?;
+            let text = self.signed_in_text(&draft.page, None)?;
+            draft.login = draft.login.recognized_by(&text);
+            recognized = draft.page.window.shows(&draft.login)?;
+        }
+        draft.approval = draft.approval.for_settings(&draft.login);
+        Ok(draft)
     }
 
     /// Ask for a new Bitwarden session key if the one a login uses has ended.
@@ -131,29 +210,29 @@ impl Setup<'_> {
         Ok(chosen == "replace")
     }
 
-    /// Prepare saved settings for use on this computer.
-    fn approve(&mut self, login: Login) -> Result<Draft> {
-        let Some(manager) = login.source.manager() else {
-            let username = if let Source::Typed { username: true } = login.source {
-                // The settings say that the site asks for one.
-                let text = self.ask.text("Username")?;
-                if text.is_empty() {
-                    return Err(Error::Source("no username was typed".into()));
-                }
-                Some(Zeroizing::new(text))
-            } else {
-                None
-            };
-            return Ok(Draft {
-                login,
-                supply: self.typed(username)?,
-                item: None,
-            });
+    /// Prepare saved settings for use on this computer. The form is found again,
+    /// because edited settings could name other fields.
+    fn approve(&mut self, login: &Login) -> Result<Draft> {
+        let address = address(login.page())?;
+        let page = self.open(&address)?;
+        let (source, supply, item) = match login.source.manager() {
+            None => self.typed(&page)?,
+            Some(manager) => self.reviewed(manager, &login.source)?,
         };
+        let signed_in = self.signed_in_text(&page, Some(login.signed_in()))?;
+        Draft::new(&address, page, &signed_in, source, supply, item)
+    }
+
+    /// Find the item that saved settings name.
+    fn reviewed(
+        &mut self,
+        manager: Manager,
+        source: &Source,
+    ) -> Result<(Source, Supply, Option<Item>)> {
         let tool = self.tool(manager)?;
         // The manager says which field is which. Edited settings could pass off
         // the password as the username.
-        let (source, item) = match &login.source {
+        let (source, item) = match source {
             Source::OnePassword {
                 account,
                 vault,
@@ -170,11 +249,7 @@ impl Setup<'_> {
             }
             source => (source.clone(), None),
         };
-        Ok(Draft {
-            login: Login::new(login.page(), source)?,
-            supply: Supply::Program(tool.program),
-            item,
-        })
+        Ok((source, Supply::Program(tool.program), item))
     }
 
     fn one_password_item(
@@ -210,10 +285,11 @@ impl Setup<'_> {
     }
 
     fn create(&mut self, site: Option<&str>) -> Result<Draft> {
-        let page = match site {
+        let address = match site {
             Some(site) => address(site)?,
             None => address(&self.ask.text("Address of the sign-in page")?)?,
         };
+        let page = self.open(&address)?;
         let choices = self
             .tools
             .iter()
@@ -230,35 +306,36 @@ impl Setup<'_> {
             "Password managers found on this computer are listed.",
             choices,
         )?;
-        let Some(tool) = at(self.tools, &chosen).cloned() else {
-            let text = self
-                .ask
-                .text("Username, or nothing if the site asks only for a password")?;
-            let username = Some(Zeroizing::new(text)).filter(|text| !text.is_empty());
-            let source = Source::Typed {
-                username: username.is_some(),
-            };
-            return Ok(Draft {
-                login: Login::new(page.as_str(), source)?,
-                supply: self.typed(username)?,
-                item: None,
-            });
+        let (source, supply, item) = match at(self.tools, &chosen).cloned() {
+            None => self.typed(&page)?,
+            Some(tool) => {
+                let (source, item) = self.source(&tool, &address)?;
+                (source, Supply::Program(tool.program), item)
+            }
         };
-        let (source, item) = self.source(&tool, &page)?;
-        Ok(Draft {
-            login: Login::new(page.as_str(), source)?,
-            supply: Supply::Program(tool.program),
-            item,
-        })
+        let signed_in = self.signed_in_text(&page, None)?;
+        Draft::new(&address, page, &signed_in, source, supply, item)
     }
 
-    /// Ask for the password that goes with `username`.
-    fn typed(&mut self, username: Option<Zeroizing<String>>) -> Result<Supply> {
+    /// Ask for what the form on `page` needs.
+    fn typed(&mut self, page: &SignInPage) -> Result<(Source, Supply, Option<Item>)> {
+        let username = if page.form.username.is_some() {
+            let text = Zeroizing::new(self.ask.text("Username")?);
+            if text.is_empty() {
+                return Err(Error::Source("no username was typed".into()));
+            }
+            Some(text)
+        } else {
+            None
+        };
         let password = self.ask.secret("Password")?;
         if password.is_empty() {
             return Err(Error::Source("no password was typed".into()));
         }
-        Ok(Supply::Typed { username, password })
+        let source = Source::Typed {
+            username: username.is_some(),
+        };
+        Ok((source, Supply::Typed { username, password }, None))
     }
 
     /// Pick an item in a password manager.
@@ -409,8 +486,33 @@ impl Setup<'_> {
 }
 
 impl Draft {
-    /// What the person approves: where the login is used and who supplies it.
-    fn review(&self, name: &str, replaces: bool, parts: Parts, warning: Option<&str>) -> String {
+    fn new(
+        address: &Url,
+        page: SignInPage,
+        signed_in: &str,
+        source: Source,
+        supply: Supply,
+        item: Option<Item>,
+    ) -> Result<Self> {
+        let login = Login::new(address, page.form.clone(), signed_in, source);
+        Ok(Self {
+            approval: Approval::new(&login, supply)?,
+            login,
+            item,
+            page,
+        })
+    }
+
+    /// What the person approves: where the login is used, who supplies it and
+    /// what may use it.
+    fn review(
+        &self,
+        name: &str,
+        replaces: bool,
+        parts: Parts,
+        app: &str,
+        warning: Option<&str>,
+    ) -> String {
         let action = if replaces { "Replace" } else { "Save" };
         let source = &self.login.source;
         let from = match (&self.item, source.item()) {
@@ -424,10 +526,17 @@ impl Draft {
             format!("Sign-in page: {}", self.login.page()),
             format!("Password from: {from}"),
         ];
-        if let Supply::Program(program) = &self.supply {
+        if let Some(program) = self.approval.program() {
             lines.push(format!("Read with: {}", one_line(program)));
         }
         lines.push(format!("Found: {}", parts.describe()));
+        lines.push(format!(
+            "Signed in when the site shows: {}",
+            one_line(self.login.signed_in())
+        ));
+        lines.push(format!(
+            "Used by: any workflow you run with {app}, including one an agent wrote"
+        ));
         lines.extend(warning.map(str::to_owned));
         lines.join("\n")
     }
@@ -435,9 +544,8 @@ impl Draft {
     /// Says so when the password manager saved this item for another site, or
     /// can't say which site it is for.
     fn warning(&self) -> Option<String> {
-        if let Supply::Typed { .. } = self.supply {
-            return None;
-        }
+        // Typed values have no tool.
+        self.approval.program()?;
         let keeper = self.login.source.keeper();
         let Some(item) = &self.item else {
             return Some(format!(

@@ -1247,6 +1247,7 @@ dependencies = [
  "canonic-driver-kit-native",
  "canonic-driver-kit-program",
  "canonic-mcp-kit",
+ "canonic-storage-kit",
  "canonic-supervisor-kit",
  "canonic-testrun-diagnostics",
  "canonic-tui-kit",

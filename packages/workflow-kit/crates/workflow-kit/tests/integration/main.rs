@@ -104,6 +104,13 @@ fn preflight_rejects_invalid_documents_before_dispatch() {
         "version: 1\nagents: {a: {model: ''}}\nsteps: [{id: x, set: 1}]",
         "version: 1\nsteps: [{id: x, set: 1, returns: integer, output: {type: integer}}]",
         "version: 1\nsteps: [{id: x, set: 1, output: {pattern: a}}]",
+        "version: 1\nlogins: [bank, bank]\nsteps: [{id: x, set: 1}]",
+        "version: 1\nsteps: [{id: x, browser: sign_in, with: {login: bank}}]",
+        "version: 1\nlogins: [bank]\nsteps: [{id: x, browser: sign_in}]",
+        "version: 1\nlogins: [bank]\ninputs: {to: {type: string}}\nsteps: [{id: x, browser: sign_in, with: {login: '${{ inputs.to }}'}}]",
+        "version: 1\nlogins: [bank]\ninputs: {to: {type: object}}\nsteps: [{id: x, browser: sign_in, with: '${{ inputs.to }}'}]",
+        "version: 1\nlogins: [bank]\npermissions: [browser]\nsteps: [{id: x, browser: sign_in, with: {login: bank}}]",
+        "version: 1\nlogins: [bank]\nsteps: [{id: x, browser: sign_in, with: {login: bank, url: 'https://example.com'}}]",
     ] {
         assert!(Workflow::parse(body).is_err(), "accepted {body}");
     }
@@ -373,6 +380,32 @@ outputs: [ '${{ steps.inner.result }}', '${{ steps.outer.result }}' ]
     .unwrap();
     let mut run = doc.start(Map::new(), &BTreeSet::new()).unwrap();
     assert!(matches!(run.poll(0),Ok(Event::Complete(v)) if v==json!([[true,false],true])));
+}
+
+#[test]
+fn a_sign_in_names_a_login_and_needs_its_own_grant() {
+    let plan = Workflow::parse(
+        "version: 1\nlogins: [bank]\npermissions: [browser, sign_in]\nsteps: [{id: x, browser: sign_in, with: {login: bank}}]",
+    )
+    .unwrap();
+    assert_eq!(plan.logins(), &["bank".to_owned()].into());
+    assert!(
+        plan.start(Map::new(), &[Capability::Browser].into())
+            .is_err()
+    );
+    let mut run = plan.start(Map::new(), plan.required()).unwrap();
+    let Action::Drive {
+        operation,
+        arguments,
+        ..
+    } = request(&mut run, 0).action
+    else {
+        panic!("expected a browser request");
+    };
+    assert_eq!(
+        (operation.as_str(), arguments),
+        ("sign_in", json!({"login":"bank"}))
+    );
 }
 
 #[test]

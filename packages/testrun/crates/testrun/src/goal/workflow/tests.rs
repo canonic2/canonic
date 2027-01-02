@@ -278,22 +278,60 @@ async fn step_environment_is_scoped_and_redacted_from_evidence() {
 secrets: [test_key]
 steps:
   - id: first
+    run: [/bin/sh, -c, 'printf %s "${#ACCOUNT}"']
+    secret_env: {ACCOUNT: test_key}
+  - id: second
+    run: [/bin/sh, -c, 'test -z "$ACCOUNT"']
+  - id: length
+    assert: steps.first.result.stdout == '17'
+  - id: leak
     run: [/bin/sh, -c, 'printf %s "$ACCOUNT"']
     secret_env: {ACCOUNT: test_key}
   - id: show
-    review: ${{ steps.first.result.stdout }}
-  - id: second
-    run: [/bin/sh, -c, 'test -z "$ACCOUNT"']
-  - id: fail
-    assert: false
+    review: ${{ steps.leak.result.stdout }}
 "#,
         &[("TESTRUN_SECRET_TEST_KEY", "acme-secret-value")],
     )
     .await;
     assert_eq!(result.status, Status::Failed);
-    assert_eq!(result.failure.as_ref().unwrap().line, 11);
-    assert_eq!(result.reviews[0].text, "[SECRET]");
+    let failure = result.failure.as_ref().unwrap();
+    assert_eq!(failure.line, 11, "{failure:#?}");
+    assert!(
+        failure.message.contains("contains a secret"),
+        "{failure:#?}"
+    );
+    assert!(result.reviews.is_empty());
     assert!(!json!(result).to_string().contains("acme-secret-value"));
+}
+
+#[test]
+fn a_login_that_is_not_ready_stops_the_workflow_before_its_first_step() {
+    use canonic_connection_kit::{setup, store::Memory};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let store = crate::logins::Store::new(move || {
+        let app = setup::App {
+            name: "testrun",
+            service: "testrun-test",
+        };
+        let storage = canonic_storage_kit::Storage::under(&root);
+        Ok(setup::Saved::new(app, storage, Arc::new(Memory::default())))
+    });
+    let inputs = Inputs::fixed(&[], &[]).with_logins(store);
+    let source = r"version: 1
+logins: [bank]
+steps:
+  - id: earlier
+    run: [should-never-run]
+  - id: login
+    browser: sign_in
+    with: {login: bank}
+";
+    let failure = super::load(dir.path(), source.to_owned(), &inputs).unwrap_err();
+    assert!(
+        failure.message.contains("`testrun credential add bank`"),
+        "{failure:?}"
+    );
 }
 
 #[cfg(unix)]

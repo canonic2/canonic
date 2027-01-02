@@ -12,6 +12,8 @@ use url::Url;
 
 const VERSION: u32 = 1;
 const MAX_PAGE: usize = 2048;
+const MAX_SELECTOR: usize = 1000;
+const MAX_SIGNED_IN: usize = 100;
 /// The credential store entry with the Bitwarden session key, which every
 /// Bitwarden login of an application shares.
 pub(crate) const BITWARDEN_SESSION: &str = "bitwarden.session";
@@ -22,7 +24,43 @@ pub(crate) const BITWARDEN_SESSION: &str = "bitwarden.session";
 pub struct Login {
     version: u32,
     page: String,
+    form: Form,
+    signed_in: String,
     pub(crate) source: Source,
+}
+
+/// CSS selectors for the sign-in form, each matching one element.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Form {
+    /// Missing when the site asks only for a password.
+    pub username: Option<String>,
+    pub password: String,
+    /// The button that sends the form.
+    pub submit: String,
+}
+
+impl Form {
+    pub(crate) fn is_valid(&self) -> bool {
+        [
+            self.username.as_ref(),
+            Some(&self.password),
+            Some(&self.submit),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|selector| is_plain(selector, MAX_SELECTOR))
+    }
+}
+
+/// Whether `text` is one line of at most `limit` bytes.
+fn is_plain(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= limit && !text.contains(char::is_control)
+}
+
+/// Read the text that shows only after signing in.
+pub(crate) fn signed_in(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|text| is_plain(text, MAX_SIGNED_IN))
 }
 
 /// Where the username, password and one-time code come from. Items are named
@@ -66,18 +104,41 @@ pub(crate) enum Source {
 }
 
 impl Login {
-    pub(crate) fn new(page: &str, source: Source) -> Result<Self> {
-        Ok(Self {
+    /// Settings for a form found on `page`. [`signed_in`] has read its text.
+    pub(crate) fn new(page: &Url, form: Form, signed_in: &str, source: Source) -> Self {
+        Self {
             version: VERSION,
-            page: address(page)?.into(),
+            page: page.as_str().to_owned(),
+            form,
+            signed_in: signed_in.to_owned(),
             source,
-        })
+        }
+    }
+
+    /// The same login, recognized by other text after signing in.
+    pub(crate) fn recognized_by(self, signed_in: &str) -> Self {
+        Self {
+            signed_in: signed_in.to_owned(),
+            ..self
+        }
     }
 
     /// The address of the sign-in page.
     #[must_use]
     pub fn page(&self) -> &str {
         &self.page
+    }
+
+    /// Where to enter the username and password on [`Self::page`].
+    #[must_use]
+    pub fn form(&self) -> &Form {
+        &self.form
+    }
+
+    /// Text the site shows only after signing in, in any letter case.
+    #[must_use]
+    pub fn signed_in(&self) -> &str {
+        &self.signed_in
     }
 
     /// The only origin this login may be used on, such as `https://example.com`.
@@ -95,6 +156,8 @@ impl Login {
             .filter(|login| {
                 login.version == VERSION
                     && address(&login.page).is_ok_and(|page| page.as_str() == login.page)
+                    && login.form.is_valid()
+                    && signed_in(&login.signed_in) == Some(login.signed_in.as_str())
             })
             .ok_or_else(|| Error::Unreadable(name.to_owned()))
     }
@@ -267,12 +330,24 @@ mod tests {
         }
     }
 
+    fn login(source: Source) -> Login {
+        let form = Form {
+            username: Some("#user".into()),
+            password: "#password".into(),
+            submit: "button".into(),
+        };
+        Login::new(&address("bank.example").unwrap(), form, "Sign out", source)
+    }
+
     #[test]
     fn settings_from_another_version_or_with_an_unsafe_page_are_refused() {
-        let login = Login::new("bank.example", Source::Typed { username: true }).unwrap();
+        let login = login(Source::Typed { username: true });
         let text = String::from_utf8(login.encode()).unwrap();
         assert_eq!(Login::decode("bank", text.as_bytes()).unwrap(), login);
         for (from, to) in [
+            ("\"#password\"", "\"\""),
+            ("\"#user\"", "\"a\\nb\""),
+            ("\"Sign out\"", "\" \""),
             ("\"version\": 1", "\"version\": 2"),
             ("https://", "http://"),
             ("\"typed\"", "\"other\""),
@@ -309,7 +384,7 @@ mod tests {
             },
             Source::NordPass { item: id() },
         ] {
-            let login = Login::new("bank.example", source).unwrap();
+            let login = login(source);
             let decoded = Login::decode("bank", &login.encode()).unwrap();
             assert!(decoded.credential("bank", Some("/usr/bin/tool")).is_ok());
         }

@@ -74,6 +74,12 @@ pub trait Host {
     /// Return the host error if the job cannot be settled safely.
     fn finish(&mut self, line: usize, job: Self::Job) -> Result<Completion, Self::Error>;
 
+    /// Whether a step's result contains a secret used in this run. The runner
+    /// then fails the step, so no later step, agent or output receives it.
+    fn exposes_secret(&self, _result: &Value) -> bool {
+        false
+    }
+
     /// Retain cleanup evidence without replacing the primary failure.
     fn cancelled(&mut self, line: usize, job: Self::Job) {
         let _ = self.finish(line, job);
@@ -200,7 +206,9 @@ impl<T: Send + 'static> Runner<T> {
                         continue;
                     };
                     match work.map_err(Error::Host)? {
-                        Work::Complete(receipt) => complete(&mut run, ticket, start, receipt)?,
+                        Work::Complete(receipt) => {
+                            complete(&mut run, host, ticket, start, receipt)?;
+                        }
                         Work::Stop => return Ok(Outcome::Stopped),
                         Work::Pending(job) => {
                             if !approval {
@@ -264,15 +272,23 @@ fn finish<H: Host>(
     done: Finished<H::Job>,
 ) -> Result<(), Error<H::Error>> {
     let receipt = host.finish(done.line, done.job).map_err(Error::Host)?;
-    complete(run, done.ticket, start, receipt)
+    complete(run, host, done.ticket, start, receipt)
 }
 
-fn complete<E>(
+fn complete<H: Host>(
     run: &mut Run<'_>,
+    host: &H,
     ticket: u64,
     start: Instant,
-    receipt: Completion,
-) -> Result<(), Error<E>> {
+    mut receipt: Completion,
+) -> Result<(), Error<H::Error>> {
+    if matches!(&receipt, Completion::Success(result) if host.exposes_secret(result)) {
+        receipt = Completion::Failure(
+            FailureKind::Failed,
+            "The result contains a secret used in this run. Return only what later steps need."
+                .into(),
+        );
+    }
     let result = run.complete(ticket, elapsed(start), receipt);
     if let Some(failure) = run.failure() {
         return Err(step_error(failure.clone(), None));

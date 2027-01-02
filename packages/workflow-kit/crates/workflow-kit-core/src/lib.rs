@@ -23,6 +23,8 @@ pub enum Capability {
     Fixture,
     Secrets,
     Agent,
+    /// Sign in to a website with a login the host keeps.
+    SignIn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

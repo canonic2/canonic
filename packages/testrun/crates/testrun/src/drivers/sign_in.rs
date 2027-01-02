@@ -4,17 +4,22 @@ use super::{Backend, Browser, RuntimeOptions};
 use crate::browser::{
     authentication::{Journey, TrustedLogin, Values, validate_name, validate_status},
     contract::{Engine, Reference, Request},
-    page::Navigation,
+    page::{Condition, Navigation},
     reply::{Refusal, Reply},
 };
-use crate::goal::run::browser_session::Browsers;
+use crate::goal::run::browser_session::{Browsers, left};
 use canonic_connection_kit::credentials::{Delivery, Grant, Use};
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
 
+/// How long a loaded page may take to show its sign-in form.
+pub(crate) const FORM_WAIT: Duration = Duration::from_secs(20);
+
 pub type Session = Browsers<Browser>;
+/// Receives a secret once, to keep it out of everything a host reports.
+pub type Withhold = Box<dyn FnOnce(&str) + Send>;
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -26,6 +31,9 @@ pub struct Login {
     pub expected_identity: Option<String>,
     pub grant: Grant,
     pub principal: String,
+    /// Receives the password before it is entered, so a host can hide it in
+    /// everything it reports.
+    pub withhold: Option<Withhold>,
 }
 
 impl Login {
@@ -64,6 +72,7 @@ impl Login {
             principal,
             grant,
             expected_identity,
+            withhold,
             ..
         } = self;
         let account = grant.alias().to_owned();
@@ -83,7 +92,12 @@ impl Login {
                             username,
                             password,
                             otp,
-                        } => Values::login(username, password, otp),
+                        } => {
+                            if let Some(withhold) = withhold {
+                                withhold(password);
+                            }
+                            Values::login(username, password, otp)
+                        }
                         _ => None,
                     })
                     .ok()
@@ -122,14 +136,9 @@ async fn open_with<B: Backend<Platform = RuntimeOptions, Output = serde_json::Va
     directory: &Path,
     timeout: Duration,
 ) -> Result<Browsers<B>, Refusal> {
-    login.validate()?;
-    let start = Instant::now();
+    let end = Instant::now() + timeout;
     let mut session = Browsers::new(backend);
-    let result = match session.open("login", engine, directory, timeout).await {
-        Ok(()) => bootstrap(&mut session, login, timeout.saturating_sub(start.elapsed())).await,
-        Err(_) => Err(Refusal::uncertain("BROWSER_START_FAILED")),
-    };
-    if let Err(failure) = result {
+    if let Err(failure) = enter(&mut session, "app", login, engine, directory, end).await {
         if session.close().await.is_err() {
             return Err(Refusal::uncertain("BROWSER_CLEANUP_FAILED"));
         }
@@ -138,49 +147,117 @@ async fn open_with<B: Backend<Platform = RuntimeOptions, Output = serde_json::Va
     Ok(session)
 }
 
-async fn bootstrap<B: Backend<Platform = RuntimeOptions, Output = serde_json::Value>>(
+/// Forgets the login page unless the sign-in finished. A host drops a sign-in
+/// at its deadline, and then no later code here runs.
+struct Private<'a, B: Backend> {
+    session: &'a mut Browsers<B>,
+    name: &'a str,
+    finished: bool,
+}
+
+impl<B: Backend> Drop for Private<'_, B> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.session.forget(self.name);
+        }
+    }
+}
+
+/// Start a browser in `session`, sign in and leave `name` on a blank page of
+/// the signed-in context. When this fails or is dropped, `name` is not open, so
+/// nothing can reach the login page.
+pub(crate) async fn enter<B: Backend<Platform = RuntimeOptions, Output = serde_json::Value>>(
     session: &mut Browsers<B>,
+    name: &str,
     login: Login,
-    timeout: Duration,
+    engine: B::Engine,
+    directory: &Path,
+    end: Instant,
 ) -> Result<(), Refusal> {
-    let end = Instant::now() + timeout;
-    let left = || end.saturating_duration_since(Instant::now());
+    login.validate()?;
+    session
+        .open(name, engine, directory, left(end))
+        .await
+        .map_err(|_| Refusal::uncertain("BROWSER_START_FAILED"))?;
+    let authority = login.grant.clone();
+    let principal = login.principal.clone();
+    let purpose = login.purpose();
+    let mut private = Private {
+        session,
+        name,
+        finished: false,
+    };
+    let result = async {
+        authenticate(private.session, login, end).await?;
+        handoff(private.session, end)
+            .await
+            .map_err(|failure| Refusal::uncertain(failure.code))?;
+        authority
+            .check(&principal, &purpose)
+            .map_err(|_| Refusal::uncertain("ACCESS_DENIED"))
+    }
+    .await;
+    if result.is_err() {
+        // The name is forgotten even when the browser can't confirm that it
+        // closed. Closing the session then settles it.
+        let _ = private.session.close_page(name).await;
+    }
+    private.finished = result.is_ok();
+    result
+}
+
+/// Load the sign-in page in the current page and sign in there.
+pub(crate) async fn authenticate<
+    B: Backend<Platform = RuntimeOptions, Output = serde_json::Value>,
+>(
+    session: &Browsers<B>,
+    login: Login,
+    end: Instant,
+) -> Result<(), Refusal> {
     let page = session.page()?;
-    let connection = page.connection_id;
     session
         .navigate(
             Navigation::Goto {
                 url: login.url.clone(),
                 wait_until: crate::browser::page::Load::Load,
             },
-            left(),
+            left(end),
         )
         .await?;
-    let authority = login.grant.clone();
-    let principal = login.principal.clone();
-    let purpose = login.purpose();
-    let signed = session
-        .request(connection, login.request(page), left())
-        .await?;
-    if !matches!(signed, Reply::Native(ref result) if result["action"] == "signed_in") {
-        return Err(Refusal::uncertain("SIGN_IN_OUTCOME_UNKNOWN"));
-    }
-    handoff(session, connection, left)
+    // A script can add the form after the page has loaded.
+    session
+        .request(
+            page.connection_id,
+            Request::PageWait {
+                page,
+                frame: None,
+                locator: Some(login.journey.signed_out.clone()),
+                condition: Condition::Visible {},
+            },
+            left(end).min(FORM_WAIT),
+        )
         .await
-        .map_err(|failure| Refusal::uncertain(failure.code))?;
-    authority
-        .check(&principal, &purpose)
-        .map_err(|_| Refusal::uncertain("ACCESS_DENIED"))
+        .map_err(|_| Refusal::new("NOT_ON_SIGN_IN"))?;
+    let signed = session
+        .request(page.connection_id, login.request(page), left(end))
+        .await?;
+    if matches!(signed, Reply::Native(result) if result["action"] == "signed_in") {
+        Ok(())
+    } else {
+        Err(Refusal::uncertain("SIGN_IN_OUTCOME_UNKNOWN"))
+    }
 }
 
+/// Close the login page and give its name to a new page.
 async fn handoff<B: Backend<Platform = RuntimeOptions, Output = serde_json::Value>>(
     session: &mut Browsers<B>,
-    connection: uuid::Uuid,
-    left: impl Fn() -> Duration,
+    end: Instant,
 ) -> Result<(), Refusal> {
     let refused = || Refusal::uncertain("PRIVATE_PAGE_NOT_CLOSED");
+    let private = session.page()?;
+    let connection = private.connection_id;
     let Reply::Native(contexts) = session
-        .request(connection, Request::ContextList {}, left())
+        .request(connection, Request::ContextList {}, left(end))
         .await?
     else {
         return Err(refused());
@@ -196,19 +273,23 @@ async fn handoff<B: Backend<Platform = RuntimeOptions, Output = serde_json::Valu
                 context,
                 select: true,
             },
-            left(),
+            left(end),
         )
         .await?
     else {
         return Err(refused());
     };
     let clean = serde_json::from_value(created["page"].clone()).map_err(|_| refused())?;
-    session.attach("app", clean).map_err(|_| refused())?;
-    session.close_page("login").await.map_err(|_| refused())?;
+    session
+        .request(connection, Request::PageClose { page: private }, left(end))
+        .await
+        .map_err(|_| refused())?;
     let remaining = session
-        .request(connection, Request::PageList {}, left())
+        .request(connection, Request::PageList {}, left(end))
         .await?;
-    if !matches!(remaining, Reply::Pages(pages) if pages == [clean]) || !session.select("app") {
+    if !matches!(remaining, Reply::Pages(pages) if pages == [clean])
+        || !session.replace(private, clean)
+    {
         return Err(refused());
     }
     Ok(())

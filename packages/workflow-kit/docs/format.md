@@ -39,7 +39,7 @@ outputs:
 | `tags` | Strings a host can use for selection |
 | `inputs` | Named objects with `type` and optional `default` and `description` |
 | `permissions` | Optional upper bound on the capabilities the plan may use. The host still grants them |
-| `connections`, `secrets` | Lists of distinct names supplied by the host. Keep the actual credentials out of YAML |
+| `connections`, `secrets`, `logins` | Lists of distinct names supplied by the host. Keep the actual credentials out of YAML |
 | `agents` | Named [agent definitions](#agents) that steps can share |
 | `use` | List of fixture names the host prepares before running steps |
 | `triggers` | List of objects with one string field each, `schedule`, `event` or `webhook`. The host decides whether and how to register them |
@@ -153,6 +153,35 @@ timeout, cancellation or invalid result stops the run.
 `on_error: continue` records a known failure as `ok: false`, `result: null`
 and a host-supplied error message. It never bypasses an approval, a review
 or a snapshot mismatch. The default is `fail`.
+
+## Website logins
+
+List the logins a workflow needs under `logins`, then sign in with one by name:
+
+```yaml
+version: 1
+permissions: [browser, sign_in]
+logins: [bank]
+steps:
+  - id: login
+    browser: sign_in
+    with: {login: bank}
+  - id: statements
+    browser: goto
+    with: {url: 'https://bank.example.com/statements'}
+```
+
+The host knows which site and which password `bank` stands for. The workflow
+can't choose the address, so it can't send the password anywhere else. `login`
+is literal and must appear in `logins`. Add `engine` or `name` as you would for
+`browser: open`. The step's result is `null`.
+
+`sign_in` needs its own permission. A workflow with a `permissions` list must
+include both `browser` and `sign_in`.
+
+A host can also refuse a result that contains a secret it used in the run, such
+as a script that prints its token. That step fails with `The result contains a
+secret used in this run`. Return only what later steps need.
 
 ## Agents
 

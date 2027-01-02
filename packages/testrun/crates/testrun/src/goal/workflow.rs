@@ -9,6 +9,7 @@ mod tests;
 use agents::Agents;
 
 use super::arguments::{Inputs, Mask, Secrets};
+use crate::logins::Logins;
 use canonic_connection_kit::{
     Access, Account, Authentication, Connections, Operation,
     store::{Memory, Secret},
@@ -29,6 +30,8 @@ pub(super) struct Prepared {
     pub(super) connections: Arc<Connections>,
     /// Bound only for a workflow that asks an agent.
     pub(super) agents: Option<Agents>,
+    /// Bound only for a workflow that names a login.
+    pub(super) logins: Option<Logins>,
 }
 
 impl std::fmt::Debug for Prepared {
@@ -47,11 +50,11 @@ impl Prepared {
         // Keep the host's supported set explicit. Future effects must opt in.
         use Capability::{
             Agent, Approve, Browser, Device, File, Fixture, Http, Mcp, Node, Python, Review, Run,
-            Secrets, Shell, Snapshot, Terminal,
+            Secrets, Shell, SignIn, Snapshot, Terminal,
         };
         let grants = BTreeSet::from([
             Run, Node, Python, Shell, Mcp, Http, Browser, Device, Terminal, Approve, Review,
-            Snapshot, File, Fixture, Secrets, Agent,
+            Snapshot, File, Fixture, Secrets, Agent, SignIn,
         ]);
         self.plan.start(self.arguments.clone(), &grants)
     }
@@ -218,6 +221,10 @@ pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Prepa
         .then(|| Agents::bind(inputs))
         .transpose()
         .map_err(declaration)?;
+    let logins = (!plan.logins().is_empty())
+        .then(|| Logins::bind(plan.logins(), &inputs.logins))
+        .transpose()
+        .map_err(declaration)?;
     let mut workflow = Prepared {
         plan,
         arguments,
@@ -226,6 +233,7 @@ pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Prepa
         secrets,
         connections: Arc::new(connections),
         agents,
+        logins,
         scripts: BTreeMap::new(),
     };
     workflow.check(root)?;

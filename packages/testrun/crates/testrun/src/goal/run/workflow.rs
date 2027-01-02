@@ -47,6 +47,10 @@ impl Host for Suite<'_, '_> {
         )
     }
 
+    fn exposes_secret(&self, result: &Value) -> bool {
+        self.runner.goal.mask.exposes(result)
+    }
+
     async fn dispatch(
         &mut self,
         mut request: Dispatch,

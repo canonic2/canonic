@@ -86,16 +86,15 @@ impl Pages for Page {
     }
 }
 
-#[tokio::test]
-async fn approved_login_stays_in_the_private_browser_worker() {
-    let dir = tempfile::tempdir().unwrap();
-    let op = dir.path().join("op");
+/// A login from a made-up password manager in `dir`. Keep the broker alive.
+fn login(dir: &Path) -> (Broker, Login) {
+    let op = dir.join("op");
     fs::write(&op, "#!/bin/sh\nprintf synthetic-private\n").unwrap();
     fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).unwrap();
     let credential: Credential = serde_json::from_value(json!({"type":"login","password":{
         "kind":"1password-cli","account":"acme","reference":"op://vault/user/password","executable":op
     }})).unwrap();
-    let mut broker = Broker::new(Arc::new(Profile(dir.path().to_owned())));
+    let mut broker = Broker::new(Arc::new(Profile(dir.to_owned())));
     broker
         .bind(
             "staff",
@@ -111,16 +110,68 @@ async fn approved_login_stays_in_the_private_browser_worker() {
     let journey = serde_json::from_value(json!({"origin":SITE,
         "password":{"kind":"css","selector":"#password"},"submit":{"kind":"css","selector":"#submit"},
         "signedIn":{"kind":"css","selector":"#success"},"signedOut":{"kind":"css","selector":"#login"}})).unwrap();
-    let mut login = Login {
-        url: "https://other.example.com".into(),
+    let login = Login {
+        url: format!("{SITE}/login"),
         journey,
         expected_identity: None,
         grant,
         principal: "qa".into(),
+        withhold: None,
     };
-    assert!(login.validate().is_err());
-    login.url = format!("{SITE}/login");
+    (broker, login)
+}
+
+fn again(login: &Login, withhold: Option<Withhold>) -> Login {
+    Login {
+        url: login.url.clone(),
+        journey: login.journey.clone(),
+        expected_identity: None,
+        grant: login.grant.clone(),
+        principal: login.principal.clone(),
+        withhold,
+    }
+}
+
+fn fixture(scenario: Scenario) -> Fixture {
+    Fixture {
+        scenario,
+        closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    }
+}
+
+/// In a host's own session, no step or report can read the login page.
+#[tokio::test]
+async fn a_failed_or_dropped_sign_in_leaves_no_page_to_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_broker, login) = login(dir.path());
+    for scenario in [Scenario::Handoff, Scenario::Stuck] {
+        let mut session = Browsers::new(fixture(scenario));
+        let end = Instant::now() + Duration::from_secs(5);
+        let attempt = enter(
+            &mut session,
+            "bank",
+            again(&login, None),
+            (),
+            dir.path(),
+            end,
+        );
+        // A step's deadline drops the sign-in that never answers.
+        let result = tokio::time::timeout(Duration::from_secs(1), attempt).await;
+        assert!(!matches!(result, Ok(Ok(()))));
+        assert_eq!(result.is_err(), matches!(scenario, Scenario::Stuck));
+        assert!(session.page().is_err() && !session.select("bank"));
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn approved_login_stays_in_the_private_browser_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_broker, mut login) = login(dir.path());
     login.validate().unwrap();
+    let approved = std::mem::replace(&mut login.url, "https://other.example.com".into());
+    assert!(login.validate().is_err());
+    login.url = approved;
     let target = Reference {
         connection_id: Uuid::new_v4(),
         id: Uuid::new_v4(),
@@ -133,20 +184,12 @@ async fn approved_login_stays_in_the_private_browser_worker() {
         signed_in: false,
     };
     for scenario in [Scenario::Startup, Scenario::Handoff, Scenario::Success] {
-        let backend = Fixture {
-            scenario,
-            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let attempt = Login {
-            url: login.url.clone(),
-            journey: login.journey.clone(),
-            expected_identity: None,
-            grant: login.grant.clone(),
-            principal: login.principal.clone(),
-        };
+        let backend = fixture(scenario);
+        let (sender, withheld) = std::sync::mpsc::channel();
+        let withhold = move |password: &str| sender.send(password.to_owned()).unwrap();
         let result = open_with(
             backend.clone(),
-            attempt,
+            again(&login, Some(Box::new(withhold))),
             (),
             dir.path(),
             Duration::from_secs(5),
@@ -172,7 +215,13 @@ async fn approved_login_stays_in_the_private_browser_worker() {
             }
         }
         assert!(backend.closed.load(std::sync::atomic::Ordering::SeqCst));
+        let reached_form = !matches!(scenario, Scenario::Startup);
+        assert_eq!(
+            withheld.try_recv().ok().as_deref(),
+            reached_form.then_some("synthetic-private")
+        );
     }
+
     let request = login.request(target);
     assert!(!serde_json::to_string(&request).unwrap().contains("op://"));
     let result =
@@ -188,6 +237,8 @@ async fn approved_login_stays_in_the_private_browser_worker() {
 enum Scenario {
     Startup,
     Handoff,
+    /// The browser never answers the sign-in.
+    Stuck,
     Success,
 }
 
@@ -231,7 +282,12 @@ impl Backend for Fixture {
         timeout: Duration,
     ) -> Result<Self::Receipt, Refusal> {
         Ok(std::sync::Mutex::new(Some(match request {
-            Request::PageNavigate { .. } | Request::PageClose { .. } => Reply::Done,
+            Request::PageNavigate { .. } | Request::PageWait { .. } | Request::PageClose { .. } => {
+                Reply::Done
+            }
+            Request::AuthSignIn { .. } if matches!(self.scenario, Scenario::Stuck) => {
+                return std::future::pending().await;
+            }
             login @ Request::AuthSignIn { .. } => {
                 let mut page = Page {
                     frame: reference(id, 3),

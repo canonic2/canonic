@@ -11,13 +11,17 @@ login by name.
 own commands and pass it to `setup::run`:
 
 ```rust
-use canonic_connection_kit::setup::{self, App, Command, Saved};
+use canonic_connection_kit::setup::{self, App, Browser, Command, Saved};
 
 const APP: App = App { name: "acme", service: "acme-logins" };
 
-fn credential(command: Command, terminal: bool) -> Result<(), setup::Error> {
+fn credential(
+    command: Command,
+    browser: &dyn Browser,
+    terminal: bool,
+) -> Result<(), setup::Error> {
     let saved = Saved::for_user(APP)?;
-    let reply = setup::run(command, &saved, terminal)?;
+    let reply = setup::run(command, &saved, browser, terminal)?;
     println!("{}", reply.text());
     Ok(())
 }
@@ -40,6 +44,21 @@ A `Reply::Page` holds the position after its last login in `next`. If your
 application has its own cursor format, encode that position before you print it
 and decode it again into `Command::List`.
 
+## Supply the browser
+
+`credential add` opens the sign-in page, and signs in once before it saves the
+login. Implement two traits with the browser your application drives:
+
+| Method | What to do |
+| --- | --- |
+| `Browser::open` | Open the address in a visible window with a new profile. Return the form's fields as CSS selectors, and the page's text |
+| `Window::sign_in` | Sign in with the steps your application uses later. Take the password from the `Grant` with the principal `setup::PRINCIPAL`, and enter it only on `login.origin()`. Return what `shows` says afterwards |
+| `Window::shows` | Return whether the page shows `login.signed_in()` and no longer shows the form. A person who is signed in can name other text when the first one doesn't appear. Return an error if the site continued on another origin |
+
+Return `Error::SignIn` with a message for the person when something fails, and
+never put a password in it. Close the window when its value is dropped. The
+other commands don't open a window.
+
 ## Use a saved login
 
 `Saved::ready` returns the login and a `Credential` that reads it. Bind it to
@@ -56,15 +75,17 @@ fn bank(saved: &Saved) -> Result<Broker, Box<dyn std::error::Error>> {
 }
 ```
 
-Open `login.page()` to sign in. Keep the broker and its grants in trusted code,
-as [Named credentials](credentials.md) describes. A missing login returns an
-error that names the command to run, so check every login before starting work.
+Open `login.page()`, fill the fields in `login.form()`, and look for
+`login.signed_in()` to know that it worked. Keep the broker and its grants in
+trusted code, as [Named credentials](credentials.md) describes. A missing login
+returns an error that names the command to run, so check every login before
+starting work.
 
 ## Know what is stored where
 
 | Place | Contents |
 | --- | --- |
-| Settings folder, `logins/NAME.json` | The sign-in page and the IDs that locate the item. It can be synced |
+| Settings folder, `logins/NAME.json` | The sign-in page, its form fields, the text that shows a person is signed in, and the IDs that locate the item. It can be synced |
 | System credential store | The approval for this computer, a typed username and password, and a Bitwarden session key |
 
 The approval covers the exact settings a person reviewed and the path of the

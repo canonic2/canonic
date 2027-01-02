@@ -67,6 +67,7 @@ mod interactive;
 use canonic_driver_kit_core::keyboard;
 pub use canonic_driver_kit_host::lease;
 pub use canonic_driver_kit_program::isolation;
+mod logins;
 pub(crate) mod managed;
 pub mod media;
 mod mobile;

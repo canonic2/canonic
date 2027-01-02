@@ -823,7 +823,8 @@ steps:
         assert!(junit.contains("needs review"), "{junit}");
     }
 
-    /// A secret the program prints is compared as it is and never written.
+    /// A program gets the secret as it is. One that prints it fails, and the
+    /// secret is never written.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn secrets_never_reach_results_or_snapshots() {
@@ -836,9 +837,6 @@ steps:
 name: Print it
 secrets: [token, key]
 steps:
-  - id: print
-    run: [/bin/sh, -c, 'echo "$KEY"; echo "$TOKEN"; echo "$TOKEN" >&2']
-    secret_env: {TOKEN: token, KEY: key}
 "#;
         let options = Options {
             signing_root: root.clone(),
@@ -862,9 +860,18 @@ steps:
             std::fs::write(&path, format!("{head}{steps}\n")).unwrap();
             crate::goal::run::run(&project, &path, &options).await
         };
-        let passed = goal("  - id: check\n    assert: steps.print.result.code == 0");
+        let passed = goal(
+            r#"  - id: use
+    run: [/bin/sh, -c, 'test "$TOKEN" = "hunter$((1 + 1))"']
+    secret_env: {TOKEN: token}"#,
+        );
         assert_eq!(passed.await.status, Status::Passed);
-        let failed = goal("  - id: check\n    assert: false").await;
+        let failed = goal(
+            r#"  - id: print
+    run: [/bin/sh, -c, 'echo "$KEY"; echo "$TOKEN"; echo "$TOKEN" >&2']
+    secret_env: {TOKEN: token, KEY: key}"#,
+        )
+        .await;
         let failure = failed.failure.as_ref().unwrap();
         assert_eq!(failure.section.as_deref(), Some("Print it"));
         let written = json!(failed).to_string();
@@ -882,8 +889,7 @@ steps:
             KEY.lines().all(|line| !transcript.contains(line)),
             "{transcript}"
         );
-        goal("  - id: save\n    snapshot: output\n    value: ${{ steps.print.result.stdout }}")
-            .await;
+        goal("  - id: save\n    snapshot: output\n    value: token hunter2").await;
         let mut pending = Vec::new();
         let mut stack = vec![root.join("snapshots")];
         while let Some(dir) = stack.pop() {

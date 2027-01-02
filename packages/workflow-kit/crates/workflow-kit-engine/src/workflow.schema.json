@@ -44,6 +44,14 @@
       "minItems": 0,
       "uniqueItems": true
     },
+    "logins": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/identifier"
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
     "agents": {
       "type": "object",
       "propertyNames": {
@@ -72,7 +80,8 @@
           "file",
           "fixture",
           "secrets",
-          "agent"
+          "agent",
+          "sign_in"
         ]
       },
       "minItems": 0,
