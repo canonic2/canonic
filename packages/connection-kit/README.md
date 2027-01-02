@@ -7,6 +7,9 @@ destination, stores the credentials and decides who may use the account.
 exchanges and adapters for native credential stores. Enable `providers`
 to [bind named credentials](docs/credentials.md) from password managers,
 cloud services and encrypted files and grant time-limited access.
+Use [private sign-in](docs/private-sign-in.md) to authorize one operation
+on an isolated controller. The [provider guide](docs/credentials.md#direct-readers)
+lists optional SDKs, discovery and authentication support.
 
 ## Add the library
 

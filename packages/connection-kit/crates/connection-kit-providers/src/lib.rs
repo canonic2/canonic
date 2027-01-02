@@ -7,15 +7,19 @@ mod azure;
 mod bitwarden;
 mod cli;
 mod conjur;
+pub mod directory;
 mod doppler;
 mod google;
 mod infisical;
+#[cfg(feature = "keepass-db")]
+mod kdbx;
 mod keeper;
 mod keychain;
 mod local;
 #[cfg(feature = "native")]
 pub use keychain::system_password;
 mod one_password;
+mod pulumi;
 mod vault;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
@@ -194,10 +198,13 @@ pub static ADAPTERS: &[&Adapter] = &[
     &Adapter::for_provider::<azure::Azure>(),
     &Adapter::for_provider::<google::Google>(),
     &Adapter::for_provider::<bitwarden::Bitwarden>(),
+    &Adapter::for_provider::<bitwarden::VaultApi>(),
     &Adapter::for_provider::<infisical::Infisical>(),
     &Adapter::for_provider::<keeper::Keeper>(),
     &Adapter::for_provider::<conjur::Conjur>(),
     &Adapter::for_provider::<vault::OpenBao>(),
+    &Adapter::for_provider::<vault::Totp>(),
+    &Adapter::for_provider::<local::BitwardenOtp>(),
     &Adapter::for_provider::<akeyless::Akeyless>(),
     &Adapter::for_provider::<local::OnePassword>(),
     &Adapter::for_provider::<local::Bitwarden>(),
@@ -208,6 +215,13 @@ pub static ADAPTERS: &[&Adapter] = &[
     &Adapter::for_provider::<local::KeePass>(),
     &Adapter::for_provider::<local::Sops>(),
     &Adapter::for_provider::<local::Pulumi>(),
+    &Adapter::for_provider::<pulumi::Esc>(),
+    #[cfg(feature = "aws-api")]
+    &Adapter::for_provider::<aws::Api>(),
+    #[cfg(feature = "keepass-db")]
+    &Adapter::for_provider::<kdbx::Reader>(),
+    #[cfg(feature = "keeper-sdk")]
+    &Adapter::for_provider::<keeper::Sdk>(),
 ];
 
 #[must_use]
@@ -498,6 +512,17 @@ fn parse_json(bytes: &[u8]) -> Result<Value> {
             "provider response was invalid",
         )
     })
+}
+
+fn otp(value: &str) -> Result<String> {
+    if (6..=8).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_digit()) {
+        Ok(value.to_owned())
+    } else {
+        Err(error(
+            "secret_reference",
+            "expected a current numeric one-time code",
+        ))
+    }
 }
 
 fn secret_text(value: &[u8]) -> Result<String> {

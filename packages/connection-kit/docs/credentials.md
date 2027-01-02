@@ -77,6 +77,10 @@ tokens, passwords or a vault unlock key in the settings.
 | `keychain` | `entry` in the selected OS service namespace |
 | `1password` | Connect `endpoint`, `token_entry`, `reference` as `op://VAULT/ITEM/FIELD` using IDs |
 | `1password-cli` | `executable`, `account`, same reference with optional `?attribute=otp` |
+| `bitwarden-otp` | `executable`, `session_entry` and exact login `item` ID. Requests the current code with `bw get totp` |
+| `vault-totp` | Vault or compatible OpenBao `endpoint`, optional `namespace`, TOTP `mount`, key `name` and `token_entry`. Reads the code endpoint |
+| `bitwarden-vault-api` | HTTPS `endpoint`, gateway `token_entry`, `item` ID and `field` (`username` or `password`). See deployment requirements below |
+| `pulumi-esc-api` | `environment` as org/project/name, dotted `property` and `token_entry`. Opens a five-minute Pulumi Cloud session to fetch a single known string |
 | `bitwarden` | `executable` for bw, `session_entry`, `item`, `field` |
 | `lastpass`, `dashlane`, `nordpass` | `executable` for lpass, dcli or np, `item`, `field` |
 | `proton-pass` | `executable` for pass-cli, `share`, `item`, `field` |
@@ -100,12 +104,85 @@ tools and sign-in configuration are separate prerequisites. A registered
 reader does not guarantee an installed CLI, a compatible version or a
 signed-in account. Vault leases and remote rotation are outside this API.
 
+## Direct readers
+
+The HTTP readers run in process. The [Bitwarden Vault Management API](https://bitwarden.com/help/vault-management-api/)
+requires a separate `bw serve` service behind a trusted HTTPS gateway that
+checks the bearer token. Keep the service private to the controller. Do
+not expose its unauthenticated listener. This is distinct from Bitwarden
+Secrets Manager. The [Pulumi ESC API](https://www.pulumi.com/docs/reference/cloud-rest-api/environments/)
+uses a Pulumi access token. Opening an environment can run dynamic providers.
+
+These optional Cargo features each enable `providers` on the main crate.
+Select the corresponding reader explicitly. A failed lookup never switches
+to a CLI, another identity or an ambient cloud profile.
+
+| Feature and provider kind | Host configuration |
+| --- | --- |
+| `aws-api`, `aws-secrets-manager-api` | `region`, full `secret_arn`, optional `json_key`, and `credentials_entry` containing one JSON credential set with `AccessKeyId`, `SecretAccessKey` and optional `SessionToken`. The host rotates the set. The reader signs [GetSecretValue](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html) for the ARN's region. |
+| `keeper-sdk`, `keeper-secrets-manager-sdk` | `record_uid`, `field` and `config_entry` containing an already bound, base64-encoded [Keeper Secrets Manager](https://docs.keeper.io/en/keeperpam/secrets-manager/developer-sdk-library/rust-sdk) application configuration. The SDK uses in-memory storage. Provision and rotate it separately. |
+| `keepass-db`, `keepass-db` | Absolute `database`, canonical `entry_uuid`, `field` (`username` or `password`) and at least one of `password_entry` or absolute `key_file`. Supply a trusted `Host::private_file` for the database (64 MiB limit) and optional key file (1 MiB). Only open trusted databases. |
+
+Launch the Keeper worker with a clean environment. The reader rejects
+`KSM_TOKEN`, `KSM_SKIP_VERIFY`, `KSM_HOSTNAME` and HTTP, HTTPS or ALL proxy
+variables. Supply a bound configuration with `hostname`, `clientId`,
+`appKey` and `privateKey`. Remove any enrollment `clientKey`. The SDK
+uses the kit's HTTPS transport for the configured host and read path.
+Keep SDK logging off and restrict outbound access to your Keeper endpoint.
+The database reader skips entries in the recycle bin and its subgroups.
+
+Use a bounded worker for SDK calls and database parsing. An elapsed deadline
+stops delivery. Synchronous SDK calls or a database unlock can still be running
+when the deadline passes.
+
+## Browse a trusted account
+
+Use `providers::directory::Directory` from a controller-owned account picker.
+It has separate authority from an individual credential grant. Keep the
+results private. Even titles can disclose information. A CLI or vault may
+return whole records internally. Only selected IDs, labels and kinds leave
+the picker API. Search runs locally over bounded results.
+
+```rust
+use canonic_connection_kit::providers::{Host, Result, directory::{Directory, Query, Limit, Entry}};
+use std::time::Instant;
+
+fn find(host: &dyn Host, deadline: Instant) -> Result<Vec<Entry>> {
+    let vault = Directory::Connect {
+        endpoint: "https://vault.example.com",
+        token_entry: "connect",
+    };
+    let query = Query::Items { vault: "work", search: "acme" };
+    let page = vault.list(host, query, Limit::default(), None, deadline)?;
+    Ok(page.items)
+}
+```
+
+Results are ordered by unique provider ID. The first page above returns up to
+50 entries. Use `Limit::try_from(n)` for 1 to 100 entries. For another page
+pass `page.next.as_ref()` with the same host instance, directory and query.
+Keep the selected profile fixed while paging. Stop when
+`page.next` is `None`. Every page reads the source again. A source response
+over 4,096 rows is refused.
+
+Check `supports(query)` and `can_refresh()` before displaying controls.
+Use `status` to probe the current session. Treat errors as inconclusive.
+
+| Directory | Discovery | Explicit refresh |
+| --- | --- | --- |
+| `OnePassword` | Configured CLI accounts, vaults, items and fields. List accounts first and use the returned account UUID for status and browsing. | Sign in through the vendor |
+| `Connect` | Vaults, items and fields | Supply a current token |
+| `Bitwarden` | Current CLI account, folders as vaults, login items and fields. Use `null` for unfiled items. | Sync the unlocked vault |
+| `KeePass` | Database, entry UUIDs and login fields | Reopens the database per call |
+| `Vault` | Token status for Vault or OpenBao | Renew the current renewable token |
+
+Refresh never extends a grant. Bind a current code through the login's
+`otp` field, using `bitwarden-otp`, `vault-totp` or an OTP attribute on
+`1password-cli`. These readers reject nonnumeric results and preserve
+leading zeroes. Never select a seed or recovery key as a code.
+
 ## Platform sign-in
 
-A `mediated` binding with `provider` set to `apple-passwords`,
-`google-password-manager` or `roboform` sends a `Delivery::Mediated`
-request to a host implementing that integration. The host must provide the
-actual platform or browser interaction, secure the target and obtain consent.
-If unavailable, refuse the request. There is no built-in reader or automatic
-sign-in for these three products. Keychain generic passwords and Google
-Cloud Secret Manager use separate APIs.
+[Private sign-in](private-sign-in.md) explains the controller boundary,
+user approval and browser handoff for Apple Passwords, Google Password
+Manager and RoboForm.

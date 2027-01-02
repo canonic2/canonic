@@ -3,6 +3,9 @@
 //! Keep the broker and grants inside the host. A caller asks the host to use an
 //! alias. Only host code chooses the principal, approved destination and consumer.
 
+pub mod browser;
+pub mod remote;
+
 use canonic_connection_kit_providers::{Host, Provider};
 use serde::Deserialize;
 use std::{
@@ -210,11 +213,14 @@ impl Grant {
     /// # Errors
     /// Rejects revoked, expired, cross-principal and cross-destination use.
     pub fn check(&self, principal: &str, purpose: &Use) -> Result<(), Error> {
-        if principal != self.principal
-            || purpose != self.purpose()
-            || self.revoked.load(Ordering::Acquire)
-            || !self.binding.active.load(Ordering::Acquire)
-        {
+        if principal != self.principal || purpose != self.purpose() {
+            return Err(Error::Denied);
+        }
+        self.live()
+    }
+
+    fn live(&self) -> Result<(), Error> {
+        if self.revoked.load(Ordering::Acquire) || !self.binding.active.load(Ordering::Acquire) {
             return Err(Error::Denied);
         }
         if Instant::now() >= self.expires {

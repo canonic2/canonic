@@ -95,13 +95,18 @@ impl Resolver for OnePassword {
             id(&self.account)?,
             &self.reference,
         ];
-        secret_text(&cli::output(
+        let value = secret_text(&cli::output(
             &self.executable,
             &args,
             Some(&home(host, Self::ID)?),
             &[],
             deadline,
-        )?)
+        )?)?;
+        if reference == self.reference {
+            Ok(value)
+        } else {
+            super::otp(&value)
+        }
     }
 }
 
@@ -115,6 +120,33 @@ fn exact<'a>(reply: &'a Value, item: &str) -> Result<&'a Value> {
         return Err(error("secret_reference", "login ID did not match"));
     }
     Ok(record)
+}
+
+tool!(BitwardenOtp, "bitwarden-otp", "keychain_session", session_entry: String, item: String);
+
+impl Resolver for BitwardenOtp {
+    fn resolve(&self, host: &dyn Host, deadline: Instant) -> Result<String> {
+        let item = id(&self.item)?;
+        let profile = home(host, Bitwarden::ID)?;
+        let token = keychain::token(host, &self.session_entry)?;
+        let session = [("BW_SESSION", token.as_str())];
+        let data = cli::json(
+            &self.executable,
+            &["get", "item", item, "--nointeraction"],
+            Some(&profile),
+            &session,
+            deadline,
+        )?;
+        exact(&data, item)?;
+        let value = cli::output(
+            &self.executable,
+            &["get", "totp", item, "--nointeraction"],
+            Some(&profile),
+            &session,
+            deadline,
+        )?;
+        super::otp(secret_text(&value)?.trim())
+    }
 }
 
 impl Resolver for Bitwarden {
