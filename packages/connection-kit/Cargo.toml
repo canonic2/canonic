@@ -1,7 +1,10 @@
 [workspace]
 members = [
     "crates/connection-kit",
+    "crates/connection-kit-accounts",
+    "crates/connection-kit-credentials",
     "crates/connection-kit-oauth",
+    "crates/connection-kit-providers",
     "crates/connection-kit-store",
 ]
 resolver = "3"
@@ -15,7 +18,10 @@ license-file = "LICENSE"
 repository = "https://github.com/canonic2/canonic"
 
 [workspace.dependencies]
+canonic-connection-kit-accounts = { path = "crates/connection-kit-accounts", version = "=0.1.0" }
+canonic-connection-kit-credentials = { path = "crates/connection-kit-credentials", version = "=0.1.0" }
 canonic-connection-kit-oauth = { path = "crates/connection-kit-oauth", version = "=0.1.0" }
+canonic-connection-kit-providers = { path = "crates/connection-kit-providers", version = "=0.1.0", default-features = false }
 canonic-connection-kit-store = { path = "crates/connection-kit-store", version = "=0.1.0", default-features = false }
 
 base64 = "0.23"
@@ -24,11 +30,13 @@ dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] 
 getrandom = "0.4"
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 regex = "1.13"
+rustix = { version = "1.1", features = ["process"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 security-framework = "3.7"
 security-framework-sys = "2.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serde_path_to_error = "0.1"
 sha2 = "0.11"
 tempfile = "3.27"
 thiserror = "2.0"

@@ -9,13 +9,26 @@ pinned in `rust-toolchain.toml`, rustfmt, Clippy and cargo-nextest. Keep
 The virtual workspace keeps its lockfile and common settings at the root.
 Each member lives in `crates/` and inherits the version and lints.
 
-- `connection-kit` binds accounts and dispatches authorized requests. It
-  exports the components as `oauth` and `store`. The optional `providers` feature adds the provider catalog, host resource interface and credential broker. Enable `native` for OS password lookup. Tests use synthetic host resources and fixture executables.
+- `connection-kit` re-exports account types at the root, plus `oauth` and
+  `store`. Its integration tests exercise the public paths across components.
+- `connection-kit-accounts` owns account identity, alias binding and
+  authorized HTTP and MCP requests. It uses OAuth and storage.
+- `connection-kit-credentials` owns bindings, delegation, expiry and
+  revocation. It uses provider references and OAuth's loopback check.
+- `connection-kit-providers` owns the catalog, host resource interface and
+  vendor adapters. It uses the OAuth client's TLS configuration. Tests
+  supply synthetic host resources and fixture executables.
 - `connection-kit-oauth` implements the [OAuth client](docs/oauth.md) and
   bearer challenge parsing. The host owns session metadata.
 - `connection-kit-store` owns memory and native stores. Platform adapters
   live in its `src/` directory. Preserve stored item encodings and service
   names. Forward `native` and `test-support` through the main library.
+
+The facade's optional `providers` feature selects the provider and credential
+crates together. Its default `native` feature enables platform storage and
+forwards native password access only when providers are selected. Disabling
+default features keeps both paths free of native stores. Components never
+depend on the facade.
 
 ## Focused checks
 
@@ -23,6 +36,8 @@ Choose commands for the behavior under development.
 
 ```sh
 cargo nextest run --locked -p canonic-connection-kit --all-features --test integration binding_is_exact
+cargo nextest run --locked -p canonic-connection-kit-credentials --lib revocation_while_resolving
+cargo nextest run --locked -p canonic-connection-kit-providers --lib vendor_tools_receive_only
 cargo nextest run --locked -p canonic-connection-kit-oauth --lib tests::exchange
 cargo nextest run --locked -p canonic-connection-kit-store --no-default-features --lib memory_store
 ```

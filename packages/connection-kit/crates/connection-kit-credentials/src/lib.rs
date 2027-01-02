@@ -2,7 +2,8 @@
 //!
 //! Keep the broker and grants inside the host. A caller asks the host to use an
 //! alias. Only host code chooses the principal, approved destination and consumer.
-use crate::providers::{Host, Provider};
+
+use canonic_connection_kit_providers::{Host, Provider};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -93,7 +94,9 @@ fn valid_origin(value: &str) -> bool {
         url.origin().ascii_serialization() == value
             && (url.scheme() == "https"
                 || (url.scheme() == "http"
-                    && crate::oauth::is_loopback(url.host_str().unwrap_or_default())))
+                    && canonic_connection_kit_oauth::is_loopback(
+                        url.host_str().unwrap_or_default(),
+                    )))
     })
 }
 

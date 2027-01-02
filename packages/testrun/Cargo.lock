@@ -474,17 +474,37 @@ dependencies = [
 name = "canonic-connection-kit"
 version = "0.1.0"
 dependencies = [
+ "canonic-connection-kit-accounts",
+ "canonic-connection-kit-credentials",
+ "canonic-connection-kit-oauth",
+ "canonic-connection-kit-providers",
+ "canonic-connection-kit-store",
+]
+
+[[package]]
+name = "canonic-connection-kit-accounts"
+version = "0.1.0"
+dependencies = [
  "base64 0.23.1",
  "canonic-connection-kit-oauth",
  "canonic-connection-kit-store",
- "rustix",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "sha2 0.11.3",
- "tempfile",
  "thiserror 2.0.24",
  "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-credentials"
+version = "0.1.0"
+dependencies = [
+ "canonic-connection-kit-oauth",
+ "canonic-connection-kit-providers",
+ "serde",
+ "thiserror 2.0.24",
  "url",
  "zeroize",
 ]
@@ -500,6 +520,23 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "thiserror 2.0.24",
+ "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-providers"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "canonic-connection-kit-oauth",
+ "rustix",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "tempfile",
  "thiserror 2.0.24",
  "ureq",
  "url",

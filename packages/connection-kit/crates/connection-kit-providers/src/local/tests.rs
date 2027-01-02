@@ -1,5 +1,5 @@
 use super::*;
-use crate::providers::Provider;
+use crate::Provider;
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
 

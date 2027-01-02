@@ -241,20 +241,40 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "canonic-connection-kit"
 version = "0.1.0"
 dependencies = [
+ "canonic-connection-kit-accounts",
+ "canonic-connection-kit-credentials",
+ "canonic-connection-kit-oauth",
+ "canonic-connection-kit-providers",
+ "canonic-connection-kit-store",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "canonic-connection-kit-accounts"
+version = "0.1.0"
+dependencies = [
  "base64",
  "canonic-connection-kit-oauth",
  "canonic-connection-kit-store",
- "keyring",
- "rustix",
- "security-framework 3.7.0",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "sha2 0.11.3",
- "tempfile",
  "thiserror",
- "tokio",
  "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-credentials"
+version = "0.1.0"
+dependencies = [
+ "canonic-connection-kit-oauth",
+ "canonic-connection-kit-providers",
+ "serde",
+ "serde_json",
+ "thiserror",
  "url",
  "zeroize",
 ]
@@ -270,6 +290,25 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "thiserror",
+ "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "canonic-connection-kit-providers"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "canonic-connection-kit-oauth",
+ "keyring",
+ "rustix",
+ "security-framework 3.7.0",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "tempfile",
  "thiserror",
  "ureq",
  "url",

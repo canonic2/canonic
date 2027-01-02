@@ -1,0 +1,23 @@
+[package]
+name = "canonic-connection-kit-credentials"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Scoped, revocable grants for host-managed credentials"
+
+[dependencies]
+canonic-connection-kit-oauth.workspace = true
+canonic-connection-kit-providers.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

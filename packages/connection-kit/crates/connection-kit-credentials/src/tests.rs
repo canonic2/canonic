@@ -1,5 +1,5 @@
 use super::*;
-use crate::providers;
+use canonic_connection_kit_providers as providers;
 use serde_json::json;
 use std::{sync::atomic::AtomicUsize, time::Duration};
 

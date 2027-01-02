@@ -41,12 +41,16 @@ fn orders() -> Result<Connections, Error> {
 
 ## Choose a component
 
-The main library includes all components. For a smaller dependency,
-use the component that provides the API you need.
+The main library re-exports account types at the crate root and exposes
+`oauth` and `store`. The `providers` feature adds both `providers` and
+`credentials`. For a smaller dependency, choose a component directly.
 
 | Crate | Use |
 | --- | --- |
+| `canonic-connection-kit-accounts` | Bind account aliases and authorize HTTP and MCP requests |
+| `canonic-connection-kit-credentials` | Delegate scoped access to a credential and revoke it |
 | `canonic-connection-kit-oauth` | Discover providers and handle OAuth exchanges without native storage |
+| `canonic-connection-kit-providers` | Resolve a typed secret reference with host-approved resources |
 | `canonic-connection-kit-store` | Use memory or native credential storage without an HTTP client |
 
 ## Guides
