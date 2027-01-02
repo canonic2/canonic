@@ -54,6 +54,22 @@ pub enum Delivery {
     Shared,
 }
 
+/// How far [`Delivery::Isolated`] reaches into an application that isn't in front.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// Public system calls only. Most applications ignore clicks sent this way.
+    #[default]
+    Basic,
+    /// Also say where in the window each pointer action is, with a private macOS
+    /// call. Right clicks and scrolling arrive. As with a real pointer, a left
+    /// press in an inactive window can do no more than select that window.
+    Window,
+    /// Also tell the application it is active during each click, drag and
+    /// scroll, so left presses arrive too. Adds up to 0.3 seconds to each.
+    Active,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capture {
@@ -225,6 +241,20 @@ impl Controller {
         pointer.validate(self.native.timeout())?;
         self.call::<bool>(&json!({"op":"pointer","cursor":pointer.cursor}), false)?;
         self.pointer = pointer;
+        Ok(())
+    }
+
+    /// Choose how far isolated input reaches, until the next call. By default it
+    /// uses public system calls only.
+    ///
+    /// # Errors
+    /// Refuse other deliveries. Returns `CAPABILITY_UNAVAILABLE`, and changes
+    /// nothing, when this macOS version lacks a call the level needs.
+    pub fn set_reach(&mut self, reach: Reach) -> Result<()> {
+        if self.access.input != Delivery::Isolated {
+            return Err(denied());
+        }
+        self.call::<bool>(&json!({"op":"reach","level":reach}), false)?;
         Ok(())
     }
 

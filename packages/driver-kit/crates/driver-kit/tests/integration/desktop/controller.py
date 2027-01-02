@@ -22,7 +22,7 @@ with (Path(sys.argv[1]) / scenario).open("x") as log:
     for line in sys.stdin:
         request = json.loads(line)
         op = request["op"]
-        entry = request if scenario == "pointer" else request.get("action", op)
+        entry = request if scenario in ("pointer", "reach") else request.get("action", op)
         print(json.dumps(entry, sort_keys=True), file=log, flush=True)
         reply = {"ok": True}
         if op == "input" and "at" in request["action"]:
@@ -40,6 +40,8 @@ with (Path(sys.argv[1]) / scenario).open("x") as log:
                 window | dict(id=dict(kind="window", id=n), title="A" * 300_000 if n == 9 else "Acme")
                 for n in ids
             ]}
+        elif op == "reach" and request["level"] == "active":
+            reply = {"error": "CAPABILITY_UNAVAILABLE"}
         elif op == "locate":
             reply = {"ok": spot}
         elif op == "input" and scenario == "obscured":

@@ -19,7 +19,7 @@ use std::{
 
 pub use controller::{
     Access, Button, Capture, Clip, Controller, Cursor, Delivery, Input, Motion, Packet, Pointer,
-    Scope, Sound, SoundSource, Stream, Surface, SurfaceId, Surfaces,
+    Reach, Scope, Sound, SoundSource, Stream, Surface, SurfaceId, Surfaces,
 };
 pub use observation::{Control, Snapshot};
 pub use session::Session;

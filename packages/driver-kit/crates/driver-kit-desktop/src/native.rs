@@ -21,6 +21,7 @@ pub const MACOS_AGENT: &str = include_str!("../native/macos/Agent.swift");
 pub const MACOS_CONTROLLER: &str = concat!(
     include_str!("../native/macos/Streamer.swift"),
     include_str!("../native/macos/Cursor.swift"),
+    include_str!("../native/macos/Background.swift"),
     include_str!("../native/macos/Controller.swift")
 );
 /// Source for adapters to deploy alongside an authorized host.

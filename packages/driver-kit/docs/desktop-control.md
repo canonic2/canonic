@@ -27,14 +27,13 @@ what the captured apps play, the microphone, or both. It is off unless you set
 it. See [Add sound](#add-sound).
 
 `Isolated` posts events straight to the application. The pointer doesn't move
-and other apps receive nothing. Keystrokes work in most apps. Some apps,
-including many that draw web content, ignore clicks and scrolling while they
-are in the background, and the call still succeeds, so check the effect of each
-action. To press a button or link in those apps, send `Press` instead of
-`Click`. An app can also bring itself to the front when it receives input, as
-Firefox can when you type an address. That ends input with
-`PRESENTATION_VIOLATION`. Use `Shared` when neither works. A controller never
-switches to `Shared` by itself.
+and other apps receive nothing. By default, keystrokes work in most apps, but
+most windows and web pages ignore clicks, drags and scrolling, and the call still
+succeeds. To click there, [extend the reach](#click-in-the-background) or send
+`Press`. Check the effect of each action. An app can also bring itself to
+the front when it receives input, as Firefox can when you type an address. That
+ends input with `PRESENTATION_VIOLATION`. Use `Shared` when nothing else works. A
+controller never switches to `Shared` by itself.
 
 macOS can't give a second pointer to the whole desktop, so `Desktop` with
 `Isolated` is refused there. Run the desktop in a virtual machine when you need
@@ -57,7 +56,7 @@ these permissions itself.
 
 ```rust
 use canonic_driver_kit::{desktop::{
-    Access, Button, Capture, Controller, Delivery, Input, Scope, Sound,
+    Access, Button, Capture, Controller, Delivery, Input, Reach, Scope, Sound,
     native::{Native, Platform},
 }, error::{Error, Result}};
 use std::{num::NonZeroU32, path::{Path, PathBuf}, process::Command, time::Duration};
@@ -75,6 +74,8 @@ fn run(pid: NonZeroU32, lease: PathBuf, video: &Path) -> Result<()> {
         capture: Capture::Recording,
         sound: Sound::default(),
     })?;
+    // Most background windows ignore clicks without this.
+    desktop.set_reach(Reach::Active)?;
     let surfaces = desktop.surfaces(50, None)?;
     let window = surfaces.items.iter().find(|s| s.title == "Orders")
         .ok_or_else(|| Error::new("ELEMENT_NOT_FOUND", "Orders is not open"))?.id;
@@ -131,6 +132,48 @@ Each action releases its button or key before the call returns, even when it
 stops partway. Only a helper that is killed mid-action can leave one pressed.
 Input types into whatever field has the focus, password fields
 included.
+
+## Click in the background
+
+`set_reach` chooses how far `Isolated` input reaches into the app, until you call
+it again. The operator keeps their pointer and the app in front at every level:
+
+```rust
+use canonic_driver_kit::{desktop::{Controller, Reach}, error::Result};
+
+fn prepare(desktop: &mut Controller) -> Result<()> {
+    desktop.set_reach(Reach::Active)
+}
+```
+
+| Level | What reaches the app |
+| --- | --- |
+| `Basic` | Keystrokes and pointer movement. Most apps ignore clicks, drags and scrolling. This is the default |
+| `Window` | Also right clicks and scrolling. As with a real pointer, a left click or drag in an inactive window can do no more than select that window |
+| `Active` | Also left clicks and drags, in ordinary windows, web pages and apps that draw their own canvas. Adds up to 0.3 seconds to each click, drag and scroll |
+
+`Active` tells the app it is active during a click, drag or scroll, then that it
+is inactive again. The app can react as it does when you switch to it and away,
+for example by closing a menu. To open a menu with a right click and keep it
+open, use `Window`. Movement, keystrokes and `Press` don't tell the app anything.
+
+Right before a left press, `Active` also sends the app a press far outside its
+window. If the call then returns `STALE_ELEMENT`, `TARGET_OBSCURED` or
+`INCONCLUSIVE`, nothing in the window was pressed, so you can list the surfaces
+and try again. If the operator switches to the app themselves, input ends with
+`PRESENTATION_VIOLATION`. A helper that is killed in the middle of an action can
+leave the app believing it is active, until the operator next switches to it.
+
+An app that asks macOS about the mouse, instead of reading the event, still sees
+the operator's pointer position and buttons. Some games do. Web pages in WebKit
+also see a drag move with no button pressed, so drag and drop can fail there. Use
+`Shared` for those. During an `Active` drag, an app can also notice the operator's own pointer
+movement.
+
+`Window` and `Active` use private macOS calls that a system update can remove.
+`set_reach` then returns `CAPABILITY_UNAVAILABLE` and the previous level stays in
+use. The helper's source names these calls even if you never use them, and Apple
+doesn't accept private calls in App Store apps.
 
 ## Move naturally and show a cursor
 
@@ -249,6 +292,7 @@ It needs `capture: Capture::Recording`.
 | `STALE_ELEMENT` | List the surfaces again |
 | `ELEMENT_NOT_FOUND` | `Press` found no enabled control at that point. Pick another point, or send `Click` |
 | `TARGET_OBSCURED` | The point or drag path isn't over the app's window. Pick another one, or send `Focus` if you have `Shared` |
+| `INCONCLUSIVE` | The action ran out of time before pressing anything, or macOS didn't answer. Try again, with a longer native timeout if it repeats |
 | `TARGET_NOT_FOCUSED` | Send `Focus`, then type again |
 | `PERMISSION_DENIED` | The grant or the system permission doesn't cover the call |
 | `INPUT_UNCERTAIN` | The input may have arrived. Close the controller and check the app before sending more |
