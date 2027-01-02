@@ -451,8 +451,7 @@ are noted too.
 
 ### Shapes
 
-A shape is a `rectangle`, an `ellipse` or a `path`, with a `colour`, a
-`stroke` or both:
+A shape is one figure with a `colour`, a `stroke` or both:
 
 ```json
 [
@@ -462,9 +461,128 @@ A shape is a `rectangle`, an `ellipse` or a `path`, with a `colour`, a
 ]
 ```
 
-`path` is SVG path data. It keeps its own coordinates, offset by `x` and `y`,
-unless you give an `anchor`. [Fills and strokes](#fills-and-strokes) has
-gradients, several fills, and dashed, inside and outside lines.
+| Figure | Fields | Draws |
+| --- | --- | --- |
+| `rectangle` | `width`, `height`, `radius` | A box, with rounded corners when you give a `radius` |
+| `ellipse` | `width`, `height`, and `start`, `sweep`, `inner` for a part of it | An ellipse, a slice of one or a ring |
+| `path` | SVG path data | Any outline |
+| `line` | `to` | A straight line |
+| `polygon` | `width`, `height`, `sides`, `radius` | A triangle, a hexagon and so on |
+| `star` | `width`, `height`, `points`, `inner`, `radius` | A star |
+
+A shape has exactly one of them. A `path` and a `line` keep their own
+coordinates, offset by `x` and `y`, unless you give an `anchor`.
+[Fills and strokes](#fills-and-strokes) has gradients, several fills, and
+dashed, inside and outside lines.
+
+A `rectangle`, an `ellipse` and a `path` work in every file. The rest of
+this section needs `"version": 2` at the top of the file.
+
+#### Round each corner
+
+`radius` is one number for all four corners, or four numbers: top left, top
+right, bottom right and bottom left.
+
+```json
+{ "id": "tab", "shape": { "rectangle": { "width": 240, "height": 64, "radius": [16, 16, 0, 0] }, "colour": "#1b3a6b" } }
+```
+
+The tab has round corners at the top and square ones at the bottom. Radii
+that are too large for a side shrink together until they fit, as in CSS.
+
+#### Slices and rings
+
+An ellipse takes three more fields. Angles are in degrees, clockwise from
+the top, like a clock.
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `start` | Where the arc starts, from -360 to 360 | `0`, the top |
+| `sweep` | How far round it goes, from -360 to 360 and not 0. Above 0 is clockwise | `360`, all the way round |
+| `inner` | The hole in the middle, as a share of the ellipse's size, from 0 to less than 1 | `0`, no hole |
+
+```json
+[
+  { "id": "slice", "x": 40, "y": 40,
+    "shape": { "ellipse": { "width": 200, "height": 200, "sweep": 90 }, "colour": "#ffcc00" } },
+  { "id": "ring", "x": 280, "y": 40,
+    "shape": { "ellipse": { "width": 200, "height": 200, "inner": 0.7 }, "colour": "#1b3a6b" } },
+  { "id": "progress", "x": 280, "y": 40,
+    "shape": { "ellipse": { "width": 200, "height": 200, "inner": 0.7, "sweep": 270 }, "colour": "#ffcc00" } }
+]
+```
+
+The slice is the quarter from 12 o'clock to 3 o'clock. The ring is a circle
+with a hole seven tenths of its size. The last layer lies over the ring and
+covers three quarters of it, from 12 o'clock round to 9 o'clock.
+
+A slice keeps the box of its whole ellipse. So it turns about the ellipse's
+middle, and `anchor`, `origin` and gradients go by the whole ellipse.
+
+A stroke's dashes start on the rim at `start` and follow the arc first.
+
+#### Lines
+
+A `line` runs from the layer's `x`, `y` to `to`, which is `[across, down]`
+from there. It has no inside to fill, so give it a `stroke`. Without one it
+draws nothing, and the notes say so.
+
+```json
+{ "id": "rule", "x": 40, "y": 300,
+  "shape": { "line": { "to": [400, 0] }, "stroke": { "colour": "#ffffff", "width": 2, "cap": "round" } } }
+```
+
+With an `anchor`, that point of the box around the line's two ends goes to
+`x`, `y` instead.
+
+#### Polygons and stars
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `width`, `height` | The box the figure fills | required |
+| `sides` | A polygon's sides, 3 to 100 | required |
+| `points` | A star's points, 3 to 100 | required |
+| `inner` | How far out the corners between a star's points lie, as a share of the way out to the points: above 0, at most 1 | `0.382` |
+| `radius` | Rounds every corner | `0` |
+
+```json
+[
+  { "id": "play", "x": 40, "y": 40, "rotate": 90,
+    "shape": { "polygon": { "width": 48, "height": 42, "sides": 3, "radius": 4 }, "colour": "#ffffff" } },
+  { "id": "badge", "x": 120, "y": 40,
+    "shape": { "polygon": { "width": 96, "height": 96, "sides": 6 }, "colour": "#1b3a6b" } },
+  { "id": "rating", "x": 240, "y": 40,
+    "shape": { "star": { "width": 48, "height": 48, "points": 5 }, "colour": "#ffcc00" } },
+  { "id": "burst", "x": 320, "y": 40,
+    "shape": { "star": { "width": 96, "height": 96, "points": 16, "inner": 0.8 }, "colour": "#ffcc00" } }
+]
+```
+
+The first corner of a polygon and the first point of a star are in the
+middle of the top. Turn the layer with `rotate` to point it elsewhere, as
+the play button does.
+
+The figure fills its box: its outermost corners lie on the box's sides. A
+triangle 48 wide and 42 tall has its point at the top and its base along
+the bottom. A small `inner` makes a star with thin points, and one near 1
+makes a burst with many shallow ones.
+
+A `radius` too large for a corner is as large as the corner's shorter side
+allows.
+
+#### Change a figure with an edit
+
+[`set`](#the-operations) changes a figure's fields by name, so one number
+is enough: `{"shape": {"star": {"points": 6}}}` keeps the star's size.
+[`resize`](#the-operations) sets the `width` and `height` of a rectangle, an
+ellipse, a polygon and a star.
+
+To turn one figure into another, take the old one away in the same
+operation:
+
+```json
+{"set": {"layer": "badge", "properties": {"shape": {"ellipse": null, "polygon": {"width": 96, "height": 96, "sides": 6}}}}}
+```
 
 ### Fills and strokes
 
@@ -591,9 +709,9 @@ white ring around that, because the wider white line is drawn first.
 A few things to know:
 
 - **`inside` and `outside` need a closed shape.** A rectangle, an ellipse,
-  text and a path whose every part ends in `Z` have an inside. On a path
-  left open the line is drawn along the path, half on each side, and the
-  notes say so.
+  a polygon, a star, text and a path whose every part ends in `Z` have an
+  inside. On a `line`, or a path left open, the stroke is drawn along it,
+  half on each side, and the notes say so.
 - **A dot needs round or square ends.** With the default `butt` cap a dash
   of no length draws nothing. When every dash of a stroke is like that, the
   notes say so.
@@ -1280,7 +1398,7 @@ Each operation is written as one key, its name, with what it takes.
 | `ungroup` | `layer` | Puts a group's layers where the group was and removes the group |
 | `set` | `layer`, `properties` | Changes what the layer writes. Give only what changes; `null` removes a property |
 | `move` | `layer`, and `by` or `to` | `by` is a distance, `[across, down]`. `to` is where the top left corner of the layer's box goes, `[x, y]` |
-| `resize` | `layer`, `width`, `height` or both | Sets the size of a rectangle, an ellipse or an image, or the width a text wraps at |
+| `resize` | `layer`, `width`, `height` or both | Sets the size of a rectangle, an ellipse, a polygon, a star or an image, or the width a text wraps at |
 | `rotate` | `layer`, and `by` or `to` | Degrees clockwise: `by` adds to the layer's rotation, `to` sets it |
 | `align` | `layers`, `edge`, and `to` if you want | Lines the layers up by one edge of their boxes: `left`, `center`, `right`, `top`, `middle` or `bottom` |
 | `distribute` | `layers`, `along`, and `gap` if you want | Spaces the layers out along `horizontal` or `vertical` |
@@ -1330,8 +1448,9 @@ Some details worth knowing:
   because the layers would lose it. Remove that from the group first, or
   give it to the layers.
 - **`resize` sets the size the layer writes.** A path and a group have none:
-  scale them with `set` and `scale`. A colour layer fills its artboard; for
-  a colour with a size, use a rectangle.
+  scale them with `set` and `scale`. A line ends where its `to` says:
+  change that with `set`. A colour layer fills its artboard; for a colour
+  with a size, use a rectangle.
 - **`move` with `to`, `align` and `distribute` need a layer that is drawn.**
   A hidden layer has no box. Place it with `move` and `by`, or with `set`.
 - **A colour layer has no place.** It fills its artboard, so `move`, `align`
@@ -2014,7 +2133,8 @@ Pictures are drawn with 8 bits per channel, in sRGB unless the file names
 [Display P3](#work-in-display-p3).
 
 A shape or a text takes up to 16 [fills and 16 strokes](#fills-and-strokes),
-a gradient up to 256 stops and a dash up to 32 lengths.
+a gradient up to 256 stops and a dash up to 32 lengths. A
+[polygon or a star](#polygons-and-stars) has up to 100 sides or points.
 
 Faded, blended and clipped groups are each drawn on a surface of their own
 before they join the picture. A file that nests very many of them over the
@@ -2047,7 +2167,7 @@ number: `"1"`, `1.5` and `null` are errors.
 | Version | What it adds |
 | --- | --- |
 | 1 | One `canvas` with its `layers`: images, colours, text, shapes, groups and clips |
-| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, [`fill`, several strokes](#fills-and-strokes) and a stroke's gradient, `opacity`, `align`, `cap`, `join`, `miter_limit`, `dash` and `dash_offset`, and room for more layers |
+| 2 | [`pages` of artboards](#keep-several-artboards-in-one-file), [`colour_space`](#work-in-display-p3), a layer's `name`, `locked`, `skew`, `flip`, `origin` and a `scale` for each side, [`export` settings](#export-the-files-a-layered-image-ships) on an artboard and a layer, [`fill`, several strokes](#fills-and-strokes) and a stroke's gradient, `opacity`, `align`, `cap`, `join`, `miter_limit`, `dash` and `dash_offset`, a shape's [`line`](#lines), [`polygon` and `star`](#polygons-and-stars), an ellipse's [`start`, `sweep` and `inner`](#slices-and-rings), a rectangle's [radius for each corner](#round-each-corner), and room for more layers |
 
 Write the lowest version that covers what the file uses. A version 2 field
 in a file that says version 1, or says none, is an error that names the field
