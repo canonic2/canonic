@@ -7,7 +7,7 @@
     {"name": "product: shield", "color": "1d76db", "description": "Shield CLI, MCP server, hooks and policy engine"},
     {"name": "product: testrun", "color": "1d76db", "description": "Testrun CLI and MCP server for device and browser QA"},
     {"name": "product: workbench", "color": "1d76db", "description": "Workbench extension docs and releases"},
-    {"name": "product: libs", "color": "1d76db", "description": "Shared libraries: MCP, TUI, Registry, Supervisor and Agent kits, Lattice"},
+    {"name": "product: libs", "color": "1d76db", "description": "Shared Rust kits and Lattice"},
 
     {"name": "needs-triage", "color": "5319e7", "description": "New issue awaiting a priority or a status"},
     {"name": "needs-info", "color": "8b6fd6", "description": "Waiting on the filer for details or a reproduction"},
@@ -37,6 +37,9 @@
     "[Registry Kit]": "product: libs",
     "[Supervisor Kit]": "product: libs",
     "[Agent Kit]": "product: libs",
+    "[Connection Kit]": "product: libs",
+    "[Driver Kit]": "product: libs",
+    "[Workflow Kit]": "product: libs",
     "[Lattice]": "product: libs"
   },
   "triaged_labels": ["P0", "P1", "P2", "P3", "needs-info", "needs-decision", "blocked"],

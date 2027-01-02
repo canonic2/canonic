@@ -1,5 +1,8 @@
 # Develop Workflow Kit
 
+See [Rust kit checks](../../.github/CONTRIBUTING.md#rust-kit-checks) for tool
+installation and CI coverage.
+
 Run Cargo here in `packages/workflow-kit/`. Use rustup with the toolchain
 pinned in `rust-toolchain.toml`, rustfmt, Clippy and cargo-nextest. Keep
 `Cargo.lock` current and use the package's `.cargo/config.toml`.

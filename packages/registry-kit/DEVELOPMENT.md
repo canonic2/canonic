@@ -1,5 +1,8 @@
 # Development
 
+See [Rust kit checks](../../.github/CONTRIBUTING.md#rust-kit-checks) for tool
+installation and CI coverage.
+
 For application integration tests, start with
 [Test your integration](docs/guides/testing.md). This page covers contributing to
 the library itself. Run the commands below from `packages/registry-kit`.
@@ -16,6 +19,7 @@ insta and proptest.
 | Doctests | `cargo test --doc --locked --all-features` |
 | API docs | `cargo doc --locked --all-features --no-deps --document-private-items` |
 | Dependencies | `cargo deny check` |
+| Archive contents | `cargo package --list --locked` |
 | Coverage report | `cargo llvm-cov nextest --locked --all-features --html` (writes `target/llvm-cov/`) |
 | Release build | `cargo build --release --locked --all-features` |
 | Free disk space | `cargo sweep --time 3` (from cargo-sweep), while no build or test uses `target/` |

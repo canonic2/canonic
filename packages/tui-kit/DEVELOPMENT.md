@@ -1,5 +1,8 @@
 # Development
 
+See [Rust kit checks](../../.github/CONTRIBUTING.md#rust-kit-checks) for tool
+installation and CI coverage.
+
 This is one Cargo package, published as `canonic-tui-kit`, with optional `gallery` feature and
 `tui-gallery` binary. Rust nightly-2026-11-09 (rustc 1.102), Rust 2024, Cargo.lock, rustfmt, strict Clippy,
 nextest, doctests, rustdoc, cargo-deny, insta and proptest.
@@ -205,4 +208,5 @@ their generated reference pages. Keep Cargo caches between runs.
 | Documentation examples | `cargo test --doc --locked --all-features` |
 | API reference HTML | `cargo doc --locked --all-features --no-deps --document-private-items` |
 | Dependency audit | `cargo deny check` |
+| Archive contents | `cargo package --list --locked` |
 | Free disk space | `cargo sweep --time 3` (from cargo-sweep), while no build or test uses `target/` |

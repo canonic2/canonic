@@ -1,5 +1,8 @@
 # Development and checks
 
+See [Rust kit checks](../../.github/CONTRIBUTING.md#rust-kit-checks) for tool
+installation and CI coverage.
+
 Agent Kit uses Rust 2024 and a committed `Cargo.lock`. Run these commands from
 `packages/agent-kit/`, where rustup selects nightly-2026-11-09 (Rust 1.102).
 Select verification categories individually.
@@ -16,6 +19,7 @@ Select verification categories individually.
 | Documentation examples | `cargo test --doc --locked --all-features` |
 | API reference HTML | `cargo doc --locked --all-features --no-deps --document-private-items` |
 | Dependency audit | `cargo deny check` |
+| Archive contents | `cargo package --list --locked` |
 | Coverage HTML | `cargo llvm-cov nextest --locked --all-features --html` |
 | Free disk space | `cargo sweep --time 3`, while no build or test uses `target/` |
 | Resolve the lockfile from the local cache | `cargo generate-lockfile --offline` |

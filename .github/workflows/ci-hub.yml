@@ -2,7 +2,6 @@ name: Hub CI
 
 on:
   pull_request:
-    branches: [main]
     paths:
       - '.github/actions/setup-rust-macos/**'
       - '.github/workflows/cd-cli-release.yml'
