@@ -132,6 +132,51 @@ stops partway. Only a helper that is killed mid-action can leave one pressed.
 Input types into whatever field has the focus, password fields
 included.
 
+## Move naturally and show a cursor
+
+By default the pointer appears at each target at once, without any wait, and
+isolated input shows nothing on screen. `set_pointer` changes either one, until
+you call it again:
+
+```rust
+use canonic_driver_kit::{
+    desktop::{Controller, Cursor, Motion, Pointer},
+    error::Result,
+};
+
+fn introduce(desktop: &mut Controller) -> Result<()> {
+    desktop.set_pointer(Pointer {
+        motion: Motion::Natural,
+        cursor: Some(Cursor { label: "QA agent".into(), ..Cursor::default() }),
+    })
+}
+```
+
+`Motion::Natural` travels to each target the way a hand does: it speeds up, slows
+down near the target and bends a little, differently each time. Use it to test
+hover effects and menus that follow the pointer. It adds up to 1.2 seconds per
+action and needs a native timeout of at least 5 seconds. With `Shared`, the
+pointer passes over whatever lies on the way, other apps included. With
+`Isolated`, the app sees the part of the way that is inside its window, and the
+first action starts at its target unless a cursor is shown. A `Drag` travels to
+its start, then follows its own straight path. The target is checked again on
+arrival. If that returns `STALE_ELEMENT`, `TARGET_OBSCURED` or `INCONCLUSIVE`,
+the pointer moved but nothing was pressed, so you can list the surfaces and try
+again.
+
+`cursor` draws an arrow where the controller works, with the color and label you
+choose. It works with either kind of movement. Give each agent its own. It is
+only a picture: clicks go through it, and it disappears with the controller.
+Each action puts it right above the target window, so windows that cover that
+window cover the cursor too. Between actions it stays where it is, even if the
+window moves or closes.
+
+To see the cursor in a screenshot, recording or stream, set it first, then
+capture a display. With `Application` scope that still shows only your app and
+the cursor. Set `captured: false` to leave the cursor out. Two kinds of capture
+never include it: those of a single window, and those with `Application` scope
+and system sound, because macOS could add the sound of other apps with it.
+
 ## Capture and record
 
 `screenshot` returns a PNG. `record` writes a new H.264 MP4 file at up to

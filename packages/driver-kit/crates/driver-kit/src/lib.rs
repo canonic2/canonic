@@ -25,7 +25,7 @@ pub use canonic_driver_kit_core::{
     element::{self, Element, Selector},
     error, grants, hex, input, keyboard,
     locator::{self, Locator},
-    page, presentation, target, video,
+    motion, page, presentation, target, video,
 };
 
 #[cfg(feature = "android")]

@@ -86,7 +86,7 @@ mod helper {
         SurfaceId, access, application, click, json, refused,
     };
     use canonic_driver_kit::{
-        desktop::{Packet, SoundSource},
+        desktop::{Cursor, Motion, Packet, Pointer, SoundSource},
         video::Frame,
     };
     use serde_json::Value;
@@ -248,6 +248,79 @@ mod helper {
                 json!("close"),
             ]
         );
+    }
+
+    #[test]
+    fn desktop_pointer_travels_and_shows_a_cursor_only_when_asked() {
+        let helper = Helper::new();
+        let quiet = access(application(), Delivery::None, Capture::Screenshot);
+        let mut session = helper.open("no-input", quiet);
+        let error = session.set_pointer(Pointer::default()).unwrap_err();
+        assert_eq!(error.code, "PERMISSION_DENIED");
+        session.close().unwrap();
+
+        let work = access(application(), Delivery::Isolated, Capture::None);
+        let mut session = helper.open("pointer", work);
+        session.surfaces(1, None).unwrap();
+        session.input(&click([0.5, 0.5])).unwrap();
+        for label in ["A".repeat(41), "two\nlines".into()] {
+            let cursor = Some(Cursor {
+                label,
+                ..Cursor::default()
+            });
+            let error = session
+                .set_pointer(Pointer {
+                    cursor,
+                    ..Pointer::default()
+                })
+                .unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT");
+        }
+        let natural = |cursor| Pointer {
+            motion: Motion::Natural,
+            cursor,
+        };
+        session.set_pointer(natural(None)).unwrap();
+        session.input(&click([0.1, 0.1])).unwrap();
+        // Nobody would see the way to a press without a cursor.
+        session.input(&press([0.5, 0.5])).unwrap();
+        session
+            .set_pointer(natural(Some(Cursor::default())))
+            .unwrap();
+        session.input(&press([1.0, 1.0])).unwrap();
+        session.input(&Input::Text { text: "A".into() }).unwrap();
+        session.set_pointer(Pointer::default()).unwrap();
+        session.input(&click([0.5, 0.5])).unwrap();
+        session.close().unwrap();
+
+        let requests = helper.requests("pointer");
+        let ops: Vec<_> = requests.iter().map(|r| r["op"].as_str().unwrap()).collect();
+        // Without natural movement, an action costs one request and no wait.
+        assert_eq!(
+            ops,
+            [
+                "admit", "open", "surfaces", "input", "pointer", "locate", "input", "input",
+                "pointer", "locate", "input", "input", "pointer", "input", "close"
+            ]
+        );
+        assert_eq!(requests[4]["cursor"], Value::Null);
+        assert_eq!(
+            requests[8]["cursor"],
+            json!({"color":[10, 132, 255], "label":"", "captured":true})
+        );
+        for direct in [3, 7, 11, 13] {
+            assert_eq!(requests[direct]["path"], json!([]));
+        }
+        // The window is 300 by 200 at 10, 20. Both movements start at its middle,
+        // where the action before them ended. The far corner stays inside.
+        for (travelled, end) in [(6, [40.0, 40.0]), (10, [309.0, 219.0])] {
+            let path: Vec<[f64; 3]> =
+                serde_json::from_value(requests[travelled]["path"].clone()).unwrap();
+            let [_, x, y] = path[0];
+            assert!((x - 160.0).hypot(y - 120.0) < 5.0, "{x}, {y}");
+            let last = path.last().unwrap();
+            assert!((last[1] - end[0]).hypot(last[2] - end[1]) < 0.001);
+        }
     }
 
     #[test]

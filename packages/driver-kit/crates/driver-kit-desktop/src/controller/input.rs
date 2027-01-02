@@ -87,6 +87,20 @@ fn once() -> u8 {
 }
 
 impl Input {
+    /// Where the pointer goes first.
+    pub(super) fn target(&self) -> Option<(SurfaceId, [f64; 2])> {
+        match self {
+            Self::Move { surface, at }
+            | Self::Click { surface, at, .. }
+            | Self::Press { surface, at }
+            | Self::Scroll { surface, at, .. }
+            | Self::Drag {
+                surface, from: at, ..
+            } => Some((*surface, *at)),
+            Self::Key { .. } | Self::Text { .. } | Self::Focus { .. } => None,
+        }
+    }
+
     /// Resolve key names and refuse invalid values.
     pub(super) fn encode(&self, timeout: Duration) -> Result<Value> {
         match self {

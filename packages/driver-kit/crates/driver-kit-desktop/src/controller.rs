@@ -2,6 +2,7 @@
 //! host-issued grant.
 //! A grant covers the whole desktop or one running application.
 mod input;
+mod pointer;
 mod stream;
 
 use crate::{
@@ -9,7 +10,10 @@ use crate::{
     native::{Feed, Native},
     session::terminal,
 };
-use canonic_driver_kit_core::error::{Error, Result};
+use canonic_driver_kit_core::{
+    error::{Error, Result},
+    motion,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +23,7 @@ use std::{
 };
 
 pub use input::{Button, Input};
+pub use pointer::{Cursor, Motion, Pointer};
 pub use stream::{Packet, SoundSource, Stream};
 
 /// What a controller can see and reach.
@@ -140,6 +145,7 @@ pub struct Clip {
 pub struct Controller {
     native: Native,
     access: Access,
+    pointer: Pointer,
     listed: Vec<Surface>,
     feed: Feed,
     streams: u32,
@@ -165,6 +171,7 @@ impl Controller {
         Ok(Self {
             native,
             access,
+            pointer: Pointer::default(),
             listed: Vec::new(),
             feed,
             streams: 0,
@@ -205,6 +212,22 @@ impl Controller {
         Ok(Surfaces { items, next })
     }
 
+    /// Choose how the pointer moves and whether to draw a cursor, until the
+    /// next call. By default it moves at once and nothing is drawn.
+    ///
+    /// # Errors
+    /// Refuse a grant without input, a long label, and natural movement with a
+    /// native timeout under five seconds.
+    pub fn set_pointer(&mut self, pointer: Pointer) -> Result<()> {
+        if self.access.input == Delivery::None {
+            return Err(denied());
+        }
+        pointer.validate(self.native.timeout())?;
+        self.call::<bool>(&json!({"op":"pointer","cursor":pointer.cursor}), false)?;
+        self.pointer = pointer;
+        Ok(())
+    }
+
     /// Deliver one complete action. No button or key stays pressed afterwards.
     ///
     /// # Errors
@@ -221,8 +244,39 @@ impl Controller {
             return Err(denied());
         }
         let action = input.encode(self.native.timeout())?;
-        self.call::<bool>(&json!({"op":"input","action":action}), true)?;
+        let path = self.path(input)?;
+        self.call::<bool>(&json!({"op":"input","action":action,"path":path}), true)?;
         Ok(())
+    }
+
+    /// The way to an action's target: seconds from the start, then a point on
+    /// the desktop. Empty when the pointer appears there at once.
+    fn path(&mut self, input: &Input) -> Result<Vec<[f64; 3]>> {
+        // A press uses no pointer, so only a drawn cursor can show the way.
+        let unseen = matches!(input, Input::Press { .. }) && self.pointer.cursor.is_none();
+        if self.pointer.motion == Motion::Direct || unseen {
+            return Ok(Vec::new());
+        }
+        let target = input
+            .target()
+            .and_then(|(id, at)| Some((self.listed.iter().find(|s| s.id == id)?, at)));
+        // The helper refuses an unlisted surface.
+        let Some((surface, at)) = target else {
+            return Ok(Vec::new());
+        };
+        // The helper keeps the far edges inside the surface in the same way.
+        let to = [
+            surface.x + (at[0] * surface.width).min(surface.width - 1.0),
+            surface.y + (at[1] * surface.height).min(surface.height - 1.0),
+        ];
+        // Isolated input has no position before its first action.
+        let from: Vec<[f64; 2]> = self.call(&json!({"op":"locate"}), false)?;
+        let steps = from.first().map(|from| motion::natural(*from, to));
+        Ok(steps
+            .iter()
+            .flatten()
+            .map(|step| [step.after.as_secs_f64(), step.at[0], step.at[1]])
+            .collect())
     }
 
     /// Capture one surface as PNG. With application scope, a display shows

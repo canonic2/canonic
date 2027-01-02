@@ -14,14 +14,20 @@ def send(kind, stream, payload=b"", keyframe=0, width=0, height=0, micros=0):
 
 
 window = dict(id=dict(kind="window", id=7), title="Acme", pid=42, x=10, y=20, width=300, height=200)
+# Where input last pointed. Empty before the first action, like the real helper's.
+spot = []
 # A system library can log before the first packet.
 print("Acme library: DKL loaded", file=sys.stderr, flush=True)
 with (Path(sys.argv[1]) / scenario).open("x") as log:
     for line in sys.stdin:
         request = json.loads(line)
         op = request["op"]
-        print(json.dumps(request.get("action", op), sort_keys=True), file=log, flush=True)
+        entry = request if scenario == "pointer" else request.get("action", op)
+        print(json.dumps(entry, sort_keys=True), file=log, flush=True)
         reply = {"ok": True}
+        if op == "input" and "at" in request["action"]:
+            x, y = request["action"]["at"]
+            spot = [[window["x"] + x * window["width"], window["y"] + y * window["height"]]]
         if op == "admit":
             access = request["access"]
             if scenario == "downgrade":
@@ -34,6 +40,8 @@ with (Path(sys.argv[1]) / scenario).open("x") as log:
                 window | dict(id=dict(kind="window", id=n), title="A" * 300_000 if n == 9 else "Acme")
                 for n in ids
             ]}
+        elif op == "locate":
+            reply = {"ok": spot}
         elif op == "input" and scenario == "obscured":
             press = request["action"]["kind"] == "press"
             reply = {"error": "ELEMENT_NOT_FOUND" if press else "TARGET_OBSCURED"}

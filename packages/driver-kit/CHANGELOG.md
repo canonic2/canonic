@@ -16,8 +16,11 @@
   screenshots, MP4 recordings and live H.264 streams, with system and microphone
   sound when you grant them. Grant one application or the whole desktop.
   For one application, input can leave the operator's pointer and keyboard
-  alone. `Input::Press` also works in background apps that ignore clicks. See
+  alone. `Input::Press` also works in background apps that ignore clicks.
+  `Controller::set_pointer` adds natural movement between actions and a drawn
+  cursor with your own color and label. See
   [Control a desktop](docs/desktop-control.md).
+- Plan natural pointer movement for any target with `motion::natural`.
 - Show any live H.264 source in private viewers with `Media::video_preview`.
 - **Breaking**. Applications own their tool catalogs, CLI translation, playback
   schemas, batch policy, UI pages and diagnostic plans. Migrate callers of

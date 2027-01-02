@@ -3,7 +3,8 @@ use super::{
     selector,
 };
 use canonic_driver_kit::desktop::{
-    Access, Button, Capture, Controller, Delivery, Input, Packet, Scope, Sound,
+    Access, Button, Capture, Controller, Cursor, Delivery, Input, Motion, Packet, Pointer, Scope,
+    Sound, SurfaceId,
     native::{MACOS_AGENT, MACOS_CONTROLLER, MACOS_OWNER},
 };
 use std::{
@@ -197,6 +198,69 @@ fn desktop_native_controller_checks_the_application_before_permissions() {
     assert_eq!(open(target), "STALE_TARGET");
 }
 
+/// The average column of the magenta pixels in a screenshot, if it has any.
+fn magenta(fixture: &Fixture, png: &[u8]) -> Option<usize> {
+    let (picture, bitmap) = (fixture.0.join("shot.png"), fixture.0.join("shot.bmp"));
+    fs::write(&picture, png).unwrap();
+    let status = Command::new("/usr/bin/sips")
+        .args(["-s", "format", "bmp"])
+        .arg(&picture)
+        .arg("--out")
+        .arg(&bitmap)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let data = fs::read(bitmap).unwrap();
+    let number = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let (pixels, width, size) = (number(10), number(18), number(28) >> 3 & 0xF);
+    let row = (width * size).next_multiple_of(4);
+    let columns: Vec<_> = data[pixels..]
+        .chunks(row)
+        .flat_map(|row| row.chunks_exact(size).take(width).enumerate())
+        // Red and blue are equal, so their order doesn't matter. Displays vary the exact color.
+        .filter(|(_, pixel)| pixel[0] > 200 && pixel[1] < 100 && pixel[2] > 200)
+        .map(|(column, _)| column)
+        .collect();
+    (columns.len() > 50).then(|| columns.iter().sum::<usize>() / columns.len())
+}
+
+/// The cursor appears in display captures when asked, and follows the pointer.
+fn shows_its_cursor(fixture: &Fixture, controller: &mut Controller, window: SurfaceId) {
+    let surfaces = controller.surfaces(100, None).unwrap().items;
+    let target = surfaces.iter().find(|s| s.id == window).unwrap();
+    let display = surfaces
+        .iter()
+        .find(|s| {
+            matches!(s.id, SurfaceId::Display(_))
+                && (s.x..s.x + s.width).contains(&target.x)
+                && (s.y..s.y + s.height).contains(&target.y)
+        })
+        .unwrap()
+        .id;
+    let mut show = |captured| {
+        let cursor = Some(Cursor {
+            color: [255, 0, 255],
+            label: "Acme agent".into(),
+            captured,
+        });
+        let motion = Motion::Natural;
+        controller.set_pointer(Pointer { motion, cursor }).unwrap();
+        magenta(fixture, &controller.screenshot(display).unwrap())
+    };
+    assert_eq!(show(false), None);
+    let before = show(true).unwrap();
+    controller
+        .input(&Input::Move {
+            surface: window,
+            at: [0.05, 0.9],
+        })
+        .unwrap();
+    // The cursor started in the middle of a 180-point window.
+    let after = magenta(fixture, &controller.screenshot(display).unwrap()).unwrap();
+    assert!(after + 60 < before, "{before} to {after}");
+}
+
 #[test]
 #[ignore = "requires an explicitly selected live macOS desktop, Accessibility and Screen Recording"]
 fn desktop_live_controller_clicks_and_records_one_background_application() {
@@ -243,6 +307,7 @@ fn desktop_live_controller_clicks_and_records_one_background_application() {
         assert!(std::time::Instant::now() < until, "window did not appear");
         std::thread::sleep(Duration::from_millis(100));
     };
+    shows_its_cursor(&fixture, &mut controller, window);
     let file = fixture.0.join("clip.mp4");
     controller
         .record(window, &file, Duration::from_secs(30))
