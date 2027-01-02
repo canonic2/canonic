@@ -58,7 +58,7 @@ mod api;
 #[cfg(feature = "aws-api")]
 pub(super) use api::Api;
 
-fn arn<'a>(value: &'a str, region: &str) -> Result<&'a str> {
+pub(super) fn arn<'a>(value: &'a str, region: &str) -> Result<&'a str> {
     let parts: Vec<_> = value.split(':').collect();
     if let [
         "arn",

@@ -270,7 +270,7 @@ type Step0 = Result<(), Box<Failure>>;
 /// Runs the goal at `path`.
 pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) -> GoalResult {
     let started = Instant::now();
-    let goal = match super::load(&project.root, path, &options.inputs) {
+    let mut goal = match super::load(&project.root, path, &options.inputs) {
         Ok(goal) => goal,
         Err(error) => {
             let mut result = GoalResult::new(path, Status::Failed, Some(*error));
@@ -280,7 +280,24 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
     };
     let mut result = GoalResult::new(path, Status::Passed, None);
     result.tags = goal.plan.tags().to_vec();
-    let timeout = options.timeout;
+    let mut timeout = options.timeout;
+    if !goal.grants.is_empty() {
+        let deadline = started + options.timeout;
+        if goal
+            .grants
+            .resolve(&mut goal.mask, deadline)
+            .await
+            .is_none()
+        {
+            result.status = Status::Failed;
+            result.failure = Some(Failure {
+                message: "Could not authorize the selected test credential".into(),
+                ..Failure::default()
+            });
+            return result;
+        }
+        timeout = deadline.saturating_duration_since(Instant::now());
+    }
     let mut runner = Runner::new(project, path, options, &goal);
     let mut programs = workflow::Programs::default();
     let mut outcome =
@@ -290,7 +307,10 @@ pub(crate) async fn run(project: &CliProject, path: &Path, options: &Options) ->
             Ok(outcome) => outcome,
             Err(_) => Err(runner.failure(
                 runner.line,
-                format!("The goal did not finish within {} s", timeout.as_secs()),
+                format!(
+                    "The goal did not finish within {} s",
+                    options.timeout.as_secs()
+                ),
             )),
         };
     if outcome.is_err() && runner.showing == Showing::Terminal {

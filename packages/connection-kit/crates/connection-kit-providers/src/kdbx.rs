@@ -127,6 +127,83 @@ impl Resolver for Reader {
 
 #[cfg(test)]
 #[test]
+#[ignore = "creates and opens a disposable encrypted KDBX4 account"]
+fn disposable_database_supports_discovery_and_read_with_only_the_right_factor() {
+    use crate::directory::{Directory, Limit, Query, Status};
+    use std::{path::Path, time::Duration};
+    struct Fixture {
+        path: PathBuf,
+        password: String,
+    }
+    impl Host for Fixture {
+        fn keychain(&self, entry: &str) -> Result<Zeroizing<String>> {
+            assert_eq!(entry, "fixture");
+            Ok(Zeroizing::new(self.password.clone()))
+        }
+        fn private_file(&self, path: &Path, limit: usize) -> Option<Zeroizing<Vec<u8>>> {
+            if path != self.path || path.metadata().ok()?.len() > limit as u64 {
+                return None;
+            }
+            std::fs::read(path).ok().map(Zeroizing::new)
+        }
+    }
+    let temp = tempfile::tempdir().expect("isolated account");
+    let path = temp.path().join("fixture.kdbx");
+    let mut host = Fixture {
+        path: path.clone(),
+        password: "local-test-factor".to_owned(),
+    };
+    let mut database = db::Database::new();
+    let id = {
+        let mut root = database.root_mut();
+        let mut item = root.add_entry();
+        item.set_unprotected(db::fields::TITLE, "Test service");
+        item.set_protected(db::fields::PASSWORD, "synthetic-only");
+        item.id().uuid().to_string()
+    };
+    let key = DatabaseKey::new().with_password(&host.password);
+    database
+        .save(&mut std::fs::File::create(&path).expect("create"), key)
+        .expect("encrypt");
+    drop(database);
+    let d = Directory::KeePass {
+        database: &path,
+        password_entry: Some("fixture"),
+        key_file: None,
+    };
+    let until = Instant::now() + Duration::from_secs(60);
+    let page = d
+        .list(
+            &host,
+            Query::Items {
+                vault: "database",
+                search: "SERVICE",
+            },
+            Limit::default(),
+            None,
+            until,
+        )
+        .expect("search");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, id);
+    let reader = Reader {
+        database: path.clone(),
+        password_entry: Some("fixture".into()),
+        key_file: None,
+        entry_uuid: id,
+        field: Field::Password,
+    };
+    assert_eq!(
+        reader.resolve(&host, until).expect("read"),
+        "synthetic-only"
+    );
+    host.password = "wrong-factor".into();
+    assert_eq!(d.status(&host, until).expect("status"), Status::SignedOut);
+    assert!(reader.resolve(&host, until).is_err());
+}
+
+#[cfg(test)]
+#[test]
 fn database_requires_an_unlock_factor_and_private_file_access() {
     struct Empty;
     impl Host for Empty {}

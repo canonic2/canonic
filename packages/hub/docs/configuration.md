@@ -296,7 +296,7 @@ a matching environment entry. A declaration such as
 `DB_PORT`. You can use a distinct name such as
 `DATABASE_PORT: "${hub.ports.STACK_DB_PORT}"` or pass the token as an argument.
 
-`secret_grants` in `hub.yml` can suggest a Doppler source and exact development
+`secret_grants` in `hub.yml` can suggest a provider field and exact development
 destinations for host review. See [reviewing a suggested grant](process-secrets.md#review-a-project-suggested-grant).
 
 ## Choose where environment values come from

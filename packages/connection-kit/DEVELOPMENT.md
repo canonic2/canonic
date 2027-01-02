@@ -55,6 +55,22 @@ delete OS credentials or keychains. Run them only with explicit permission.
 On Linux, native builds need a C toolchain and pkg-config for vendored
 D-Bus dependencies.
 
+## Disposable acceptance
+
+With approval, select one test at a time. The macOS process check
+requires Google Chrome in Applications and `sandbox-exec`. A separate
+child attempts shell and file access to synthetic controller artifacts
+and a connection to the isolated Chrome debugger. The parent confirms
+that the debugger answers and headless Chrome captured its local fixture.
+The child receives a single mutual TLS outcome. This test does not
+certify an unrestricted shell on the same account or a deployed VM.
+
+```sh
+cargo nextest run --locked -p canonic-connection-kit-credentials --lib --run-ignored only sandboxed_process_receives_only_an_outcome
+cargo nextest run --locked -p canonic-connection-kit-providers --features keepass-db --lib --run-ignored only disposable_database_supports_discovery
+cargo nextest run --locked -p canonic-connection-kit-store --all-features --lib --run-ignored only native_keychain_recovers_headless_fragment_collisions
+```
+
 ## Build and verify
 
 Use the pinned Rust 1.102 nightly with edition 2024. Install cargo-nextest,

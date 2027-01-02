@@ -56,6 +56,40 @@ copies already handed off. The host owns audit, consent, browser isolation
 and sign-out. Separate the controller from agents with shell or debugger
 access. Rust types alone cannot isolate processes under one user.
 
+## Share a resource with a team
+
+Share the item in the manager and grant access to each user or service
+identity. Commit a `providers::shared::ProviderSource` for the selected
+field. The link contains resource names that everyone with repository
+access can read. Use stable IDs and avoid sensitive names.
+
+| Resource | Example project link |
+| --- | --- |
+| 1Password | `{kind: 1password, reference: 'op://team/service/password'}` |
+| Vault KV v2 or OpenBao | `{kind: vault, mount: kv, path: apps/dev, field: token}` or use `kind: openbao` |
+| Doppler | `{kind: doppler, project: shop, config: dev, key: API_KEY}` |
+| Bitwarden | `{kind: bitwarden, item: site, field: password}` |
+| Keeper | `{kind: keeper, record_uid: ABCDEFGHIJKLMNOPQRSTUV, field: password}` |
+| Proton Pass | `{kind: proton-pass, share: team, item: site, field: username}` |
+| Pulumi ESC | `{kind: pulumi-esc, environment: team/app/dev, property: db.password}` |
+| AWS Secrets Manager | `{kind: aws-secrets-manager, region: us-east-1, secret_arn: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:shop-abc123', json_key: token}` |
+| Infisical | `{kind: infisical, project_id: shop, environment: dev, secret_path: /qa, secret: TOKEN}` |
+| Akeyless | `{kind: akeyless, name: /team/token}` |
+| Bitwarden Secrets Manager | `{kind: bitwarden-secrets-manager, secret_id: secret-id}` |
+| LastPass, Dashlane or NordPass | `{kind: lastpass, item: item-id, field: password}` or use `dashlane` or `nordpass` |
+| Google Secret Manager | `{kind: google-secret-manager, project_number: '123456789012', secret: token, version: '3'}` |
+| Azure Key Vault | `{kind: azure-key-vault, secret: api-key}` |
+| CyberArk Conjur | `{kind: cyberark-conjur, variable: app/token}` |
+
+Parse the host's full `Provider` separately and require
+`source.matches(&provider)` before access. Pin project, destination,
+profile, account and use independently. A 1Password Connect binding
+and a CLI binding can both serve the same reference. The host decides
+which transport to use. Keep endpoints, login state, binaries and all
+authentication material in private host configuration. Use
+`provider.shared_source()` for safe previews. It returns `None` for
+local-only or unsupported bindings.
+
 ## Select a provider
 
 `providers::ADAPTERS` describes compiled readers. Inspecting the catalog
@@ -135,6 +169,20 @@ Use a bounded worker for SDK calls and database parsing. An elapsed deadline
 stops delivery. Synchronous SDK calls or a database unlock can still be running
 when the deadline passes.
 
+## Choose a vendor runtime
+
+For LastPass, Dashlane, NordPass and Proton Pass, provision the vendor
+client on the trusted host. The supported readers use the vendor's
+[LastPass CLI](https://github.com/lastpass/lastpass-cli),
+[Dashlane CLI](https://cli.dashlane.com/personal/secrets/read),
+[NordPass CLI](https://support.nordpass.com/hc/en-us/articles/51095299365137-How-to-use-NordPass-CLI)
+and [Proton Pass CLI](https://developer.proton.me/pass-cli). Check the
+profile before delegating a login. Proton Pass OTP requires the exact
+share, item and [TOTP field](https://protonpass.github.io/pass-cli/commands/item/#totp).
+SOPS offers a [Go decryption library](https://pkg.go.dev/github.com/getsops/sops/v3/decrypt).
+This Rust reader invokes the installed SOPS tool to use the host's key
+configuration. Keep decrypted file contents on the controller.
+
 ## Browse a trusted account
 
 Use `providers::directory::Directory` from a controller-owned account picker.
@@ -175,9 +223,12 @@ Use `status` to probe the current session. Treat errors as inconclusive.
 | `Bitwarden` | Current CLI account, folders as vaults, login items and fields. Use `null` for unfiled items. | Sync the unlocked vault |
 | `KeePass` | Database, entry UUIDs and login fields | Reopens the database per call |
 | `Vault` | Token status for Vault or OpenBao | Renew the current renewable token |
+| `VaultKv` | One mount, immediate items under a fixed prefix and top-level fields via [KV v2 metadata and subkeys](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2). Use an empty prefix for the root. | Renew the current renewable token |
+| `Doppler` | One project and config, [static secret names](https://docs.doppler.com/reference/secrets-names) and the computed field | Supply a current token |
+| `LastPass` | CLI session status only | Check the signed-in profile for remote changes with `ls --sync=now` |
 
 Refresh never extends a grant. Bind a current code through the login's
-`otp` field, using `bitwarden-otp`, `vault-totp` or an OTP attribute on
+`otp` field, using `bitwarden-otp`, `vault-totp`, `proton-pass-otp` (share, item, field and executable) or an OTP attribute on
 `1password-cli`. These readers reject nonnumeric results and preserve
 leading zeroes. Never select a seed or recovery key as a code.
 

@@ -13,6 +13,7 @@ mod capture;
 mod catalog;
 pub mod cli;
 mod configuration;
+mod credential_links;
 use canonic_driver_kit_control::control;
 pub use canonic_driver_kit_ios::{device, device_media, usbmux};
 mod device_setup;

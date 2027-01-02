@@ -8,6 +8,7 @@ mod bitwarden;
 #[cfg(feature = "keepass-db")]
 mod keepass;
 mod one_password;
+mod scoped;
 #[cfg(test)]
 mod tests;
 
@@ -22,9 +23,26 @@ pub enum Directory<'a> {
         executable: &'a Path,
         account: &'a str,
     },
+    LastPass {
+        executable: &'a Path,
+    },
     Bitwarden {
         executable: &'a Path,
         session_entry: &'a str,
+    },
+    /// Only immediate item names in this KV v2 folder. Use an empty prefix for the root.
+    VaultKv {
+        endpoint: &'a str,
+        token_entry: &'a str,
+        namespace: Option<&'a str>,
+        mount: &'a str,
+        prefix: &'a str,
+    },
+    /// Static names in one config. The project is fixed by the controller.
+    Doppler {
+        project: &'a str,
+        config: &'a str,
+        token_entry: &'a str,
     },
     /// Vault and `OpenBao` token management. Renewal requires an explicit call.
     Vault {
@@ -155,7 +173,7 @@ impl Directory<'_> {
     #[must_use]
     pub fn supports(&self, query: Query<'_>) -> bool {
         match self {
-            Self::Vault { .. } => false,
+            Self::Vault { .. } | Self::LastPass { .. } => false,
             Self::OnePassword { .. } | Self::Bitwarden { .. } => true,
             _ => query != Query::Accounts,
         }
@@ -163,7 +181,13 @@ impl Directory<'_> {
 
     #[must_use]
     pub fn can_refresh(&self) -> bool {
-        matches!(self, Self::Bitwarden { .. } | Self::Vault { .. })
+        matches!(
+            self,
+            Self::LastPass { .. }
+                | Self::Bitwarden { .. }
+                | Self::Vault { .. }
+                | Self::VaultKv { .. }
+        )
     }
     /// Query metadata once. Search text is filtered locally and never goes into argv.
     /// # Errors
@@ -213,7 +237,26 @@ impl Directory<'_> {
                 executable,
                 session_entry,
             } => bitwarden::Client::new(host, executable, session_entry, deadline)?.list(query),
-            Self::Vault { .. } => Err(unsupported()),
+            Self::Vault { .. } | Self::LastPass { .. } => Err(unsupported()),
+            Self::VaultKv {
+                endpoint,
+                token_entry,
+                namespace,
+                mount,
+                prefix,
+            } => scoped::Kv {
+                endpoint,
+                token_entry,
+                namespace,
+                mount,
+                prefix,
+            }
+            .list(host, query, deadline),
+            Self::Doppler {
+                project,
+                config,
+                token_entry,
+            } => scoped::doppler(host, project, config, token_entry, query, deadline),
             #[cfg(feature = "keepass-db")]
             Self::KeePass {
                 database,
@@ -266,10 +309,20 @@ impl Directory<'_> {
                 executable,
                 account,
             } => one_password::status(host, executable, account, deadline),
+            Self::LastPass { executable } => {
+                crate::cli::lastpass_status(executable, &crate::home(host, "lastpass")?, deadline)
+                    .map(|()| Status::Authenticated)
+            }
             Self::Vault {
                 endpoint,
                 token_entry,
                 namespace,
+            }
+            | Self::VaultKv {
+                endpoint,
+                token_entry,
+                namespace,
+                ..
             } => crate::vault::lookup_token(host, endpoint, token_entry, namespace, deadline)
                 .map(|()| Status::Authenticated),
             _ => self
@@ -283,7 +336,7 @@ impl Directory<'_> {
         }
     }
 
-    /// Explicitly sync a Bitwarden vault or renew a renewable Vault or `OpenBao` token.
+    /// Explicitly sync a Bitwarden or `LastPass` vault or renew a Vault or `OpenBao` token.
     /// This never extends a local delegation. Other readers re-fetch on dispatch.
     /// # Errors
     /// Refuses unsupported operations, failed renewal or synchronization and late replies.
@@ -294,10 +347,28 @@ impl Directory<'_> {
                 executable,
                 session_entry,
             } => bitwarden::Client::new(host, executable, session_entry, deadline)?.sync()?,
+            Self::LastPass { executable } => {
+                let home = crate::home(host, "lastpass")?;
+                crate::cli::lastpass_status(executable, &home, deadline)?;
+                crate::cli::output(
+                    executable,
+                    // A pending upload queue is independent of a remote rotation.
+                    &["ls", "--sync=now", "--format=%ai", "--color=never"],
+                    Some(&home),
+                    &[],
+                    deadline,
+                )?;
+            }
             Self::Vault {
                 endpoint,
                 token_entry,
                 namespace,
+            }
+            | Self::VaultKv {
+                endpoint,
+                token_entry,
+                namespace,
+                ..
             } => crate::vault::renew_token(host, endpoint, token_entry, namespace, deadline)?,
             _ => return Err(unsupported()),
         }

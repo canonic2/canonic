@@ -186,7 +186,7 @@ fn invalid_record(error: impl std::fmt::Display) -> Error {
 
 fn covers(grant: &Grant, project: &Path, suggestion: &Suggestion) -> bool {
     grant.project == project
-        && grant.provider.source() == json!(suggestion.provider)
+        && suggestion.provider.matches(&grant.provider)
         && suggestion
             .destinations
             .iter()
@@ -264,11 +264,9 @@ impl Review {
             .flatten()
             .filter(|destination| !destinations.contains(destination))
             .collect();
-        let previous_source = previous.map(|grant| grant.provider.source());
-        let provider = json!(self.suggestion.provider);
-        let source_changed = previous_source
-            .as_ref()
-            .is_some_and(|source| *source != provider);
+        let previous_source = previous.and_then(|grant| grant.provider.shared_source());
+        let provider = &self.suggestion.provider;
+        let source_changed = previous.is_some() && previous_source.as_ref() != Some(provider);
         let approved = previous.is_some() && !source_changed && added.is_empty();
         json!({"grant":self.name,"project":self.project,"project_id":self.record.project_id,"approval_file":self.record.path,"provider":provider,"destinations":destinations,
             "approved":approved, "source_changed":source_changed, "previous_provider":previous_source,
@@ -368,12 +366,31 @@ mod tests {
         assert_eq!(review(&suggestion).view()["approved"], false);
         suggestion.destinations.pop();
         let crate::features::configuration::secrets::ProviderSource::Doppler { config, .. } =
-            &mut suggestion.provider;
+            &mut suggestion.provider
+        else {
+            panic!("expected Doppler")
+        };
         *config = "prod".into();
         let view = review(&suggestion).view();
         assert_eq!(view["approved"], false);
         assert_eq!(view["previous_provider"]["config"], "dev");
         assert_eq!(view["provider"]["config"], "prod");
         assert!(view.get("auth").is_none());
+
+        let previous = record().load(&project).unwrap().unwrap();
+        let mut pinned = record().load(&project).unwrap().unwrap();
+        pinned.provider=serde_json::from_value(json!({"kind":"1password-cli","reference":"op://team/app/token","executable":"/private/op","account":"private-account"})).unwrap();
+        record().publish(Some(&previous), &pinned).unwrap();
+        suggestion.provider =
+            serde_json::from_value(json!({"kind":"1password","reference":"op://team/app/token"}))
+                .unwrap();
+        let view = review(&suggestion).view();
+        assert_eq!(view["approved"], true);
+        assert!(!view.to_string().contains("private-account"));
+        assert!(!view.to_string().contains("/private/op"));
+        suggestion.provider =
+            serde_json::from_value(json!({"kind":"1password","reference":"op://team/other/token"}))
+                .unwrap();
+        assert_eq!(review(&suggestion).view()["approved"], false);
     }
 }

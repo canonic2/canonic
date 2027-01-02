@@ -3,6 +3,7 @@
 //! Test bindings are intentionally short-lived. Even a workflow with the
 //! same alias as a signed-in account needs an explicit test endpoint.
 mod agents;
+mod grants;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +28,7 @@ pub(super) struct Prepared {
     pub(super) scripts: BTreeMap<String, String>,
     pub(super) secrets: Secrets,
     pub(super) connections: Arc<Connections>,
+    pub(super) grants: grants::Pending,
     /// Bound only for a workflow that asks an agent.
     pub(super) agents: Option<Agents>,
 }
@@ -145,11 +147,17 @@ struct Binding {
     authentication: Authentication,
     access: Access,
     token: Option<String>,
+    grant: Option<grants::Grant>,
 }
 
-fn bindings(plan: &Workflow, inputs: &Inputs) -> Result<(Connections, Vec<String>), SyntaxError> {
+fn bindings(
+    root: &Path,
+    plan: &Workflow,
+    inputs: &Inputs,
+) -> Result<(Connections, Vec<String>, grants::Pending), SyntaxError> {
     let memory = Arc::new(Memory::default());
     let mut connections = Connections::new(memory.clone());
+    let mut pending = grants::Pending::new(memory.clone());
     let mut tokens = Vec::new();
     let mut names = BTreeSet::new();
     for alias in plan.connections() {
@@ -166,10 +174,17 @@ fn bindings(plan: &Workflow, inputs: &Inputs) -> Result<(Connections, Vec<String
             .map_err(|_| invalid())?;
         let account = Account::new("testrun", alias, &binding.endpoint, binding.authentication)
             .map_err(|_| invalid())?;
-        match (binding.authentication, binding.token) {
-            (Authentication::Anonymous, None) => {}
-            (Authentication::Anonymous, Some(_)) | (_, None) => return Err(invalid()),
-            (_, Some(token)) => {
+        match (binding.authentication, binding.token, binding.grant) {
+            (Authentication::Anonymous, None, None) => {}
+            (Authentication::Anonymous, _, _) | (_, None, None) | (_, Some(_), Some(_)) => {
+                return Err(invalid());
+            }
+            (_, None, Some(grant)) => {
+                pending
+                    .stage(root, alias, account.clone(), grant)
+                    .ok_or_else(invalid)?;
+            }
+            (_, Some(token), None) => {
                 let secret = Secret {
                     access_token: token.clone(),
                     refresh_token: None,
@@ -185,7 +200,7 @@ fn bindings(plan: &Workflow, inputs: &Inputs) -> Result<(Connections, Vec<String
             .bind(alias, account, binding.access)
             .map_err(|_| invalid())?;
     }
-    Ok((connections, tokens))
+    Ok((connections, tokens, pending))
 }
 
 pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Prepared, SyntaxError> {
@@ -210,7 +225,7 @@ pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Prepa
         return Err(declaration("Two secrets name the same test variable"));
     }
     let secrets = Secrets::resolve(plan.secrets().iter().cloned(), inputs).map_err(declaration)?;
-    let (connections, tokens) = bindings(&plan, inputs)?;
+    let (connections, tokens, grants) = bindings(root, &plan, inputs)?;
     let mask = secrets.mask_with(&tokens);
     let agents = plan
         .required()
@@ -219,6 +234,7 @@ pub(super) fn load(root: &Path, source: String, inputs: &Inputs) -> Result<Prepa
         .transpose()
         .map_err(declaration)?;
     let mut workflow = Prepared {
+        grants,
         plan,
         arguments,
         source,

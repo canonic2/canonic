@@ -20,6 +20,7 @@ mod local;
 pub use keychain::system_password;
 mod one_password;
 mod pulumi;
+pub mod shared;
 mod vault;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
@@ -211,6 +212,7 @@ pub static ADAPTERS: &[&Adapter] = &[
     &Adapter::for_provider::<local::LastPass>(),
     &Adapter::for_provider::<local::Dashlane>(),
     &Adapter::for_provider::<local::ProtonPass>(),
+    &Adapter::for_provider::<local::ProtonOtp>(),
     &Adapter::for_provider::<local::NordPass>(),
     &Adapter::for_provider::<local::KeePass>(),
     &Adapter::for_provider::<local::Sops>(),
@@ -237,15 +239,6 @@ pub struct Provider {
 }
 
 impl Provider {
-    #[must_use]
-    pub fn source(&self) -> Value {
-        let mut source = self.binding.clone();
-        if let Some(map) = source.as_object_mut() {
-            map.retain(|key, _| key != "auth");
-        }
-        source
-    }
-
     #[must_use]
     pub fn name(&self) -> &'static str {
         self.id

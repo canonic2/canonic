@@ -10,7 +10,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const ORIGIN: &str = "https://api.doppler.com";
+pub(super) const ORIGIN: &str = "https://api.doppler.com";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

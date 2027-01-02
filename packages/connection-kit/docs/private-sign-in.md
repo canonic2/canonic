@@ -54,7 +54,7 @@ show the user the origin and `Mediator::instructions()`.
 | --- | --- |
 | `apple-passwords` | Safari on macOS with [Passwords AutoFill](https://support.apple.com/guide/safari/ibrwf71ba236/mac) enabled |
 | `google-password-manager` | Chrome with an approved [Google Password Manager](https://support.google.com/chrome/answer/95606?hl=en) profile |
-| `roboform` | Chrome with the [RoboForm extension](https://help.roboform.com/hc/en-us/articles/115005702767-How-to-log-in-to-a-site) installed and unlocked |
+| `roboform` | Chrome or a dedicated Firefox profile with the [RoboForm extension](https://help.roboform.com/hc/en-us/articles/115005702767-How-to-log-in-to-a-site) installed and unlocked |
 
 For example, the controller can use this driver with `Approval::serve`:
 
@@ -73,8 +73,12 @@ fn handoff(
 }
 ```
 
-The browser opens after consent and a fresh grant check. The user chooses
-the matching account and approves filling. This flow cannot detect which
-extension filled the page or verify the resulting session. A successful
-launch returns `AwaitingUser`. It never reads the vault or asserts login
-success. Sign-out and cleanup of the dedicated profile belong to the host.
+A successful launch in this example returns `AwaitingUser`. The browser
+does not report which extension filled the page. Where the service can
+confirm sign-in, use `Browser::open_verified` with a `Verification` and a
+trusted completion callback. Check a fresh, single-use transaction on
+the service for this exact origin and attempt. Return the verified
+identity or `None` while pending. Never accept page text, a screenshot or
+the caller's identity claim as proof. An identity mismatch, expiry or
+revocation prevents success. Sign-out and cleanup of the dedicated
+profile belong to the host.

@@ -22,6 +22,34 @@ impl Host for Profile {
 }
 
 const SITE: &str = "https://app.example.com";
+
+#[test]
+fn shared_login_pins_origin_and_every_field_without_provider_access() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join("testrun.credentials.yml");
+    let mut broker = Broker::new(Arc::new(Profile(root.to_path_buf())));
+    let mut bind = |link: &Value| {
+        fs::write(&file, json!({"logins":{"staff":link}}).to_string()).unwrap();
+        let credential=serde_json::from_value(json!({"type":"login","password":{"kind":"1password-cli","account":"work","executable":"/test/op","reference":"op://team/site/password"}})).unwrap();
+        bind_shared(&mut broker, root, "staff", SITE, credential)
+    };
+    let login = json!({"origin":SITE,"password":{"kind":"1password","reference":"op://team/site/password"}});
+    for (key, value) in [
+        ("origin", json!("https://other.example.com")),
+        (
+            "password",
+            json!({"kind":"1password","reference":"op://team/other/password"}),
+        ),
+        ("otp", json!({"kind":"bitwarden-otp","item":"other"})),
+        ("token", json!("private")),
+    ] {
+        let mut altered = login.clone();
+        altered[key] = value;
+        assert!(bind(&altered).is_err());
+    }
+    assert!(bind(&login).is_ok());
+}
 struct Page {
     frame: Reference,
     accepted: bool,
