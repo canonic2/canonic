@@ -1,14 +1,7 @@
-//! Records an exploratory session as a goal file.
-//!
-//! Every action is kept with the condition it relied on: an explicit `wait`
-//! the agent ran, or, when the agent acted on what it observed, a wait
-//! synthesized from that observation (see `screen_anchor`). The saved goal
-//! therefore replays without fixed sleeps.
-
+//! Record replayable program sessions as version 1 workflows.
 use super::{Kind, Launch, Session, WaitFor};
 use crate::error::{Error, Result};
-use crate::goal::syntax::{VIOLATION_OPERATIONS, quote_word};
-use crate::isolation::Violation;
+use canonic_workflow_kit::Workflow;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -16,16 +9,30 @@ use std::sync::Mutex;
 const MAX_STEPS: usize = 2000;
 
 #[derive(Default)]
+enum Anchor {
+    #[default]
+    None,
+    Screen(String),
+    Waited,
+}
+
+#[derive(Default)]
 struct State {
-    steps: Vec<String>,
-    /// The wait step, from what the agent last saw, that anchors the next
-    /// action.
-    anchor: Option<String>,
-    /// Whether a wait already precedes the next action.
-    waited: bool,
-    /// Text typed into a command's stdin, saved as an inline file.
+    steps: Vec<Value>,
+    anchor: Anchor,
+    services: Vec<String>,
     stdin: String,
-    overflow: bool,
+    unsupported: Option<&'static str>,
+}
+
+impl State {
+    fn push(&mut self, step: Value) {
+        if self.steps.len() < MAX_STEPS {
+            self.steps.push(step);
+        } else {
+            self.unsupported = Some("too many steps");
+        }
+    }
 }
 
 /// The recording of one session.
@@ -40,7 +47,6 @@ impl Recorder {
         Self {
             kind,
             launch: launch.clone(),
-            // Stdin given at connect replays as the goal's stdin file.
             state: Mutex::new(State {
                 stdin: launch
                     .stdin
@@ -58,206 +64,188 @@ impl Recorder {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn push(state: &mut State, step: String) {
-        if state.steps.len() < MAX_STEPS {
-            state.steps.push(step);
-        } else {
-            state.overflow = true;
+    pub(super) fn fixtures(&self, services: Vec<String>, has_params: bool) {
+        let mut state = self.lock();
+        state.services = services;
+        if has_params {
+            state.unsupported = Some("custom fixture parameters");
         }
     }
 
-    /// Records an action that succeeded, preceded by the wait it relied on:
-    /// an explicit wait, or what the agent last observed.
+    pub(super) fn failed_exchange(&self) {
+        self.lock().unsupported = Some("failed MCP request");
+    }
+
     pub(crate) fn act(&self, action: &Value) {
         let mut state = self.lock();
-        if !state.waited
-            && let Some(anchor) = state.anchor.take()
-            && self.kind != Kind::Mcp
-        {
-            Self::push(&mut state, anchor);
+        if let Anchor::Screen(text) = std::mem::take(&mut state.anchor) {
+            state.push(json!({"terminal":"expect","with":{"text":text}}));
         }
-        state.waited = false;
-        state.anchor = None;
-        let text = || action["text"].as_str().unwrap_or_default().to_owned();
-        let step = match (self.kind, action["action"].as_str().unwrap_or_default()) {
+        let op = action["action"].as_str().unwrap_or_default();
+        let mut step = match (self.kind, op) {
             (Kind::Command, "type" | "paste") => {
-                state.stdin.push_str(&text());
-                None
+                state
+                    .stdin
+                    .push_str(action["text"].as_str().unwrap_or_default());
+                return;
             }
-            (Kind::Command, "close_stdin") => None,
-            (_, "type") => Some(format!("type {}", quote_word(&text()))),
-            (_, "paste") => Some(format!("paste {}", quote_word(&text()))),
-            (_, "press") => Some(format!(
-                "press {}",
-                super::strings(&action["keys"])
-                    .iter()
-                    .map(|k| quote_word(k))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )),
-            (_, "resize") => Some(format!("resize {}x{}", action["cols"], action["rows"])),
-            (_, "signal") => Some(format!(
-                "signal {}",
-                action["signal"].as_str().unwrap_or("TERM")
-            )),
-            (_, "click") => Some(match action["nth"].as_u64() {
-                Some(n) if n > 1 => format!("click {} nth {n}", quote_word(&text())),
-                _ => format!("click {}", quote_word(&text())),
-            }),
-            (_, "mcp_list") => Some(format!(
-                "list {}",
-                action["what"].as_str().unwrap_or("tools")
-            )),
-            (_, "mcp_call") => Some(format!(
-                "call {} {}",
-                quote_word(action["tool"].as_str().unwrap_or_default()),
-                quote_word(
-                    &action
-                        .get("arguments")
-                        .cloned()
-                        .unwrap_or(json!({}))
-                        .to_string()
-                )
-            )),
-            (_, "mcp_request") => Some(format!(
-                "request {} {}",
-                quote_word(action["method"].as_str().unwrap_or_default()),
-                quote_word(
-                    &action
-                        .get("params")
-                        .cloned()
-                        .unwrap_or(json!({}))
-                        .to_string()
-                )
-            )),
-            (_, "mcp_answer") => Some(match action["decision"].as_str().unwrap_or("accept") {
-                "accept" => format!(
-                    "answer accept {}",
-                    quote_word(
-                        &action
-                            .get("content")
-                            .cloned()
-                            .unwrap_or(json!({}))
-                            .to_string()
-                    )
-                ),
-                other => format!("answer {other}"),
-            }),
-            _ => None,
+            (Kind::Command, "close_stdin") => return,
+            (Kind::Terminal, "type" | "paste" | "press" | "resize" | "click") => {
+                let mut args = action.clone();
+                if let Some(args) = args.as_object_mut() {
+                    args.remove("action");
+                    args.remove("timeoutMs");
+                }
+                json!({"terminal":op,"with":args})
+            }
+            (Kind::Mcp, "mcp_list") => {
+                let method = match action["what"].as_str() {
+                    Some("templates" | "resources/templates") => "resources/templates/list",
+                    Some("resources") => "resources/list",
+                    Some("prompts") => "prompts/list",
+                    _ => "tools/list",
+                };
+                json!({"mcp_request":method})
+            }
+            (Kind::Mcp, "mcp_call") => {
+                let tool = action["tool"].as_str().unwrap_or_default();
+                json!({"mcp":format!("local.{tool}"),"with":action.get("arguments").cloned().unwrap_or(json!({}))})
+            }
+            (Kind::Mcp, "mcp_request") => {
+                json!({"mcp_request":action["method"],"with":action.get("params").cloned().unwrap_or(json!({}))})
+            }
+            _ => {
+                state.unsupported = Some("unsupported program action");
+                return;
+            }
         };
-        if let Some(step) = step {
-            Self::push(&mut state, step);
+        if let Some(timeout) = action["timeoutMs"].as_u64() {
+            step["timeout_ms"] = json!(timeout);
         }
+        state.push(step);
     }
 
-    /// Notes what an observation showed, to anchor the next action.
     pub(crate) fn observed(&self, observation: &Value) {
-        let anchor = match observation["screen"]["lines"].as_array() {
-            Some(lines) => {
-                let lines: Vec<&str> = lines.iter().filter_map(Value::as_str).collect();
-                let row = observation["screen"]["cursor"]["row"].as_u64().unwrap_or(0) as usize;
-                screen_anchor(&lines, row)
+        if self.kind == Kind::Terminal
+            && let Some(lines) = observation["screen"]["lines"].as_array()
+        {
+            let lines: Vec<&str> = lines.iter().filter_map(Value::as_str).collect();
+            let row = observation["screen"]["cursor"]["row"].as_u64().unwrap_or(0) as usize;
+            let mut state = self.lock();
+            if !matches!(state.anchor, Anchor::Waited) {
+                state.anchor = screen_anchor(&lines, row).map_or(Anchor::None, Anchor::Screen);
             }
-            None => anchor_line(observation["output"]["text"].as_str().unwrap_or_default())
-                .map(|line| line_anchor(&line)),
-        };
-        if anchor.is_some() {
-            self.lock().anchor = anchor;
         }
     }
 
-    /// Records a wait the agent ran; only satisfied waits replay.
-    pub(crate) fn waited(&self, condition: &WaitFor, settled: bool) {
-        let mut state = self.lock();
+    pub(crate) fn waited(&self, condition: &WaitFor, settled: bool, timeout: std::time::Duration) {
         if !settled {
             return;
         }
-        let step = match condition {
-            WaitFor::Text(text) => wait_text(text),
-            WaitFor::Regex(regex) => format!("wait regex {}", quote_word(regex.as_str())),
-            WaitFor::Idle(idle) => format!("wait idle {}ms", idle.as_millis().max(1)),
-            WaitFor::Exit(None) => "wait exit".into(),
-            WaitFor::Exit(Some(code)) => format!("wait exit {code}"),
-            WaitFor::Message(method) => format!("expect notification {}", quote_word(method)),
-        };
-        Self::push(&mut state, step);
-        state.waited = true;
-        state.anchor = None;
+        let mut state = self.lock();
+        match (self.kind, condition) {
+            (Kind::Terminal, WaitFor::Text(text)) => {
+                state.push(json!({"terminal":"expect","with":{"text":text},"timeout_ms":timeout.as_millis().max(1)}))
+            }
+            // Save pins a natural exit to the observed code.
+            (Kind::Terminal | Kind::Command, WaitFor::Exit(_)) => {}
+            _ => state.unsupported = Some("unsupported wait condition"),
+        }
+        state.anchor = Anchor::Waited;
     }
 
     pub(crate) fn len(&self) -> usize {
         self.lock().steps.len()
     }
 
-    /// The goal text for `session`.
-    pub(crate) fn render(&self, session: &Session) -> String {
+    fn render(&self, session: &Session) -> Result<String> {
         let state = self.lock();
-        let mut lines = Vec::new();
-        if state.overflow {
-            lines.push(format!("# The recording kept the first {MAX_STEPS} steps."));
+        let invalid = |reason: &str| {
+            Error::new(
+                "RECORDING_INVALID",
+                format!("Cannot save workflow: {reason}"),
+            )
+        };
+        if let Some(reason) = state.unsupported {
+            return Err(invalid(reason));
         }
-        let argv: Vec<String> = self.launch.argv.iter().map(|w| quote_word(w)).collect();
+        if self.launch.url.is_some()
+            || self.launch.protocol.is_some()
+            || !self.launch.headers.is_empty()
+        {
+            return Err(invalid("custom MCP connection settings"));
+        }
+        if session.context.cwd() != session.context.work()
+            || !session
+                .context
+                .env
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        {
+            return Err(invalid("custom working directory or environment"));
+        }
         let exit = session.shared.lock().exit.clone();
-        let violations = violation_steps(
-            &session.live_violations(),
-            exit.as_ref(),
-            &session.context.redaction(),
-        );
+        if !session.live_violations().is_empty()
+            || exit.as_ref().is_some_and(|e| !e.violations.is_empty())
+        {
+            return Err(invalid("session has isolation violations"));
+        }
+        let code = exit.as_ref().and_then(|e| e.code);
+        if exit.is_some() && code.is_none() {
+            return Err(invalid("no exit code"));
+        }
+        let mut steps = Vec::new();
         match self.kind {
             Kind::Command => {
-                let stdin = (!state.stdin.is_empty()).then_some("stdin.txt");
-                let mut run = String::from("run ");
-                if let Some(file) = stdin {
-                    run.push_str(&format!("--stdin {file} "));
+                let mut command = json!({"id":"command","run":self.launch.argv,"timeout_ms":crate::goal::run::GOAL_TIMEOUT.as_millis()});
+                if self.launch.stdin.is_some() || !state.stdin.is_empty() {
+                    command["stdin"] = json!(state.stdin);
                 }
-                run.push_str(&argv.join(" "));
-                lines.push(run);
-                if let Some(code) = exit.as_ref().and_then(|e| e.code) {
-                    lines.push(format!("exit {code}"));
+                if let Some(code) = code {
+                    command["expect_exit"] = json!(code);
                 }
-                if let Some(line) = anchor_line(&String::from_utf8_lossy(
-                    &session.shared.lock().transcript.stdout,
-                )) {
-                    lines.push(format!("stdout contains {}", quote_word(&line)));
-                }
-                lines.extend(violations);
-                let files = stdin.map(|path| (path, state.stdin.trim_end_matches('\n')));
-                return document(
-                    session,
-                    "Recorded command session",
-                    &lines,
-                    files.as_slice(),
-                );
+                steps.push(command);
             }
             Kind::Terminal => {
-                let size = self
-                    .launch
-                    .size
-                    .map(|(c, r)| format!("--size {c}x{r} "))
-                    .unwrap_or_default();
-                lines.push(format!("terminal {size}{}", argv.join(" ")));
+                let mut args = json!({"argv":self.launch.argv});
+                if let Some((cols, rows)) = self.launch.size {
+                    args["cols"] = json!(cols);
+                    args["rows"] = json!(rows);
+                }
+                steps.push(json!({"id":"open","terminal":"open","with":args}));
             }
-            Kind::Mcp => match &self.launch.url {
-                Some(url) => lines.push(format!("mcp --url {}", quote_word(url))),
-                None => lines.push(format!("mcp {}", argv.join(" "))),
-            },
+            Kind::Mcp => steps.push(json!({"id":"server","mcp_start":self.launch.argv})),
         }
-        let mut steps = state.steps.clone();
+        for (i, mut step) in state.steps.iter().cloned().enumerate() {
+            step["id"] = json!(format!("step_{}", i + 1));
+            steps.push(step);
+        }
         if self.kind == Kind::Terminal
-            && let Some(code) = exit.as_ref().filter(|e| !e.killed).and_then(|e| e.code)
+            && let Some(code) = code
         {
-            pin_exit(&mut steps, code);
+            steps.push(json!({"id":"exit","terminal":"wait_exit","with":{"code":code},"timeout_ms":crate::goal::run::GOAL_TIMEOUT.as_millis()}));
         }
-        lines.extend(steps);
-        if self.kind != Kind::Mcp || self.launch.url.is_none() {
-            lines.extend(violations);
+        let mut document = json!({"version":1,"name":"Recorded session","steps":steps});
+        let mut fixtures: Vec<&str> = session
+            .context
+            .fixture
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        fixtures.extend(state.services.iter().map(String::as_str));
+        if !fixtures.is_empty() {
+            document["use"] = json!(fixtures);
         }
-        let title = if self.kind == Kind::Mcp {
-            "Recorded MCP session"
-        } else {
-            "Recorded terminal session"
-        };
-        document(session, title, &lines, &[])
+        // Session data must never become an expression on replay.
+        if document.to_string().contains("${{") {
+            return Err(invalid("recorded text contains a workflow expression"));
+        }
+        let text = serde_saphyr::to_string(&document).map_err(|err| invalid(&err.to_string()))?;
+        let plan = Workflow::parse(&text).map_err(|err| invalid(&err.to_string()))?;
+        plan.start(Default::default(), plan.required())
+            .map_err(|err| invalid(&err.to_string()))?;
+        Ok(text)
     }
 
     /// Writes the goal to `path` and refuses to overwrite an existing file.
@@ -268,16 +256,8 @@ impl Recorder {
         } else {
             session.context.project.root.join(target)
         };
-        if target.extension().and_then(|e| e.to_str()) != Some("md") {
-            return Err(Error::invalid("saveGoal must name a Markdown (.md) file"));
-        }
-        let text = self.render(session);
-        crate::goal::markdown::parse(&text, &Default::default()).map_err(|error| {
-            Error::new(
-                "RECORDING_INVALID",
-                format!("The recording does not parse as a goal: {error}"),
-            )
-        })?;
+        crate::goal::require_yaml(&target)?;
+        let text = self.render(session)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| Error::new("GOAL_WRITE", error.to_string()))?;
@@ -305,90 +285,28 @@ impl Recorder {
     }
 }
 
-fn document(session: &Session, title: &str, steps: &[String], files: &[(&str, &str)]) -> String {
-    let fixture = session.context.fixture.as_ref().map(|f| f.name.as_str());
-    let intro = "Review the steps and say what they check before committing this goal.";
-    crate::goal::markdown::render(fixture, title, intro, steps, files)
-}
-
-/// Ends a terminal recording on its exit code: a recorded exit wait takes
-/// the code, otherwise a `wait exit` step is added.
-fn pin_exit(steps: &mut Vec<String>, code: i32) {
-    let step = format!("wait exit {code}");
-    match steps
-        .iter()
-        .rposition(|s| s == "wait exit" || s.starts_with("wait exit "))
-    {
-        Some(index) => steps[index] = step,
-        None => steps.push(step),
-    }
-}
-
-/// One `violation` step per distinct finding, with its target redacted as
-/// the goal runner matches it, or `violations none` when there are none.
-fn violation_steps(
-    findings: &[Violation],
-    exit: Option<&super::Exit>,
-    redaction: &crate::snapshot::Redaction,
-) -> Vec<String> {
-    let ended = exit.map(|e| e.violations.as_slice()).unwrap_or_default();
-    let mut steps = Vec::new();
-    for violation in findings.iter().chain(ended) {
-        let mut step = format!(
-            "violation {} {}",
-            violation.operation,
-            quote_word(&redaction.apply(&violation.target))
-        );
-        // A goal names only these operations; keep others visible for review.
-        if !VIOLATION_OPERATIONS.contains(&violation.operation.as_str()) {
-            step = format!("# {step}: goals cannot acknowledge this operation");
-        }
-        if !steps.contains(&step) {
-            steps.push(step);
-        }
-    }
-    if steps.is_empty() {
-        steps.push("violations none".into());
-    }
-    steps
-}
-
-/// The quiet period a terminal anchor waits for when the screen shows
-/// nothing stable to wait for.
-const ANCHOR_IDLE: &str = "wait idle 200ms";
-
-/// The wait step that anchors an action on a terminal screen.
-///
-/// The cursor line is the prompt the agent answers, so it anchors as shown.
-/// When it is blank or only prompt markers (words with no letter or digit,
-/// such as `>`, `$` or `❯`), the last nonblank line anchors without its
-/// leading markers: whether a prompt precedes a line depends on how the
-/// program's output interleaved with its prompt, which differs on replay.
-/// A line that is only markers anchors on a quiet period instead, since
-/// waiting for a marker already on screen would check nothing. An empty
-/// screen has nothing to anchor on.
+/// Prefer the cursor line, stripping prompt markers on earlier lines
+/// whose placement can change as the terminal redraws.
 fn screen_anchor(lines: &[&str], row: usize) -> Option<String> {
     if let Some(line) = lines.get(row).map(|line| line.trim())
         && !without_prompt(line).is_empty()
     {
-        return Some(wait_text(&shorten(line)));
+        return Some(shorten(line));
     }
-    anchor_line(&lines.join("\n")).map(|line| line_anchor(&line))
-}
-
-/// The wait step for `line` without its leading prompt markers, or a quiet
-/// period when only markers are left.
-fn line_anchor(line: &str) -> String {
-    let text = without_prompt(line);
-    if text.is_empty() {
-        ANCHOR_IDLE.to_owned()
-    } else {
-        wait_text(text)
-    }
-}
-
-fn wait_text(text: &str) -> String {
-    format!("wait text {}", quote_word(text))
+    lines
+        .iter()
+        .rev()
+        .map(|line| without_prompt(line))
+        .find(|line| !line.is_empty())
+        .map(shorten)
+        .or_else(|| {
+            lines
+                .iter()
+                .rev()
+                .map(|line| line.trim())
+                .find(|line| !line.is_empty())
+                .map(shorten)
+        })
 }
 
 /// `line` without its leading words that have no letter or digit.
@@ -401,16 +319,6 @@ fn without_prompt(line: &str) -> &str {
         rest = rest[word.len()..].trim_start();
     }
     rest
-}
-
-/// The last nonblank line of `text`, trimmed and short enough to match.
-fn anchor_line(text: &str) -> Option<String> {
-    let line = text
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    Some(shorten(line))
 }
 
 fn shorten(line: &str) -> String {
@@ -433,20 +341,43 @@ mod tests {
         recorder.act(&json!({"action":"type","text":"demo"}));
         // A batched action relies on nothing new.
         recorder.act(&json!({"action":"press","keys":["Tab"]}));
-        recorder.waited(&WaitFor::Text("Saved".into()), true);
-        recorder.act(&json!({"action":"press","keys":["Enter"]}));
-        recorder.waited(&WaitFor::Text("never".into()), false);
-        let state = recorder.lock();
-        assert_eq!(
-            state.steps,
-            [
-                "wait text '> Name:'",
-                "type demo",
-                "press Tab",
-                "wait text Saved",
-                "press Enter"
-            ]
+        recorder.waited(
+            &WaitFor::Text("Saved".into()),
+            true,
+            std::time::Duration::from_secs(12),
         );
+        recorder.observed(&json!({"screen":{"lines":["Confirm?"],"cursor":{"row":0}}}));
+        recorder.act(&json!({"action":"press","keys":["Enter"]}));
+        recorder.waited(
+            &WaitFor::Text("never".into()),
+            false,
+            std::time::Duration::from_secs(12),
+        );
+        assert_eq!(screen_anchor(&["> ", ""], 1).as_deref(), Some(">"));
+        let state = recorder.lock();
+        assert_eq!(state.steps[0]["with"]["text"], "> Name:");
+        assert_eq!(state.steps[1]["terminal"], "type");
+        assert_eq!(state.steps[2]["with"]["keys"], json!(["Tab"]));
+        assert_eq!(state.steps[3]["timeout_ms"], 12000);
+        assert_eq!(state.steps[3]["with"]["text"], "Saved");
+        assert_eq!(state.steps.len(), 5);
+    }
+
+    #[test]
+    fn recorded_lists_use_protocol_methods() {
+        let recorder = Recorder::new(Kind::Mcp, &Launch::default());
+        for (what, expected) in [
+            ("tools", "tools/list"),
+            ("prompts", "prompts/list"),
+            ("resources", "resources/list"),
+            ("templates", "resources/templates/list"),
+        ] {
+            recorder.act(&json!({"action":"mcp_list","what":what,"timeoutMs":80000}));
+            let state = recorder.lock();
+            let step = state.steps.last().unwrap();
+            assert_eq!(step["mcp_request"], expected);
+            assert_eq!(step["timeout_ms"], 80000);
+        }
     }
 
     /// Stdin given at connect is saved with the goal, and the goal replays.
@@ -472,7 +403,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(waited["outcome"], "settled", "{waited}");
-        let goal = root.join("goals/stdin.md");
+        let goal = root.join("goals/stdin.yml");
         owners
             .call(
                 "program_disconnect",
@@ -481,11 +412,8 @@ mod tests {
             .await
             .unwrap();
         let text = std::fs::read_to_string(&goal).unwrap();
-        assert!(text.contains("run --stdin stdin.txt /bin/sh"), "{text}");
-        assert!(
-            text.contains("\n```text file=stdin.txt\nAda\n```\n"),
-            "{text}"
-        );
+        let workflow: Value = serde_saphyr::from_str(&text).unwrap();
+        assert_eq!(workflow["steps"][0]["stdin"], "Ada\n");
         let report = crate::suite::run(crate::suite::Request {
             root: root.clone(),
             goals: vec![goal.to_string_lossy().into_owned()],
@@ -605,23 +533,12 @@ done"#;
         let waited = owners
             .call(
                 "program_wait",
-                json!({"targetId":id,"regex":"(?m)^gamma$","timeoutMs":20000}),
+                json!({"targetId":id,"text":"gamma","timeoutMs":20000}),
             )
             .await
             .unwrap();
         assert_eq!(waited["outcome"], "settled", "{waited}");
-        act(&id, json!([{"action":"signal","signal":"INT"}]))
-            .await
-            .unwrap();
-        let waited = owners
-            .call(
-                "program_wait",
-                json!({"targetId":id,"exit":true,"timeoutMs":20000}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(waited["outcome"], "settled", "{waited}");
-        let goal = root.join("goals/terminal-ui.md");
+        let goal = root.join("goals/terminal-ui.yml");
         owners
             .call(
                 "program_disconnect",
@@ -630,10 +547,7 @@ done"#;
             .await
             .unwrap();
         let text = std::fs::read_to_string(&goal).unwrap();
-        assert!(
-            text.contains("wait text 'size 80x24'\ntype gamma"),
-            "{text}"
-        );
+        assert!(text.contains("size 80x24"), "{text}");
         let report = crate::suite::run(crate::suite::Request {
             root: root.clone(),
             goals: vec![goal.to_string_lossy().into_owned()],
@@ -649,115 +563,9 @@ done"#;
     }
 
     #[test]
-    fn violations_are_recorded_redacted_once_each() {
-        let mut redaction = crate::snapshot::Redaction::default();
-        redaction.path("[ROOT]", std::path::Path::new("/tmp/acme-run"));
-        let violation = |operation: &str, target: &str| Violation {
-            operation: operation.into(),
-            target: target.into(),
-            detail: String::new(),
-            process: None,
-        };
-        assert_eq!(violation_steps(&[], None, &redaction), ["violations none"]);
-        let live = [
-            violation("write", "/tmp/acme-run/home/.acme rc"),
-            violation("network", "example.com:443"),
-        ];
-        let exit = super::super::Exit {
-            violations: vec![
-                violation("write", "/tmp/acme-run/home/.acme rc"),
-                violation("mach-lookup", "com.example.acme"),
-            ],
-            ..super::super::Exit::default()
-        };
-        let steps = violation_steps(&live, Some(&exit), &redaction);
-        assert_eq!(
-            steps,
-            [
-                "violation write '[ROOT]/home/.acme rc'",
-                "violation network example.com:443",
-                "# violation mach-lookup com.example.acme: goals cannot acknowledge this operation",
-            ]
-        );
-        parses(&format!("run /bin/true\n{}\n", steps.join("\n")));
-    }
-
-    fn parses(steps: &str) {
-        let text = crate::goal::document(steps);
-        crate::goal::markdown::parse(&text, &Default::default()).unwrap();
-    }
-
-    #[test]
-    fn a_recorded_exit_wait_takes_the_exit_code() {
-        let mut steps = vec!["press C-c".to_owned(), "wait exit".to_owned()];
-        pin_exit(&mut steps, 130);
-        assert_eq!(steps, ["press C-c", "wait exit 130"]);
-        let mut steps = vec!["wait exit 130".to_owned()];
-        pin_exit(&mut steps, 130);
-        assert_eq!(steps, ["wait exit 130"]);
-        let mut steps = vec!["press q".to_owned()];
-        pin_exit(&mut steps, 0);
-        assert_eq!(steps, ["press q", "wait exit 0"]);
-    }
-
-    /// With the cursor on a blank line, the anchor never keeps a prompt
-    /// that only preceded the line by how output interleaved.
-    #[test]
-    fn blank_cursor_lines_anchor_without_the_prompt() {
-        let anchor = |lines: &[&str], row| screen_anchor(lines, row);
-        let screen = ["> alpha", "alpha", "> beta", "beta", "> size 80x24", ""];
-        assert_eq!(
-            anchor(&screen, 5).as_deref(),
-            Some("wait text 'size 80x24'")
-        );
-        assert_eq!(
-            anchor(&["$ > ls -l", ""], 1).as_deref(),
-            Some("wait text 'ls -l'")
-        );
-        // Only a prompt is left: wait for the program to go quiet.
-        assert_eq!(
-            anchor(&["hello", "> ", ""], 2).as_deref(),
-            Some(ANCHOR_IDLE)
-        );
-        assert_eq!(anchor(&["", ""], 1), None);
-        // A cursor line that is only a prompt marker is already on screen,
-        // so waiting for it checks nothing (as after a resize redraw).
-        for prompt in [">", "> ", " $ ", "#", "%", "❯", "❯ ❯", ">>"] {
-            assert_eq!(
-                anchor(&["size 100x30", prompt], 1).as_deref(),
-                Some(ANCHOR_IDLE),
-                "{prompt:?}"
-            );
-            // Output below a marker-only cursor line still anchors.
-            assert_eq!(
-                anchor(&[prompt, "ready"], 0).as_deref(),
-                Some("wait text ready"),
-                "{prompt:?}"
-            );
-            let recorder = Recorder::new(Kind::Terminal, &Launch::default());
-            recorder.observed(&json!({"output":{"text":format!("hello\n{prompt}\n")}}));
-            recorder.act(&json!({"action":"type","text":"x"}));
-            assert_eq!(recorder.lock().steps, [ANCHOR_IDLE, "type x"], "{prompt:?}");
-        }
-        // The cursor line is the prompt being answered and is kept whole.
-        assert_eq!(
-            anchor(&["> size 80x24", "> Name: "], 1).as_deref(),
-            Some("wait text '> Name:'")
-        );
+    fn unsupported_actions_do_not_become_partial_recordings() {
         let recorder = Recorder::new(Kind::Terminal, &Launch::default());
-        recorder.observed(&json!({"screen":{"lines":screen,"cursor":{"row":5}}}));
-        recorder.act(&json!({"action":"type","text":"gamma"}));
-        assert_eq!(
-            recorder.lock().steps,
-            ["wait text 'size 80x24'", "type gamma"]
-        );
-        let steps = recorder.lock().steps.join("\n");
-        parses(&format!("terminal /bin/cat\n{steps}\n{ANCHOR_IDLE}\n"));
-    }
-
-    #[test]
-    fn anchors_use_the_last_line() {
-        assert_eq!(anchor_line("one\ntwo  \n\n").as_deref(), Some("two"));
-        assert_eq!(anchor_line(" \n"), None);
+        recorder.act(&json!({"action":"signal","signal":"INT"}));
+        assert!(recorder.lock().unsupported.is_some());
     }
 }

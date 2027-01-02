@@ -1,7 +1,7 @@
-//! Adapt structured driver requests to the same sessions and evidence as Markdown.
-use super::super::{Failure, Kind, Launch, Runner, Showing, WaitCondition};
-use crate::goal::page::{self, Address, Message, Opened, PageStep};
-use canonic_driver_kit::element::{Element, Selector};
+//! Bind structured driver requests to suite sessions and evidence.
+use super::super::{Failure, Kind, Launch, Runner, Showing, WaitFor};
+use crate::goal::page::{self, Opened, PageStep};
+use canonic_driver_kit::element::Selector;
 use canonic_workflow_kit::runner::drivers::{Command, Surface, Terminal, sample, supports};
 use canonic_workflow_kit::{Driver, DriverArguments};
 use serde_json::{Value, json};
@@ -26,18 +26,9 @@ pub(in crate::goal) fn check_driver(
     };
     match driver {
         Driver::Terminal => terminal_command(operation, args).map(drop),
-        Driver::Browser => decode(Surface::Browser, operation, args, Duration::ZERO).map(drop),
-        Driver::Device => decode(Surface::Device, operation, args, Duration::ZERO).map(drop),
+        Driver::Browser => decode(Surface::Browser, operation, args).map(drop),
+        Driver::Device => decode(Surface::Device, operation, args).map(drop),
     }
-}
-
-enum PageAction {
-    Step(PageStep),
-    Close,
-    Press(Vec<String>),
-    Click(Element),
-    Read(Element),
-    Url,
 }
 
 fn launch(
@@ -59,12 +50,7 @@ fn launch(
     )
 }
 
-fn decode(
-    surface: Surface,
-    operation: &str,
-    args: Value,
-    timeout: Duration,
-) -> Result<PageAction, String> {
+fn decode(surface: Surface, operation: &str, args: Value) -> Result<PageStep, String> {
     let element = |s: Selector| {
         let element = s.element()?;
         if surface == Surface::Device {
@@ -77,11 +63,11 @@ fn decode(
             page::page_name(&name)?;
             PageStep::On(name)
         }
-        Command::Close {} => return Ok(PageAction::Close),
-        Command::Press { keys } if !keys.is_empty() => return Ok(PageAction::Press(keys)),
-        Command::Click { element: s } => return Ok(PageAction::Click(element(s)?)),
-        Command::Read { element: s } => return Ok(PageAction::Read(element(s)?)),
-        Command::Url {} => return Ok(PageAction::Url),
+        Command::Close {} => PageStep::Close,
+        Command::Press { keys } if !keys.is_empty() => PageStep::Press(keys),
+        Command::Click { element: s } => PageStep::Click(element(s)?),
+        Command::Read { element: s } => PageStep::Read(element(s)?),
+        Command::Url {} => PageStep::Url,
         Command::Open { url, engine, name } if !url.trim().is_empty() => {
             let engine = super::engine(engine).map_err(|_| "Unknown browser engine")?;
             page::open(Opened::Browser { engine, url }, name.as_deref())?
@@ -99,12 +85,8 @@ fn decode(
         Command::Expect { element: s, state } => PageStep::Expect {
             element: element(s)?,
             state,
-            within: Some(timeout),
         },
-        Command::ExpectUrl { url } => PageStep::ExpectUrl {
-            url: Address::Exact(url),
-            within: Some(timeout),
-        },
+        Command::ExpectUrl { url } => PageStep::ExpectUrl { url },
         Command::Screenshot { name } if page::screenshot_name(&name) => PageStep::Screenshot(name),
         Command::Goto { url } => PageStep::Goto(url),
         Command::Reload {} => PageStep::Reload,
@@ -119,10 +101,7 @@ fn decode(
         },
         Command::Popup { name } => {
             page::page_name(&name)?;
-            PageStep::Popup {
-                name,
-                within: Some(timeout),
-            }
+            PageStep::Popup { name }
         }
         Command::Dialog {
             accept,
@@ -130,24 +109,21 @@ fn decode(
             prompt,
         } => PageStep::Dialog {
             accept,
-            message: contains.map(Message::Contains),
+            message: contains,
             prompt,
-            within: Some(timeout),
         },
         Command::Upload { element: s, paths }
             if !paths.is_empty()
                 && paths
                     .iter()
-                    .all(|path| crate::goal::syntax::safe_relative_path(path)) =>
+                    .all(|path| crate::goal::safe_relative_path(path)) =>
         {
             PageStep::Upload {
                 element: element(s)?,
                 paths,
             }
         }
-        Command::Download { element: s, path }
-            if crate::goal::syntax::safe_relative_path(&path) =>
-        {
+        Command::Download { element: s, path } if crate::goal::safe_relative_path(&path) => {
             PageStep::Download {
                 element: element(s)?,
                 path,
@@ -155,7 +131,7 @@ fn decode(
         }
         _ => return Err("Invalid URL, screenshot name, keys or transfer path".into()),
     };
-    Ok(PageAction::Step(step))
+    Ok(step)
 }
 
 impl Runner<'_> {
@@ -173,41 +149,15 @@ impl Runner<'_> {
             Driver::Device => Surface::Device,
         };
         self.showing = Showing::Page;
-        let command =
-            decode(surface, operation, args, timeout).map_err(|e| self.failure(line, e))?;
-        if !matches!(
-            command,
-            PageAction::Step(PageStep::Open { .. } | PageStep::On(_))
-        ) {
+        let command = decode(surface, operation, args).map_err(|e| self.failure(line, e))?;
+        if !matches!(command, PageStep::Open { .. } | PageStep::On(_)) {
             self.active(surface)?;
         }
-        match command {
-            PageAction::Step(step) => {
-                self.page_step(line, &step).await?;
-                if matches!(step, PageStep::On(_)) {
-                    self.active(surface)?;
-                }
-            }
-            PageAction::Close => self.close_page(line).await?,
-            PageAction::Press(keys) => self.press_on(line, &keys).await?,
-            PageAction::Click(selector) => self.click_on(line, &selector).await?,
-            PageAction::Read(selector) => {
-                let value = match surface {
-                    Surface::Device => self.device_value(line, &selector).await?,
-                    Surface::Browser => self.page_value(line, &selector).await?,
-                };
-                return Ok(Value::String(value));
-            }
-            PageAction::Url => {
-                return self
-                    .browsers
-                    .url()
-                    .await
-                    .map(Value::String)
-                    .ok_or_else(|| self.failure(line, "Cannot read the page URL"));
-            }
+        let result = self.page_step(line, &command).await?;
+        if matches!(command, PageStep::On(_)) {
+            self.active(surface)?;
         }
-        Ok(Value::Null)
+        Ok(result)
     }
 
     fn active(&self, surface: Surface) -> Result<(), Box<Failure>> {
@@ -265,18 +215,13 @@ impl Runner<'_> {
                 return session.screen_text().map(Value::String).ok_or_else(invalid);
             }
             Terminal::Expect { text } => {
-                self.wait_for(line, session, &WaitCondition::Text(text), Some(timeout))
+                self.wait_for(line, session, WaitFor::Text(text), timeout)
                     .await?;
                 return Ok(Value::Null);
             }
             Terminal::WaitExit { code } => {
-                self.wait_for(
-                    line,
-                    session,
-                    &WaitCondition::Exit(Some(code)),
-                    Some(timeout),
-                )
-                .await?;
+                self.wait_for(line, session, WaitFor::Exit(Some(code)), timeout)
+                    .await?;
                 return Ok(Value::Null);
             }
             Terminal::Close {} => {
@@ -304,22 +249,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn structured_and_markdown_fills_choose_the_same_element_and_action() {
-        let markdown = page::parse("fill", &crate::goal::syntax::words("Email Ada"))
-            .unwrap()
-            .unwrap();
+    fn browser_and_device_accept_structured_fills() {
         for surface in [Surface::Device, Surface::Browser] {
             let action = decode(
                 surface,
                 "fill",
                 json!({"element":{"role":"field","name":"Email"},"value":"Ada"}),
-                Duration::from_secs(1),
             )
             .unwrap();
-            let PageAction::Step(step) = action else {
+            let PageStep::Fill { element, value } = action else {
                 panic!()
             };
-            assert_eq!(step, markdown);
+            assert_eq!(value, "Ada");
+            assert!(element.to_string().contains("Email"));
         }
     }
 

@@ -1,0 +1,12 @@
+version: 1
+name: Native macOS controls
+tags: [desktop, manual]
+description: Build and launch the fixture on its native host before reviewing it.
+permissions: [review]
+steps:
+  - id: check_1
+    review: "Does the app start with its ready state and the destructive actions disarmed?"
+  - id: check_2
+    review: "Does corrected mode make the exception control return ready?"
+  - id: check_3
+    review: "Does Reset clear the fixture's retained-byte result without closing the app?"

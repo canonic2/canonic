@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
-/// The evidence file with the text a failed check read.
-pub(crate) const ACTUAL_FILE: &str = "actual.txt";
 const RESULT_FILE: &str = "result.json";
 const SCREEN_FILE: &str = "screen.txt";
 const OUTPUT_FILE: &str = "output.txt";
@@ -17,7 +15,6 @@ const DIFF_FILE: &str = "diff.txt";
 const TRANSCRIPT_FILE: &str = "transcript.txt";
 /// Evidence files with one fixed name, which a later run replaces.
 const EVIDENCE_FILES: &[&str] = &[
-    ACTUAL_FILE,
     RESULT_FILE,
     SCREEN_FILE,
     OUTPUT_FILE,
@@ -56,9 +53,6 @@ pub(crate) fn summary(
             });
             if let Some(failure) = &entry.result.failure {
                 item["failure"] = json!(failure);
-            }
-            if let Some(reason) = &entry.result.skip_reason {
-                item["skipReason"] = json!(reason);
             }
             if let Some(root) = &entry.result.kept_root {
                 item["keptRoot"] = json!(root);
@@ -137,13 +131,10 @@ pub(crate) fn write(dir: &Path, entries: &[Entry], summary: &Value) -> Result<()
                 std::fs::write(evidence.join(name), content).map_err(io)?;
             }
         }
-        if let Some(kept) = &entry.result.evidence {
-            if let Some(actual) = &kept.actual {
-                std::fs::write(evidence.join(ACTUAL_FILE), actual).map_err(io)?;
-            }
-            if !kept.transcript.is_empty() {
-                std::fs::write(evidence.join(TRANSCRIPT_FILE), &kept.transcript).map_err(io)?;
-            }
+        if let Some(kept) = &entry.result.evidence
+            && !kept.transcript.is_empty()
+        {
+            std::fs::write(evidence.join(TRANSCRIPT_FILE), &kept.transcript).map_err(io)?;
         }
         for (name, content) in media {
             std::fs::write(evidence.join(name), content).map_err(io)?;
@@ -204,9 +195,7 @@ fn clear(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Points the summary at the evidence files `write` creates: the whole text a
-/// failed check read, and the screenshot each review asks about. A goal that
-/// stopped before taking it leaves the review without one.
+/// Link each review to its screenshot, when the workflow captured one.
 pub(crate) fn link_evidence(summary: &mut Value, dir: &Path, entries: &[Entry]) {
     let goals = summary["goals"].as_array_mut().into_iter().flatten();
     for (item, entry) in goals.zip(entries) {
@@ -214,17 +203,11 @@ pub(crate) fn link_evidence(summary: &mut Value, dir: &Path, entries: &[Entry]) 
             continue;
         };
         let evidence = dir.join("evidence").join(slug(&entry.goal));
-        if kept.actual.is_some() {
-            item["failure"]["actualPath"] = json!(evidence.join(ACTUAL_FILE));
-        }
         for review in item["reviews"].as_array_mut().into_iter().flatten() {
             let Some(name) = review["screenshot"].as_str() else {
                 continue;
             };
-            let shot = kept
-                .screenshots
-                .iter()
-                .find(|shot| shot.name.eq_ignore_ascii_case(name));
+            let shot = kept.screenshots.iter().find(|shot| shot.name == name);
             if let Some(shot) = shot {
                 review["screenshotPath"] = json!(evidence.join(format!("{}.png", shot.name)));
                 if shot.frame.is_some() {
@@ -276,7 +259,6 @@ fn failure_text(entry: &Entry) -> String {
         text.push_str(&format!("step: {}\n", failure.step));
     }
     for (label, value) in [
-        ("actual", &failure.actual),
         ("diff", &failure.diff),
         ("screen", &failure.screen),
         ("output", &failure.output),
@@ -306,7 +288,7 @@ pub(crate) fn junit(entries: &[Entry], summary: &Value) -> String {
         .count();
     let skipped = entries
         .iter()
-        .filter(|e| matches!(e.outcome, "skipped" | "quarantined" | "known" | "review"))
+        .filter(|e| matches!(e.outcome, "quarantined" | "known" | "review"))
         .count();
     let seconds = |ms: u64| format!("{:.3}", ms as f64 / 1000.0);
     let mut xml = format!(
@@ -340,10 +322,6 @@ pub(crate) fn junit(entries: &[Entry], summary: &Value) -> String {
                     escape(&failure_text(entry))
                 )
             }
-            "skipped" => format!(
-                "      <skipped message=\"{}\"/>\n",
-                escape(entry.result.skip_reason.as_deref().unwrap_or("skipped"))
-            ),
             "quarantined" | "known" => format!(
                 "      <skipped message=\"{} failure\"/>\n      <system-out>{}</system-out>\n",
                 entry.outcome,
@@ -556,8 +534,8 @@ mod tests {
             ..Failure::default()
         };
         let entries = vec![
-            entry("goals/init.md", "failed", Some(failure)),
-            entry("goals/help.md", "passed", None),
+            entry("goals/init.yml", "failed", Some(failure)),
+            entry("goals/help.yml", "passed", None),
         ];
         let project = CliProject::unconfigured(PathBuf::from("/acme"));
         let summary = summary(&project, &entries, 0, Duration::from_secs(2), false, None);
@@ -567,16 +545,17 @@ mod tests {
         assert!(xml.contains("failures=\"1\""));
         assert!(xml.contains("&lt;&amp;&gt;"));
         assert!(xml.contains(
-            "<testcase classname=\"goals\" name=\"help.md\" file=\"goals/help.md\" time=\"1.500\"/>"
+            "<testcase classname=\"goals\" name=\"help.yml\" file=\"goals/help.yml\" time=\"1.500\"/>"
         ));
         let report = ctrf(&entries, &summary);
         assert_eq!(report["results"]["summary"]["failed"], 1);
         let annotations = annotations(&summary, None);
         assert_eq!(annotations.len(), 1);
         assert!(
-            annotations[0].starts_with("::error file=goals/init.md,line=3,title=testrun::Expected")
+            annotations[0]
+                .starts_with("::error file=goals/init.yml,line=3,title=testrun::Expected")
         );
-        assert!(step_summary(&summary).contains("| `goals/init.md` | failed | 3 |"));
+        assert!(step_summary(&summary).contains("| `goals/init.yml` | failed | 3 |"));
     }
 
     /// Every outcome has a step-summary column, so the columns add up to
@@ -595,7 +574,7 @@ mod tests {
         ];
         let entries: Vec<Entry> = outcomes
             .into_iter()
-            .map(|outcome| entry(&format!("goals/{outcome}.md"), outcome, None))
+            .map(|outcome| entry(&format!("goals/{outcome}.yml"), outcome, None))
             .collect();
         let project = CliProject::unconfigured(PathBuf::from("/acme"));
         let summary = summary(&project, &entries, 0, Duration::from_secs(1), false, None);
@@ -622,7 +601,7 @@ mod tests {
             message: "Expected exit code 0".into(),
             ..Failure::default()
         };
-        let entries = vec![entry("goals/init.md", "failed", Some(failure))];
+        let entries = vec![entry("goals/init.yml", "failed", Some(failure))];
         let project = CliProject::unconfigured(PathBuf::from("/work/acme/apps/cli"));
         let summary = summary(&project, &entries, 0, Duration::from_secs(1), false, None);
         let file = |workspace: Option<&str>| {
@@ -633,15 +612,15 @@ mod tests {
                 .trim_start_matches("::error file=")
                 .to_owned()
         };
-        assert_eq!(file(Some("/work/acme")), "apps/cli/goals/init.md");
-        assert_eq!(file(Some("/work/acme/apps/cli")), "goals/init.md");
-        assert_eq!(file(Some("/elsewhere")), "goals/init.md");
-        assert_eq!(file(None), "goals/init.md");
+        assert_eq!(file(Some("/work/acme")), "apps/cli/goals/init.yml");
+        assert_eq!(file(Some("/work/acme/apps/cli")), "goals/init.yml");
+        assert_eq!(file(Some("/elsewhere")), "goals/init.yml");
+        assert_eq!(file(None), "goals/init.yml");
     }
 
     #[test]
     fn screenshots_are_evidence_files() {
-        let mut passed = entry("goals/page.md", "passed", None);
+        let mut passed = entry("goals/page.yml", "passed", None);
         let mut kept = crate::goal::run::Evidence::default();
         kept.screenshots
             .push(crate::goal::run::browser::Screenshot {
@@ -650,19 +629,19 @@ mod tests {
                 png: b"png".to_vec(),
             });
         passed.result.evidence = Some(kept);
-        let review = |screenshot: &str| crate::goal::syntax::Review {
+        let review = |screenshot: &str| crate::goal::run::Review {
             line: 4,
             section: None,
             text: "Does the page look right?".into(),
             screenshot: Some(screenshot.into()),
         };
-        passed.result.reviews = vec![review("Saved"), review("never-taken")];
+        passed.result.reviews = vec![review("saved"), review("never-taken")];
         let dir = tempfile::tempdir().unwrap();
         let entries = [passed];
         let mut summary = json!({"goals":[{"reviews":entries[0].result.reviews}]});
         link_evidence(&mut summary, dir.path(), &entries);
         write(dir.path(), &entries, &summary).unwrap();
-        let file = dir.path().join("evidence/goals_page.md/saved.png");
+        let file = dir.path().join("evidence/goals_page.yml/saved.png");
         assert_eq!(std::fs::read(&file).unwrap(), b"png");
         let frame = file.with_extension("frame.json");
         assert_eq!(summary["goals"][0]["reviews"][0]["framePath"], json!(frame));
@@ -694,7 +673,6 @@ mod tests {
             let mut entry = entry(goal, "failed", Some(failure));
             entry.result.evidence = Some(crate::goal::run::Evidence {
                 transcript: "earlier".into(),
-                actual: Some("earlier".into()),
                 casts: vec!["{}".into()],
                 screenshots: vec![crate::goal::run::browser::Screenshot {
                     name: "failure".into(),
@@ -707,24 +685,24 @@ mod tests {
         };
         let run = |entries: &[Entry]| write(dir.path(), entries, &json!({})).unwrap();
         run(&[
-            failed("goals/a.md"),
-            failed("goals/b.md"),
-            failed("goals/other.md"),
-            failed("goals/noted.md"),
+            failed("goals/a.yml"),
+            failed("goals/b.yml"),
+            failed("goals/other.yml"),
+            failed("goals/noted.yml"),
         ]);
         for name in ["comparison.png", "notes.txt", "terminal-manual.cast"] {
-            std::fs::write(folder("goals/noted.md").join(name), "mine").unwrap();
+            std::fs::write(folder("goals/noted.yml").join(name), "mine").unwrap();
         }
 
-        let mut review = entry("goals/a.md", "review", None);
+        let mut review = entry("goals/a.yml", "review", None);
         review.result.evidence = Some(crate::goal::run::Evidence {
             transcript: "latest".into(),
             ..Default::default()
         });
         run(&[
             review,
-            entry("goals/b.md", "passed", None),
-            entry("goals/noted.md", "passed", None),
+            entry("goals/b.yml", "passed", None),
+            entry("goals/noted.yml", "passed", None),
         ]);
         let files = |goal: &str| {
             let mut names: Vec<String> = std::fs::read_dir(folder(goal))
@@ -734,16 +712,16 @@ mod tests {
             names.sort();
             names
         };
-        assert_eq!(files("goals/a.md"), ["result.json", "transcript.txt"]);
-        let transcript = folder("goals/a.md").join("transcript.txt");
+        assert_eq!(files("goals/a.yml"), ["result.json", "transcript.txt"]);
+        let transcript = folder("goals/a.yml").join("transcript.txt");
         assert_eq!(std::fs::read_to_string(transcript).unwrap(), "latest");
-        assert!(!folder("goals/b.md").exists());
+        assert!(!folder("goals/b.yml").exists());
         assert_eq!(
-            files("goals/noted.md"),
+            files("goals/noted.yml"),
             ["comparison.png", "notes.txt", "terminal-manual.cast"]
         );
         // A goal this run left out keeps its evidence.
-        assert_eq!(files("goals/other.md").len(), 7);
+        assert_eq!(files("goals/other.yml").len(), 6);
     }
 
     #[test]
@@ -754,8 +732,8 @@ mod tests {
             message: "Violations".into(),
             ..Failure::default()
         };
-        let mut failed = entry("goals/leak.md", "failed", Some(failure));
-        failed.result.path = home.join("acme/goals/leak.md");
+        let mut failed = entry("goals/leak.yml", "failed", Some(failure));
+        failed.result.path = home.join("acme/goals/leak.yml");
         failed.result.violations.push(crate::isolation::Violation {
             operation: "write".into(),
             target: home.join(".acmerc").to_string_lossy().into_owned(),
@@ -780,7 +758,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), &entries, &summary).unwrap();
         let result =
-            std::fs::read_to_string(dir.path().join("evidence/goals_leak.md/result.json")).unwrap();
+            std::fs::read_to_string(dir.path().join("evidence/goals_leak.yml/result.json"))
+                .unwrap();
         assert!(
             !result.contains(home.to_string_lossy().as_ref()),
             "{result}"

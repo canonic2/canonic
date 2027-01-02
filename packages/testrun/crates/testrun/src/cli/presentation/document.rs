@@ -367,10 +367,10 @@ mod tests {
     #[test]
     fn a_rows_nested_facts_stay_indented_under_it() {
         let value = json!({"state":"failed","goals":[
-            {"goal":"goals/leak.md","outcome":"failed",
+            {"goal":"goals/leak.yml","outcome":"failed",
              "failure":{"line":2,"message":"Violations: write"},
              "violations":[{"operation":"write","target":"[HOST_HOME]/.acmerc"}]},
-            {"goal":"goals/help.md","outcome":"passed","violations":[]}
+            {"goal":"goals/help.yml","outcome":"passed","violations":[]}
         ]});
         let human = result("Suite", &value).render(100);
         let lines: Vec<&str> = human.lines().collect();

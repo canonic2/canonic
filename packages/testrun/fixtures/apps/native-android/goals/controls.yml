@@ -1,0 +1,51 @@
+version: 1
+name: native-android controls and relaunch
+tags: [android, smoke]
+description: "Build and install this fixture on the explicitly selected target first. Keep crash, hang and kill actions disarmed. Expo and React Native require their selected development server to remain running."
+inputs:
+  device: {type: string}
+  app: {type: string, default: com.example.acme.diagnostics}
+permissions: [device]
+steps:
+  - id: launch
+    device: open
+    with: {target: '${{ inputs.device }}', app: '${{ inputs.app }}'}
+  - id: ready
+    device: expect
+    with: {element: {role: text, name: Acme ready}}
+    timeout_ms: 20000
+  - id: mode
+    set: {role: switch, name: Corrected mode}
+  - id: toggle
+    device: tap
+    with: {element: '${{ steps.mode.result }}'}
+  - id: enabled
+    device: expect
+    with: {element: '${{ steps.mode.result }}', state: 'on'}
+  - id: scroll
+    device: scroll_to
+    with: {direction: down, element: {role: button, name: Reset}}
+  - id: reset
+    device: tap
+    with: {element: {role: button, name: Reset}}
+  - id: cleared
+    device: expect
+    with: {element: {role: text, name: 'Acme reset'}}
+    timeout_ms: 10000
+  - id: picture
+    device: screenshot
+    with: {name: controls}
+  - id: restart
+    device: relaunch
+  - id: restarted
+    device: expect
+    with: {element: {role: text, name: Acme ready}}
+    timeout_ms: 20000
+  - id: disabled
+    device: expect
+    with: {element: '${{ steps.mode.result }}', state: 'off'}
+  - id: evidence
+    device: screenshot
+    with: {name: relaunched}
+  - id: done
+    device: close

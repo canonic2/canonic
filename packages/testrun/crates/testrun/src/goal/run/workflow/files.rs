@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 
 pub(in crate::goal::run) fn open(root: &Path, relative: &str, create: bool) -> io::Result<File> {
-    if !crate::goal::syntax::safe_relative_path(relative) {
+    if !crate::goal::safe_relative_path(relative) {
         return Err(ErrorKind::InvalidInput.into());
     }
     let mut parts = relative.split('/');

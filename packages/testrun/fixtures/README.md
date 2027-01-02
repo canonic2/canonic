@@ -1,7 +1,7 @@
 # Testrun fixture apps
 
 Each reusable app lives in `apps/<app>/`, with its own `testrun.yml` and
-Markdown or YAML goals in `goals/`. Shared diagnostic faults live in
+YAML workflows in `goals/`. Shared diagnostic faults live in
 `shared/diagnostics/`. Protocol and unit-test inputs remain beside their tests.
 
 | App | Goals | Prerequisite |
@@ -12,8 +12,8 @@ Markdown or YAML goals in `goals/`. Shared diagnostic faults live in
 | `react-native` | Controls, reset and relaunch | Materialize, build and install the app; start Metro |
 | `flutter` | Controls, reset and relaunch | Materialize, build and install the app |
 | `web` | Corrected mode, caught exception and reset | Materialize one of the eleven frameworks and start its local server |
-| `native-macos` | Explicit skip and manual UI review | Build the AppKit app; desktop UI goal automation is unavailable |
-| `native-desktop` | Bounded C++ controls; explicit skip and manual UI review | Build the Windows/Linux fixture; desktop UI goal automation is unavailable |
+| `native-macos` | Manual UI review | Build the AppKit app; desktop UI goal automation is unavailable |
+| `native-desktop` | Bounded C++ controls; manual UI review | Build the Windows/Linux fixture; desktop UI goal automation is unavailable |
 | `cli` | Output, file creation and expected failure | Node.js |
 | `terminal` | Prompt, typing, screen and exit assertions | Node.js and a supported PTY host |
 | `mcp` | Tool result and expected tool error | Node.js |
@@ -25,8 +25,7 @@ dependencies and build outputs stay outside the checked-in fixture sources.
 
 ## Run goals
 
-Use a Testrun build supporting YAML workflows and Markdown goals. Run
-from the selected app folder or pass its absolute path with `--root`.
+Run from the selected app folder or pass its absolute path with `--root`.
 
 ```sh
 testrun suite run --root /absolute/testrun/fixtures/apps/cli
@@ -34,8 +33,8 @@ testrun suite run --root /absolute/testrun/fixtures/apps/terminal
 testrun suite run --root /absolute/testrun/fixtures/apps/mcp
 ```
 
-Each of these apps has a Markdown goal and a YAML workflow. Both run from an
-isolated copy of the source. Add `--tag workflow` to run only the YAML file.
+Each app has two workflows. Both run from isolated copies of the source.
+Use `--tag smoke` or `--tag workflow` to select one.
 Each project declares Node with `path_lookup: true`. Use
 `--arg node=/absolute/bin/node` to select an installation. Keep `node` on
 your `PATH` even when you supply this override.
@@ -62,14 +61,14 @@ For web, run the copied goals from the prepared project with `--arg
 url=http://127.0.0.1:SELECTED_PORT` and optionally `--arg engine=browser.firefox`
 or `--arg engine=browser.webkit`. The default is `browser.chrome`.
 
-The web and native Android examples also include a workflow. Use
+The web and native Android examples include a second workflow. Use
 `--tag workflow` to select it with the same arguments. The Android
 workflow starts the installed fixture and reads its initial state. The
 web workflow toggles the corrected mode checkbox in a fresh profile.
 
 For native desktop controls, select only the `controls` tag and pass the built
-test executable with `--arg controls=/absolute/acme-controls`. UI goals retain
-their explicit skip until desktop UI automation exists; a skip is not a UI pass.
+test executable with `--arg controls=/absolute/acme-controls`. Use the `manual`
+tag for UI checklists. These produce a `review` outcome.
 
 Keep reports outside fixture source trees with `--report-dir`. A goal file
 describes checks; it does not establish that a device or framework has passed.

@@ -162,7 +162,7 @@ steps:
           - ${{ steps.selector.result }}
 "#;
     let loaded = super::load(dir.path(), source.to_owned(), &Inputs::fixed(&[], &[])).unwrap();
-    let mut run = loaded.workflow.as_ref().unwrap().start().unwrap();
+    let mut run = loaded.start().unwrap();
     let canonic_workflow_kit::Event::Dispatch(request) = run.poll(0).unwrap() else {
         panic!()
     };
@@ -228,8 +228,8 @@ async fn review_continues_and_approval_stops_a_mixed_suite() {
     let root = dir.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("goals")).unwrap();
     std::fs::write(
-        root.join("goals/doc.md"),
-        "```goal\nenv KIND=manual\n```\n\n```review\nIs the manual clear?\n```\n",
+        root.join("goals/doc.yml"),
+        "version: 1\nsteps: [{id: manual, review: 'Is the manual clear?'}]\n",
     )
     .unwrap();
     std::fs::write(
@@ -724,12 +724,12 @@ fn bundled_editor_schema_accepts_the_examples_and_rejects_ambiguous_steps() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bundled_programs_work_with_yaml_and_markdown() {
+async fn bundled_program_workflows_run_in_isolation() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/apps");
     for (app, document) in [
-        ("cli", "commands.md"),
-        ("mcp", "greeting.md"),
-        ("terminal", "contact.md"),
+        ("cli", "commands.yml"),
+        ("mcp", "greeting.yml"),
+        ("terminal", "contact.yml"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -796,7 +796,6 @@ async fn snapshot_acceptance_keeps_same_stem_goals_independent() {
     let root = dir.path().canonicalize().unwrap();
     let goals = root.join("goals");
     std::fs::create_dir(&goals).unwrap();
-    std::fs::write(goals.join("label.md"), "```goal\nenv KIND=plain\n```\n").unwrap();
     for (ext, value) in [("yaml", "first"), ("yml", "second")] {
         std::fs::write(
             goals.join(format!("label.{ext}")),
@@ -818,7 +817,7 @@ async fn snapshot_acceptance_keeps_same_stem_goals_independent() {
         assert_eq!(std::fs::read_to_string(path).unwrap().trim_end(), value);
     }
     let rerun = run(request()).await.unwrap();
-    assert_eq!(rerun["counts"]["passed"], 3, "{rerun:#}");
+    assert_eq!(rerun["counts"]["passed"], 2, "{rerun:#}");
 }
 
 #[test]

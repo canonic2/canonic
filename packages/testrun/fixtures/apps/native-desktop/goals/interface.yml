@@ -1,0 +1,12 @@
+version: 1
+name: Native Windows and Linux controls
+tags: [desktop, manual]
+description: Build and launch the fixture on its native host before reviewing it.
+permissions: [review]
+steps:
+  - id: check_1
+    review: "Does the selected native app show its ready state and disarmed destructive controls?"
+  - id: check_2
+    review: "Does corrected mode make the caught exception return ready and retention return zero?"
+  - id: check_3
+    review: "Does Reset clear retained fixture state and leave the app responsive?"

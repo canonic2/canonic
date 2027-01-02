@@ -55,36 +55,31 @@ projects:
             - command: [acme, init, demo]
 "#;
 
-const GOAL: &str = r#"---
+const GOAL: &str = r#"version: 1
+name: Acme starts a project
 use: [repo]
-args:
-  version: 1.0.0
----
-
-# Acme starts a project
-
-The fixture ran `acme init`, which writes this file:
-
-```toml file=want.toml
-name = "demo"
-```
-
-```goal
-run acme --version
-stdout contains 'acme ${{ version }}'
-file acme.toml == want.toml
-file README.md exists
-snapshot as version acme --version
-```
-
-## Agents can greet through MCP
-
-```goal
-mcp acme mcp
-call greet
-result contains hi
-expect notification notifications/progress within 5s
-```
+inputs:
+  version: {type: string, default: 1.0.0}
+steps:
+  - id: build
+    run: [acme, --version]
+  - id: expected
+    set: "acme ${{ inputs.version }}\n"
+  - id: check
+    assert: steps.build.result.stdout == steps.expected.result
+  - id: files
+    run: [/bin/test, -f, README.md]
+  - id: content
+    run: [/usr/bin/grep, -Fx, 'name = "demo"', acme.toml]
+  - id: capture
+    snapshot: version
+    value: ${{ steps.build.result.stdout }}
+  - id: server
+    mcp_start: [acme, mcp]
+  - id: hello
+    mcp: local.greet
+  - id: greeting
+    assert: steps.hello.result.content[0].text == "hi"
 "#;
 
 fn project() -> tempfile::TempDir {
@@ -97,7 +92,7 @@ fn project() -> tempfile::TempDir {
     std::fs::create_dir_all(root.join("goals")).unwrap();
     std::fs::write(root.join("src/acme.sh"), ACME).unwrap();
     std::fs::write(root.join("testrun.yml"), CONFIG).unwrap();
-    std::fs::write(root.join("goals/acme.md"), GOAL).unwrap();
+    std::fs::write(root.join("goals/acme.yaml"), GOAL).unwrap();
     dir
 }
 
@@ -162,9 +157,9 @@ fn the_same_goal_passes_through_the_cli_and_mcp_after_accepting_snapshots() {
         "SNAPSHOT_UPDATE_REFUSED",
         "{refused:?}"
     );
-    let pending = root.join("goals/snapshots/acme/version.snap.pending");
+    let pending = root.join("goals/snapshots/acme.yaml/version.snap.pending");
     assert!(pending.exists(), "{first:?}");
-    assert!(!root.join("goals/snapshots/acme/version.snap").exists());
+    assert!(!root.join("goals/snapshots/acme.yaml/version.snap").exists());
     let junit = std::fs::read_to_string(root.join("report/junit.xml")).unwrap();
     assert!(junit.contains("failures=\"1\""), "{junit}");
 
@@ -184,7 +179,10 @@ fn the_same_goal_passes_through_the_cli_and_mcp_after_accepting_snapshots() {
     let failure = &json(&other)["goals"][0]["failure"];
     assert_eq!(failure["section"], "Acme starts a project", "{failure:#}");
     assert!(
-        failure["message"].as_str().unwrap().contains("acme 2.0.0"),
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("assertion failed"),
         "{failure:#}"
     );
 
@@ -213,14 +211,14 @@ steps:
         true,
     );
     assert!(mixed.status.success(), "{mixed:?}");
-    assert_mixed_suite(&json(&mixed));
-    assert_mixed_suite_through_mcp(root, &data);
+    assert_workflow_suite(&json(&mixed));
+    assert_workflow_suite_through_mcp(root, &data);
 }
 
-fn assert_mixed_suite(report: &Value) {
+fn assert_workflow_suite(report: &Value) {
     let goals = report["goals"].as_array().unwrap();
     assert_eq!(goals.len(), 2, "{report:#}");
-    for path in ["goals/acme.md", "goals/check.yml"] {
+    for path in ["goals/acme.yaml", "goals/check.yml"] {
         assert!(
             goals
                 .iter()
@@ -230,14 +228,14 @@ fn assert_mixed_suite(report: &Value) {
     }
 }
 
-fn assert_mixed_suite_through_mcp(root: &Path, data: &Path) {
+fn assert_workflow_suite_through_mcp(root: &Path, data: &Path) {
     let reply = mcp_tool(
         root,
         data,
         "suite_run",
         json!({"root":root,"args":{"version":"1.0.0"}}),
     );
-    assert_mixed_suite(&reply["structuredContent"]["data"]);
+    assert_workflow_suite(&reply["structuredContent"]["data"]);
 }
 
 #[test]
@@ -343,8 +341,13 @@ fn terminal_capture_replays_the_failure_png_from_the_report() {
     let data = root.join("state");
     std::fs::create_dir(root.join("goals")).unwrap();
     std::fs::write(
-        root.join("goals/mark.md"),
-        "```goal\nterminal --size 40x10 /bin/echo '✓ saved'\nwait exit 0\nscreen contains Missing\n```\n",
+        root.join("goals/mark.yml"),
+        r#"version: 1
+steps:
+  - {id: start, terminal: open, with: {argv: [/bin/echo, '✓ saved'], cols: 40, rows: 10}}
+  - {id: finish, terminal: wait_exit, with: {code: 0}}
+  - {id: check, terminal: expect, with: {text: Missing}, timeout_ms: 300}
+"#,
     )
     .unwrap();
     let run = testrun(
@@ -361,7 +364,7 @@ fn terminal_capture_replays_the_failure_png_from_the_report() {
         false,
     );
     assert_eq!(run.status.code(), Some(1), "{run:?}");
-    let evidence = root.join("report/evidence/goals_mark.md");
+    let evidence = root.join("report/evidence/goals_mark.yml");
     let cast = evidence.join("terminal-1.cast");
     let replay = testrun(
         root,
@@ -389,7 +392,17 @@ fn terminal_capture_never_saves_masked_programs() {
         .unwrap();
     let root = dir.path();
     std::fs::create_dir(root.join("goals")).unwrap();
-    std::fs::write(root.join("goals/private.md"),"---\nsecrets: [token]\n---\n\n```goal\nterminal /bin/echo Ready\nwait text Ready\nscreen contains Missing\n```\n").unwrap();
+    std::fs::write(
+        root.join("goals/private.yml"),
+        r#"version: 1
+secrets: [token]
+steps:
+  - {id: start, terminal: open, with: {argv: [/bin/echo, Ready]}}
+  - {id: ready, terminal: expect, with: {text: Ready}}
+  - {id: check, terminal: expect, with: {text: Missing}, timeout_ms: 300}
+"#,
+    )
+    .unwrap();
     let output = Command::new(binary())
         .current_dir(root)
         .env("TESTRUN_DATA_ROOT", root.join("state"))
@@ -405,7 +418,7 @@ fn terminal_capture_never_saves_masked_programs() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let evidence = root.join("report/evidence/goals_private.md");
+    let evidence = root.join("report/evidence/goals_private.yml");
     let transcript = std::fs::read_to_string(evidence.join("transcript.txt")).unwrap();
     assert!(
         transcript.contains("Terminal screenshot skipped"),
@@ -473,15 +486,15 @@ fn absolute_goal_paths_match_the_baseline_and_json_prints_one_document() {
     .unwrap();
     for (name, code) in [("known", 3), ("fixed", 0)] {
         std::fs::write(
-            root.join(format!("goals/{name}.md")),
-            format!("```goal\nrun /bin/sh -c 'exit {code}'\n```\n"),
+            root.join(format!("goals/{name}.yml")),
+            format!("version: 1\nsteps:\n  - id: check\n    run: [/bin/sh, -c, 'exit {code}']\n"),
         )
         .unwrap();
     }
     std::fs::create_dir_all(root.join("tests")).unwrap();
     std::fs::write(
         root.join("tests/known-failures.txt"),
-        "goals/known.md\ngoals/fixed.md\n",
+        "goals/known.yml\ngoals/fixed.yml\n",
     )
     .unwrap();
     let data = tempfile::Builder::new()
@@ -511,21 +524,21 @@ fn absolute_goal_paths_match_the_baseline_and_json_prints_one_document() {
             .unwrap()
     };
 
-    let known = suite("goals/known.md");
+    let known = suite("goals/known.yml");
     assert!(known.status.success(), "{known:?}");
     let report = json(&known);
-    assert_eq!(report["goals"][0]["goal"], "goals/known.md");
+    assert_eq!(report["goals"][0]["goal"], "goals/known.yml");
     assert_eq!(outcome(&report), "known", "{report:#}");
     let evidence =
-        std::fs::read_to_string(root.join("report/evidence/goals_known.md/result.json")).unwrap();
+        std::fs::read_to_string(root.join("report/evidence/goals_known.yml/result.json")).unwrap();
     let real_home = real_home.to_string_lossy();
     assert!(!evidence.contains(real_home.as_ref()), "{evidence}");
     assert!(evidence.contains("[HOST_HOME]/.acme-bin"), "{evidence}");
 
-    let fixed = suite("goals/fixed.md");
+    let fixed = suite("goals/fixed.yml");
     assert_eq!(fixed.status.code(), Some(1), "{fixed:?}");
     let report = json(&fixed);
-    assert_eq!(report["goals"][0]["goal"], "goals/fixed.md");
+    assert_eq!(report["goals"][0]["goal"], "goals/fixed.yml");
     assert_eq!(outcome(&report), "fixed", "{report:#}");
     // `--json` promises one document: the report, and nothing on stderr.
     assert_eq!(

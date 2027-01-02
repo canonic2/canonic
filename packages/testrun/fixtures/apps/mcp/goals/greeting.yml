@@ -1,0 +1,21 @@
+version: 1
+name: MCP tool success and refusal
+tags: [mcp, smoke]
+use: [source]
+permissions: [fixture, run, mcp]
+inputs:
+  node: {type: string, default: node}
+steps:
+  - id: start
+    mcp_start: ['${{ inputs.node }}', main.mjs]
+  - id: greet
+    mcp: local.greet
+    with: {name: Ada Lovelace}
+  - id: greeting
+    assert: steps.greet.result.greeting == "Hello Ada Lovelace"
+  - id: invalid
+    mcp: local.greet
+    with: {name: ''}
+    on_error: continue
+  - id: rejected
+    assert: '!steps.invalid.ok'

@@ -14,7 +14,7 @@ media/capture/control and bundled native/helper/runner assets) live in
 
 | Crate under `crates/` | Owns |
 | --- | --- |
-| `testrun` | CLI, MCP server and catalog, YAML/Markdown goal and suite execution, QA sessions, manager daemon, host/device setup, diagnostics collection and product integration tests |
+| `testrun` | CLI, MCP server and catalog, YAML goal and suite execution, QA sessions, manager daemon, host/device setup, diagnostics collection and product integration tests |
 | `testrun-diagnostics` | Bounded offline decoders, analysis models, query and comparison; product retains collection, worker launch and symbolication |
 
 ## Workflow hosts and goal fixtures

@@ -1,0 +1,29 @@
+version: 1
+name: Drive a terminal prompt
+tags: [terminal, smoke]
+use: [source]
+permissions: [fixture, run, terminal]
+inputs:
+  node: {type: string, default: node}
+steps:
+  - id: start
+    terminal: open
+    with: {argv: ['${{ inputs.node }}', main.mjs], cols: 80, rows: 24}
+  - id: prompt
+    terminal: expect
+    with: {text: 'Contact:'}
+    timeout_ms: 5000
+  - id: enter_name
+    terminal: type
+    with: {text: Ada Lovelace}
+  - id: submit
+    terminal: press
+    with: {keys: [Enter]}
+  - id: greeting
+    terminal: expect
+    with: {text: Hello Ada Lovelace}
+    timeout_ms: 5000
+  - id: finish
+    terminal: wait_exit
+    with: {code: 0}
+    timeout_ms: 5000

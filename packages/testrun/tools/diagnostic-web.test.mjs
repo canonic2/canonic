@@ -40,7 +40,7 @@ test('each web adapter materializes a private app with exact dependencies and re
       assert.equal(JSON.parse(await readFile(join(destination, 'acme-fixture-owner.json'))).framework, framework);
       assert.match(await readFile(join(result.project, 'src/runtime.js'), 'utf8'), /export class AcmeFaults/);
       assert.match(await readFile(join(result.project, 'src/controls.js'), 'utf8'), /createController/);
-      assert.match(await readFile(join(result.project, 'goals/controls.md'), 'utf8'), /open \$\{\{ engine \}\}/);
+      assert.match(await readFile(join(result.project, 'goals/controls.yml'), 'utf8'), /browser: open/);
       assert.match(await readFile(join(result.project, 'testrun.yml'), 'utf8'), /version: 2/);
       if (definition.builder === 'vite') assert.match(await readFile(join(result.project, 'index.html'), 'utf8'), new RegExp(definition.entry ?? 'main.js'));
       else await readFile(join(result.project, {next:'app/page.js',nuxt:'app.vue',astro:'src/pages/index.astro'}[framework]));

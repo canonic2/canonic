@@ -1,0 +1,44 @@
+version: 1
+name: Web framework controls
+tags: [web, smoke]
+inputs:
+  engine: {type: string, default: browser.chrome}
+  url: {type: string}
+permissions: [browser]
+steps:
+  - id: page
+    browser: open
+    with: {engine: '${{ inputs.engine }}', url: '${{ inputs.url }}'}
+  - id: mode
+    set: {role: checkbox, name: Corrected mode}
+  - id: before
+    browser: expect
+    with: {element: '${{ steps.mode.result }}', state: 'off'}
+  - id: toggle
+    browser: click
+    with: {element: '${{ steps.mode.result }}'}
+  - id: after
+    browser: expect
+    with: {element: '${{ steps.mode.result }}', state: 'on'}
+  - id: trigger
+    browser: click
+    with: {element: {role: button, name: Caught exception}}
+  - id: caught
+    browser: expect
+    with: {element: {role: text, name: 'exception:'}}
+    timeout_ms: 5000
+  - id: ready
+    browser: expect
+    with: {element: {role: text, name: ready}}
+  - id: reset
+    browser: click
+    with: {element: {role: button, name: Reset}}
+  - id: cleared
+    browser: expect
+    with: {element: {role: text, name: Acme reset}}
+    timeout_ms: 5000
+  - id: picture
+    browser: screenshot
+    with: {name: controls}
+  - id: done
+    browser: close

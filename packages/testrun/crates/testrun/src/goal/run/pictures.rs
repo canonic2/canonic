@@ -1,4 +1,4 @@
-//! Evidence for both Markdown and workflow program steps.
+//! Evidence for workflow program steps.
 use super::{Kind, Runner, Step0};
 use crate::program::{Driver, capture};
 
@@ -19,7 +19,7 @@ impl Runner<'_> {
                 terminal.frame()
             }
             Kind::Command => {
-                let (_, outcome) = self
+                let outcome = self
                     .last_run
                     .as_ref()
                     .ok_or_else(|| self.failure(line, "Run a command before capturing output"))?;

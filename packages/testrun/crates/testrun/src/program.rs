@@ -10,8 +10,7 @@
 
 pub(crate) mod binary;
 pub(crate) use canonic_driver_kit_program::{
-    Exit, Kind, Shared, State, capture, command, keys, mcp, signal_number, tail, terminal,
-    transcript,
+    Kind, Shared, State, capture, command, mcp, signal_number, tail, terminal, transcript,
 };
 pub(crate) mod config;
 pub(crate) mod record;
@@ -444,8 +443,12 @@ impl Session {
     pub(crate) async fn act(&self, action: &Value) -> Result<Value> {
         self.touch();
         let result = self.dispatch(action).await;
-        if result.is_ok() {
-            self.recorder.act(action);
+        if let Ok(response) = &result {
+            if self.kind == Kind::Mcp && response["ok"] == false {
+                self.recorder.failed_exchange();
+            } else {
+                self.recorder.act(action);
+            }
         }
         result
     }
@@ -675,7 +678,8 @@ impl Session {
         if outcome != "settled" {
             observation["exit"] = json!(exit);
         }
-        self.recorder.waited(condition, outcome == "settled");
+        self.recorder
+            .waited(condition, outcome == "settled", timeout);
         Ok(observation)
     }
 
@@ -1074,8 +1078,9 @@ impl Owners {
             .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
             .collect();
         let mut services = crate::fixture::service::Services::default();
-        for name in strings(&args["services"]) {
-            services.ensure(&project, &name).await?;
+        let service_names = strings(&args["services"]);
+        for name in &service_names {
+            services.ensure(&project, name).await?;
         }
         let fixture = args["fixture"].as_str();
         let context = Context::create(
@@ -1107,6 +1112,7 @@ impl Owners {
                 return Err(error);
             }
         };
+        session.recorder.fixtures(service_names, !params.is_empty());
         self.sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

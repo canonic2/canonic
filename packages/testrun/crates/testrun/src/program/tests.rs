@@ -180,7 +180,7 @@ async fn terminal_sessions_drive_a_prompt_and_save_a_goal() {
         .unwrap_err();
     assert_eq!(refused.code, "MOUSE_DISABLED");
     assert_eq!(refused.details.unwrap()["dispatched"], false);
-    let goal = dir.path().join("goals/recorded.md");
+    let goal = dir.path().join("goals/recorded.yaml");
     let closed = owners
         .call(
             "program_disconnect",
@@ -190,12 +190,12 @@ async fn terminal_sessions_drive_a_prompt_and_save_a_goal() {
         .unwrap();
     assert_eq!(closed["savedGoal"]["path"], json!(goal));
     let text = std::fs::read_to_string(&goal).unwrap();
-    assert!(text.contains("terminal --size 60x10 /bin/sh"), "{text}");
-    assert!(
-        text.contains("wait text Name:\ntype Ada\npress Enter"),
-        "{text}"
-    );
-    crate::goal::markdown::parse(&text, &Default::default()).unwrap();
+    let doc: Value = serde_saphyr::from_str(&text).unwrap();
+    let steps = &doc["steps"];
+    assert_eq!(steps[0]["with"]["cols"], 60);
+    assert_eq!(steps[1]["with"]["text"], "Name:");
+    assert_eq!(steps[2]["with"]["text"], "Ada");
+    assert_eq!(steps[3]["with"]["keys"], json!(["Enter"]));
 }
 
 /// Waits without a cursor return each output once, a compact wait on a
@@ -358,7 +358,15 @@ async fn a_refused_save_goal_keeps_the_session() {
     .await;
     let id = connected["targetId"].as_str().unwrap().to_owned();
     let run_root = PathBuf::from(connected["runRoot"].as_str().unwrap());
-    let existing = dir.path().join("goals/explored.md");
+    for file in ["goals/old.md", "goals/old.goal"] {
+        let refused = owners
+            .call("program_disconnect", json!({"targetId":id,"saveGoal":file}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "INVALID_ARGUMENT");
+        assert!(!dir.path().join(file).exists());
+    }
+    let existing = dir.path().join("goals/explored.yaml");
     std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
     std::fs::write(&existing, "# kept\n").unwrap();
     let refused = owners
@@ -379,7 +387,7 @@ async fn a_refused_save_goal_keeps_the_session() {
         run_root.exists(),
         "the run root stays while the program runs"
     );
-    let other = dir.path().join("goals/other.md");
+    let other = dir.path().join("goals/other.yaml");
     let closed = owners
         .call(
             "program_disconnect",

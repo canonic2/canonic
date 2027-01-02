@@ -1,9 +1,4 @@
-//! Goal arguments: the values behind `${{ name }}` and `${{ secrets.name }}`.
-//!
-//! A goal declares its arguments and secrets in front matter. Argument values
-//! come from the suite request, then `testrun.yml`, then the declared default.
-//! Secrets have no default and are read only from the environment, so they
-//! never appear in a goal, in configuration or on a command line.
+//! Bind test inputs and mask secrets in workflow evidence.
 
 use std::collections::BTreeMap;
 
@@ -78,42 +73,17 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
-/// One goal's resolved arguments and secrets.
 #[derive(Default)]
-pub(crate) struct Values {
-    arguments: BTreeMap<String, String>,
+pub(super) struct Secrets {
     secrets: BTreeMap<String, String>,
 }
 
-impl Values {
-    /// Resolves what a goal declares. Every declared value must exist, used
-    /// or not, so a goal never stops halfway for a missing one.
-    pub(crate) fn resolve(
-        declared: BTreeMap<String, Option<String>>,
-        secrets: Vec<String>,
+impl Secrets {
+    pub(super) fn resolve(
+        secrets: impl Iterator<Item = String>,
         inputs: &Inputs,
     ) -> Result<Self, String> {
-        if let Some(name) = declared
-            .keys()
-            .chain(&secrets)
-            .find(|name| !valid_name(name))
-        {
-            return Err(format!(
-                "`{name}` must start with a letter or `_` and use only letters, digits, `-` and `_`"
-            ));
-        }
         let mut values = Self::default();
-        for (name, default) in declared {
-            let value = inputs
-                .arguments
-                .get(&name)
-                .cloned()
-                .or(default)
-                .ok_or_else(|| {
-                    format!("argument `{name}` has no value; pass `--arg {name}=VALUE`, set it under `goals.args` in testrun.yml or give it a default")
-                })?;
-            values.arguments.insert(name, value);
-        }
         for name in secrets {
             let variable = secret_variable(&name);
             let value = inputs
@@ -130,29 +100,11 @@ impl Values {
         Ok(values)
     }
 
-    /// The value `${{ reference }}` stands for.
-    pub(crate) fn get(&self, reference: &str) -> Result<String, String> {
-        let (group, name, field) = match reference.strip_prefix("secrets.") {
-            Some(name) => (&self.secrets, name, "secrets"),
-            None => (&self.arguments, reference, "args"),
-        };
-        if !valid_name(name) {
-            return Err(format!(
-                "`${{{{ {reference} }}}}` must hold one name, such as `url` or `secrets.token`"
-            ));
-        }
-        group.get(name).cloned().ok_or_else(|| {
-            format!("`{name}` is not declared; add it to `{field}` in the front matter")
-        })
-    }
-
-    /// Whether `text` holds a secret.
-    pub(crate) fn exposes_secret(&self, text: &str) -> bool {
-        self.secrets.values().any(|value| text.contains(value))
-    }
-
-    pub(crate) fn mask(&self) -> Mask {
-        self.mask_with(&[])
+    pub(super) fn get(&self, name: &str) -> Result<String, String> {
+        self.secrets
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("Undeclared secret `{name}`"))
     }
 
     pub(super) fn mask_with(&self, extra: &[String]) -> Mask {
@@ -193,7 +145,7 @@ impl Mask {
             let once = json(secret);
             spellings.extend(once.as_deref().and_then(json));
             spellings.extend(once);
-            spellings.extend(inner(super::syntax::quote_word(secret)));
+            spellings.extend(inner(canonic_driver_kit::element::quote_word(secret)));
         }
         // Longest first, so a secret that contains another is hidden whole.
         spellings.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -281,38 +233,6 @@ mod tests {
         assert_eq!(mask.apply_cut("- text: done"), "- text: done");
     }
 
-    fn declared(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
-        pairs
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), value.map(str::to_owned)))
-            .collect()
-    }
-
-    #[test]
-    fn given_values_win_over_defaults_and_missing_ones_are_refused() {
-        let inputs = Inputs::fixed(
-            &[("url", "http://given")],
-            &[("TESTRUN_SECRET_API_KEY", "k")],
-        );
-        let values = Values::resolve(
-            declared(&[("url", Some("http://default")), ("port", Some("80"))]),
-            vec!["api-key".into()],
-            &inputs,
-        )
-        .unwrap();
-        assert_eq!(values.get("url").unwrap(), "http://given");
-        assert_eq!(values.get("port").unwrap(), "80");
-        assert_eq!(values.get("secrets.api-key").unwrap(), "k");
-        // A secret is not readable as an argument.
-        assert!(values.get("api-key").unwrap_err().contains("not declared"));
-        assert!(values.get("url || x").unwrap_err().contains("one name"));
-
-        let missing = Values::resolve(declared(&[("team", None)]), Vec::new(), &inputs);
-        assert!(missing.err().unwrap().contains("--arg team=VALUE"));
-        let missing = Values::resolve(declared(&[]), vec!["token".into()], &inputs);
-        assert!(missing.err().unwrap().contains("TESTRUN_SECRET_TOKEN"));
-    }
-
     #[test]
     fn masks_every_spelling_evidence_uses() {
         let secret = "it's \"a\" \\ key".to_owned();
@@ -322,7 +242,7 @@ mod tests {
             serde_json::json!({"password":secret}).to_string(),
             serde_json::json!({"text":serde_json::json!({"password":secret}).to_string()})
                 .to_string(),
-            crate::goal::syntax::quote_word(&secret),
+            canonic_driver_kit::element::quote_word(&secret),
         ] {
             let masked = mask.apply(&text);
             assert!(masked.contains(MASKED), "{masked}");

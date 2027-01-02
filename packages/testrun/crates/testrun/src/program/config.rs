@@ -314,7 +314,7 @@ fn validate_fixtures(config: &CliConfig) -> Result<()> {
             ));
         }
         for path in fixture.files.keys() {
-            if !crate::goal::syntax::safe_relative_path(path) {
+            if !crate::goal::safe_relative_path(path) {
                 return Err(invalid(
                     format!("{pointer}/files"),
                     format!(
@@ -515,8 +515,8 @@ mod tests {
         assert_eq!(project.name.as_deref(), Some("acme"));
         assert_eq!(project.goal_paths(), ["goals"]);
         assert_eq!(project.goals.args["url"], "http://a");
-        let cli = "    cli:\n      goals: [README.md]\n";
-        assert_eq!(load_with(cli).unwrap().goal_paths(), ["README.md"]);
+        let cli = "    cli:\n      goals: [smoke.yml]\n";
+        assert_eq!(load_with(cli).unwrap().goal_paths(), ["smoke.yml"]);
         let both = format!("{cli}    goals:\n      paths: [qa]\n");
         assert_eq!(load_with(&both).unwrap().goal_paths(), ["qa"]);
         let error = load_with("    goals:\n      args:\n        a b: x\n").unwrap_err();
