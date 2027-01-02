@@ -62,7 +62,7 @@ canonic-agent-kit-worktree = { path = "crates/agent-kit-worktree", version = "=0
 
 anyhow = "1"
 base64 = "0.23"
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.39.0" }
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.40.0" }
 canonic-tui-kit = { path = "../tui-kit", version = "0.9.0" }
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7.0"

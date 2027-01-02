@@ -10,7 +10,7 @@ license-file.workspace = true
 url = "2.5"
 canonic-driver-kit-core = { path = "../../../driver-kit/crates/driver-kit-core", version = "0.4.0", features = ["mcp"] }
 canonic-driver-kit-host = { path = "../../../driver-kit/crates/driver-kit-host", version = "0.4.0" }
-canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.39.0" }
+canonic-mcp-kit = { path = "../../../mcp-kit", version = "0.40.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.24", features = ["v4", "serde"] }

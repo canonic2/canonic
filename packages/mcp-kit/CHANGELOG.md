@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.0
+
+- **Breaking:** the optional `worker-process` feature now requires `canonic-supervisor-kit` 0.14. Its `worker` traits and `Origin::identity` expose Supervisor Kit types, so servers that implement them or name those types must depend on `canonic-supervisor-kit` 0.14 as well. The worker wire protocol is unchanged.
+- Update `cc`, `libc`, `rustix` and `thiserror` in the lockfile.
+
 ## 0.39.0
 
 - **Breaking:** The `worker-process` feature now uses `canonic-supervisor-kit` 0.13, the new name of `canonic-process-kit`. The `worker` API exposes its types, so change your dependency from `canonic-process-kit` to `canonic-supervisor-kit` 0.13 and your imports from `canonic_process_kit` to `canonic_supervisor_kit`. The worker wire protocol is unchanged.

@@ -63,7 +63,7 @@ canonic-driver-kit-ios = { path = "crates/driver-kit-ios", version = "=0.4.0" }
 canonic-driver-kit-program = { path = "crates/driver-kit-program", version = "=0.4.0" }
 
 canonic-agent-kit = { path = "../agent-kit/crates/agent-kit", version = "0.20.0" }
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.39.0" }
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.40.0" }
 canonic-supervisor-kit = { path = "../supervisor-kit", version = "0.14.0" }
 
 axum = { version = "0.8", features = ["ws"] }
