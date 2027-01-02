@@ -17,6 +17,7 @@ use std::{
 
 #[cfg(target_os = "macos")]
 mod macos;
+mod scripting;
 
 fn plan() -> Plan {
     Plan {

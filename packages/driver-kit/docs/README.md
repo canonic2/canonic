@@ -1,7 +1,8 @@
 # Use Driver Kit
 
 For application launch, attachment and background controls on a desktop,
-see [Desktop sessions](desktop.md).
+see [Desktop sessions](desktop.md). To run AppleScript or JavaScript for
+Automation, see [Run scripts on macOS](scripting.md).
 
 Driver Kit provides concrete Rust drivers for browsers, Android devices, iOS
 simulators and physical iOS devices, desktop apps, and isolated command-line,

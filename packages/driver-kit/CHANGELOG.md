@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Run AppleScript and JavaScript for Automation on macOS with
+  `desktop::scripting::Script`, and read an app's scripting dictionary. See
+  [Run scripts on macOS](docs/scripting.md).
 - **Breaking:** `cdp::events::EventItem::Gap` carries a `scope: GapScope` field,
   `EventItem::CompactedEvent` carries oversized WebSocket frames with their
   original `payload_encoded_bytes`, and `har::SocketEvent::Frame` takes

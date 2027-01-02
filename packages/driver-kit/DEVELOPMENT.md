@@ -76,6 +76,7 @@ Each member lives in `crates/` and inherits the version and release policy.
   XCTest runner sources in `crates/driver-kit-ios/runner/ios/`.
 - `driver-kit-desktop` owns desktop policy admission, process leases, tree
   selection, transport and bundled helpers in `crates/driver-kit-desktop/native/`.
+  It also runs AppleScript and JavaScript for Automation.
 - `driver-kit-program` owns isolated CLI command, PTY/`vt100` terminal and MCP
   client target drivers, terminal frame rendering and process isolation.
 

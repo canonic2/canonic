@@ -350,6 +350,18 @@ pub async fn run_diagnostic(
     )
     .await
 }
+/// Run a tool that explains its own failures on standard output. A non-zero
+/// exit returns `PLATFORM_FAILED` whose `output` holds that text unchanged.
+/// Standard error is discarded, however much the tool writes there.
+pub async fn run_reply(
+    program: impl AsRef<Path>,
+    args: &[&str],
+    input: &[u8],
+    deadline: Duration,
+    max_bytes: usize,
+) -> Result<Output> {
+    run_owned(program, args, input, deadline, max_bytes, Sink::Reply, None).await
+}
 /// Bounded app-tool diagnostics with an explicitly constructed environment.
 pub async fn run_diagnostic_environment(
     program: impl AsRef<Path>,
@@ -468,6 +480,8 @@ enum Sink {
     /// Keeps what was read when this future, or the deadline, ends the sample.
     Sample(std::pin::Pin<Box<dyn Future<Output = ()> + Send>>),
     StartAck(Box<dyn FnOnce() + Send>),
+    /// Keeps standard output when the tool fails.
+    Reply,
     Pipe {
         diagnostics: bool,
     },
@@ -496,11 +510,16 @@ async fn run_owned(
     }
     let mut start_ack = None;
     let mut stop = None;
+    let reply = matches!(sink, Sink::Reply);
     let diagnostics = match sink {
         Sink::Sample(stopped) => {
             stop = Some(stopped);
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
             true
+        }
+        Sink::Reply => {
+            command.stdout(Stdio::piped()).stderr(Stdio::null());
+            false
         }
         Sink::Pipe { diagnostics } => {
             command.stdout(Stdio::piped()).stderr(if diagnostics {
@@ -634,6 +653,9 @@ async fn run_owned(
                     String::from_utf8_lossy(&bytes),
                     String::from_utf8_lossy(&errors)
                 )));
+            }
+            if reply {
+                details["output"] = serde_json::json!(String::from_utf8_lossy(&bytes));
             }
             return Err(Error::new(
                 "PLATFORM_FAILED",
